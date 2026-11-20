@@ -1,5 +1,10 @@
 # AI Dev Team
 
+A lightweight, local-first multi-agent software development orchestrator for macOS Apple Silicon.
+Cloud model APIs only; no local LLMs. Version 0.7.0 implements P0 to P7 (see
+`docs/IMPLEMENTATION_PLAN.md`). Real model and real OpenCode runs still have to be checked
+on your Mac. The tests use a fake OpenCode binary and a fake review verdict.
+
 ## Desktop app (macOS, Windows, Linux)
 
 Download the build for your system from the repo's Releases (or a pull request's
@@ -10,13 +15,20 @@ Actions artifacts). Python is included; you only need OpenCode and git installed
 - Windows: unzip, run `AI Dev Team.exe` (SmartScreen: More info, Run anyway).
 - Linux: untar, run `ai-dev-team/ai-dev-team`.
 
-Build one yourself on that system: `pip install -e '.[package]'` then
-`python packaging/desktop/build.py --smoke`. Publish all three: push a tag like `v0.7.0`.
+On macOS one script does the whole thing: it creates the venv, installs the dependencies,
+runs PyInstaller, builds the dmg, self-checks the packaged app and prints where the result is.
 
-A lightweight, local-first multi-agent software development orchestrator for macOS Apple Silicon.
-Cloud model APIs only; no local LLMs. Version 0.7.0 implements P0 to P7 (see
-`docs/IMPLEMENTATION_PLAN.md`). Real model and real OpenCode runs still have to be checked
-on your Mac. The tests use a fake OpenCode binary and a fake review verdict.
+```bash
+./packaging/desktop/build_dmg.sh            # -> dist/AI-Dev-Team-<ver>-macos-<arch>.dmg
+./packaging/desktop/build_dmg.sh --no-smoke # skip the self-check
+./packaging/desktop/build_dmg.sh --fresh    # recreate .venv from scratch
+```
+
+You need Python 3.12+ and nothing else; the dmg is self-contained and runs on another Mac
+without Python. PyInstaller cannot cross-compile, so build on the architecture you target.
+On Windows or Linux, or to build without the wrapper script:
+`pip install -e '.[package]'` then `python packaging/desktop/build.py --smoke`.
+Publish all three: push a tag like `v0.7.0`.
 
 ## How it works
 
@@ -50,13 +62,22 @@ pytest                      # 66 passed
 ## Mac app (one page for everything)
 
 ```bash
+./packaging/desktop/build_dmg.sh             # -> dist/AI-Dev-Team-0.7.0-macos-arm64.dmg
+```
+
+That one command builds the self-contained app: venv, dependencies, PyInstaller, dmg,
+self-check. Open the dmg, drag AI Dev Team to Applications, double-click.
+
+Or build an app that uses a venv kept outside the bundle (smaller, for your own Mac):
+
+```bash
 ./packaging/macos/build_app.sh --install     # then double-click "AI Dev Team"
 ```
 
 The app opens one local page with three tabs: **项目与运行** (add a project, plan, run, merge,
 live logs, stop), **看板** and **模型设置**. See `docs/MAC_APP.md` for details. The app can't go
 on the Mac App Store because the sandbox forbids running git, OpenCode and swift on your repos.
-Use the script build, or `--dmg` and `--sign` for Developer ID distribution.
+Use `--sign` on `build_app.sh` for Developer ID distribution.
 
 ## Set up models and keys
 

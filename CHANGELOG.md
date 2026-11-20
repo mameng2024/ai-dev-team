@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `packaging/desktop/build_dmg.sh`: one script builds the macOS app and the dmg from a
+  clean checkout — venv, dependencies, PyInstaller, dmg, self-check. `--no-smoke`,
+  `--fresh` and `--open`; it fails loudly if the app or the dmg is missing.
+- README and `docs/MAC_APP.md` explain which of the two install paths to use
+  (self-contained dmg vs. app with a venv outside the bundle).
+
 ## 0.7.0 — Desktop app for macOS, Windows and Linux
 
 - The app opens in its own window (pywebview), no browser. Falls back to the browser
