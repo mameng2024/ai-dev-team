@@ -4,6 +4,10 @@ name: desktop app
 # - every push to any branch: macOS build + self-check, the .dmg kept as an artifact
 # - "Run workflow" on the Actions page: the same, on demand
 # - a tag like v0.7.0: the same, plus a GitHub Release with the download
+#
+# On macOS the job runs packaging/desktop/build_dmg.sh, the same one command you run
+# locally: it owns the venv, the dependencies, PyInstaller, the dmg and the self-check.
+# setup-python only makes sure a Python 3.12 is in PATH for the script to pick up.
 on:
   push:
     branches: ["**"]
@@ -33,12 +37,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install
+      # setup-python puts a real Python 3.12 first in PATH; build_dmg.sh then reuses it
+      # for the project .venv. Without this the runner's python3 may be too old.
+      - name: Install (Windows, Linux)
+        if: matrix.os != 'macos-latest'
         shell: bash
         run: |
           python -m pip install -U pip
           pip install '.[package]' ${{ matrix.extra }}
+      - name: Build, dmg and self-check (macOS, one script)
+        if: matrix.os == 'macos-latest'
+        run: ./packaging/desktop/build_dmg.sh
       - name: Build and self-check
+        if: matrix.os != 'macos-latest'
         run: python packaging/desktop/build.py --smoke
       - uses: actions/upload-artifact@v4
         with:

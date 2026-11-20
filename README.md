@@ -26,6 +26,8 @@ runs PyInstaller, builds the dmg, self-checks the packaged app and prints where 
 
 You need Python 3.12+ and nothing else; the dmg is self-contained and runs on another Mac
 without Python. PyInstaller cannot cross-compile, so build on the architecture you target.
+CI (`.github/workflows/desktop.yml`) runs this same script on every push; a `v*` tag also
+publishes the dmg to a Release.
 On Windows or Linux, or to build without the wrapper script:
 `pip install -e '.[package]'` then `python packaging/desktop/build.py --smoke`.
 Publish all three: push a tag like `v0.7.0`.
