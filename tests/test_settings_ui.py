@@ -198,3 +198,63 @@ def test_dashboard_api(tmp_path, repo):
         assert any(e["event_type"] == "TASK_CREATED" for e in d["events"])
     finally:
         srv.shutdown()
+
+
+CATALOG_RAW = [
+    {"id": "google/gemma-4-31b-it", "name": "Gemma 4 31B", "context_length": 262144,
+     "pricing": {"prompt": "0.0000002", "completion": "0.0000008"},
+     "supported_parameters": ["response_format", "tools"]},
+    {"id": "google/gemma-4-31b-it:free", "name": "Gemma 4 31B (free)", "context_length": 262144,
+     "pricing": {"prompt": "0", "completion": "0"},
+     "supported_parameters": ["response_format", "tools"]},
+    {"id": "liquid/lfm-3-1.7b:free", "name": "LFM 3 1.7B (free)", "context_length": 262144,
+     "pricing": {"prompt": "0", "completion": "0"}, "supported_parameters": ["response_format"]},
+    {"id": "nvidia/nemotron-3-ultra-550b-a55b", "name": "Nemotron 3 Ultra",
+     "context_length": 1000000, "pricing": {"prompt": "0.0000006", "completion": "0.0000024"},
+     "supported_parameters": ["tools", "structured_outputs"]},
+    {"id": "nvidia/nemotron-3-ultra-550b-a55b:free", "name": "Nemotron 3 Ultra (free)",
+     "context_length": 1000000, "pricing": {"prompt": "0", "completion": "0"},
+     "supported_parameters": ["tools"]},
+]
+
+
+def test_catalog_free_first_strongest_first():
+    from ai_dev_team.settings_server import build_catalog
+    rows = build_catalog(CATALOG_RAW)
+    ids = [r["id"] for r in rows]
+    assert ids == ["openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",   # paid twin dearest
+                   "openrouter/google/gemma-4-31b-it:free",
+                   "openrouter/liquid/lfm-3-1.7b:free",                    # no twin: last free
+                   "openrouter/nvidia/nemotron-3-ultra-550b-a55b",
+                   "openrouter/google/gemma-4-31b-it"]
+    ultra = rows[0]
+    assert ultra["free"] and ultra["twin"] and ultra["tools"] and not ultra["json"]
+    assert round(ultra["price_in"], 2) == 0.6 and round(ultra["price_out"], 2) == 2.4
+    assert rows[2]["price_in"] is None and rows[2]["json"] and not rows[2]["tools"]
+    assert rows[3]["json"]                                      # structured_outputs counts
+
+
+def test_catalog_endpoint_caches_and_survives_offline(server, monkeypatch):
+    from ai_dev_team import settings_server as ss
+    base, _ = server
+    ss._catalog_cache.update(at=0.0, data=None)
+    fetched = []
+    monkeypatch.setattr(ss, "_fetch_openrouter", lambda: fetched.append(1) or CATALOG_RAW)
+    st, body = call(base, "/api/model-catalog")
+    assert st == 200 and json.loads(body)["models"][0]["free"]
+    call(base, "/api/model-catalog")
+    assert len(fetched) == 1                                     # cached
+
+    def offline():
+        raise OSError("no network")
+    ss._catalog_cache.update(at=0.0, data=None)
+    monkeypatch.setattr(ss, "_fetch_openrouter", offline)
+    res = json.loads(call(base, "/api/model-catalog")[1])
+    assert res["models"] == [] and "无法获取" in res["error"]
+    assert call(base, "/api/model-catalog", token=None)[0] == 403
+
+
+def test_settings_page_has_model_picker(server):
+    base, _ = server
+    html = call(base, "/settings")[1]
+    assert "attachPicker(model" in html and "/api/model-catalog" in html

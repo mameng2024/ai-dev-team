@@ -40,6 +40,15 @@
   .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#1d1d1f; color:#fff;
            padding:10px 16px; border-radius:10px; display:none; }
   body.embed header h1, body.embed #navBoard { display:none; }
+  .picker { position:absolute; z-index:20; background:#fff; border:1px solid var(--line); border-radius:10px;
+            box-shadow:0 8px 28px rgba(0,0,0,.14); max-height:360px; overflow:auto; font-size:13px; }
+  .picker .pi { padding:6px 10px; cursor:pointer; border-bottom:1px solid #f0f0ee; }
+  .picker .pi:hover, .picker .pi.cur { background:#eef1fd; }
+  .picker .pi .id { font-family:ui-monospace,Menlo,monospace; }
+  .picker .pi .meta { color:var(--mute); font-size:11px; }
+  .picker .sec { padding:4px 10px; font-size:11px; color:var(--mute); background:#fafaf8; position:sticky; top:0; }
+  .tag { font-size:10px; font-weight:600; padding:1px 6px; border-radius:99px; margin-left:6px; }
+  .tag.free { background:#eef8f1; color:var(--ok); } .tag.no { background:#fdeeee; color:var(--err); }
 </style>
 </head>
 <body>
@@ -123,6 +132,69 @@ async function testModel(model, reasoning, out){
   catch(e){ out.className="result err"; out.textContent="✕ "+e.message; }
 }
 
+// ---- model picker: click a main-model box -> free models first, strongest first ----
+let CATALOG=null, CATALOG_ERR="";
+async function loadCatalog(){
+  if(CATALOG) return CATALOG;
+  try { const r=await api("/api/model-catalog"); CATALOG=r.models||[]; CATALOG_ERR=r.error||""; }
+  catch(e){ CATALOG=[]; CATALOG_ERR=e.message; }
+  return CATALOG;
+}
+function isOpenRouter(prov){ const p=(cfg.providers||{})[prov]||{};
+  return prov==="openrouter" || String(p.api_base||"").includes("openrouter.ai"); }
+function suits(m, role){ return role==="DEVELOPER" ? m.tools : m.json; }
+function fmtCtx(n){ return n>=1e6 ? (n/1e6).toFixed(n%1e6?1:0)+"M" : Math.round(n/1000)+"K"; }
+function fmtPrice(m){ if(m.price_in==null) return "";
+  const f=x=>"$"+(x<1?x.toFixed(2):x.toFixed(x<10?2:1));
+  return (m.free ? (m.twin?"付费版 ":"") : "") + f(m.price_in)+" / "+f(m.price_out)+" 每百万 tokens"; }
+let openPicker=null;
+function closePicker(){ if(openPicker){ openPicker.remove(); openPicker=null; } }
+document.addEventListener("mousedown", e=>{ if(openPicker && !openPicker.contains(e.target) && !openPicker._input.contains(e.target)) closePicker(); });
+window.addEventListener("resize", closePicker);
+function attachPicker(input, roleFn, provFn, set){
+  const show=async(typed)=>{
+    const role=roleFn(), prov=provFn();
+    if(!openPicker || openPicker._input!==input){ closePicker();
+      const box=el("div",{class:"picker"}); box._input=input; document.body.append(box); openPicker=box; }
+    const box=openPicker, r=input.getBoundingClientRect();
+    box.style.left=(r.left+window.scrollX)+"px"; box.style.top=(r.bottom+window.scrollY+4)+"px";
+    box.style.width=Math.max(r.width,420)+"px";
+    if(typed===true) box._q=input.value.trim().toLowerCase(); else if(typed===false) box._q="";
+    const q=box._q||"";
+    const pick=v=>{ input.value=v; set(v); closePicker(); };
+    box.innerHTML="";
+    if(!isOpenRouter(prov)){
+      box.append(el("div",{class:"sec"},"该厂商没有在线模型列表，可直接输入 ID；下面是配置里已用过的"));
+      allModels().forEach(m=>box.append(el("div",{class:"pi",onmousedown:e=>{e.preventDefault(); pick(m);}},el("span",{class:"id"},m))));
+      return;
+    }
+    box.append(el("div",{class:"sec"},"加载 OpenRouter 模型列表…"));
+    const all=await loadCatalog(); if(openPicker!==box) return;
+    box.innerHTML="";
+    if(CATALOG_ERR) box.append(el("div",{class:"sec err"},CATALOG_ERR));
+    const want=role==="DEVELOPER"?"需支持工具调用":"需支持 JSON 输出";
+    const showAll=box._all;
+    const hit=all.filter(m=>(!q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q))
+                           && (showAll || suits(m,role)));
+    const free=hit.filter(m=>m.free), paid=hit.filter(m=>!m.free);
+    const row=m=>el("div",{class:"pi"+(m.id===input.value?" cur":""),onmousedown:e=>{e.preventDefault(); pick(m.id);}},
+      el("div",{},el("span",{class:"id"},m.id), m.free?el("span",{class:"tag free"},"免费"):"",
+        suits(m,role)?"":el("span",{class:"tag no"},want.replace("需","不")),),
+      el("div",{class:"meta"},[m.name, "上下文 "+fmtCtx(m.context), fmtPrice(m)].filter(Boolean).join(" · ")));
+    const toggle=el("a",{href:"#",onmousedown:e=>{e.preventDefault(); box._all=!showAll; show();}},
+      showAll?"只看适合此角色的":"显示全部");
+    box.append(el("div",{class:"sec"},`免费 ${free.length} 个（按能力从强到弱，${want}）  `,toggle));
+    free.forEach(m=>box.append(row(m)));
+    box.append(el("div",{class:"sec"},`付费 ${paid.length} 个（按价格从高到低）`));
+    paid.forEach(m=>box.append(row(m)));
+    if(!hit.length) box.append(el("div",{class:"pi meta"},"没有匹配的模型；可以直接输入 ID"));
+  };
+  input.addEventListener("focus", ()=>show(false));   // opening shows the whole list
+  input.addEventListener("click", ()=>{ if(!openPicker || openPicker._input!==input) show(false); });
+  input.addEventListener("input", ()=>show(true));     // typing filters it
+  input.addEventListener("keydown", e=>{ if(e.key==="Escape") closePicker(); });
+}
+
 function renderAgents(){
   const box=document.getElementById("agents"); box.innerHTML="";
   const providers=Object.keys(cfg.providers||{});
@@ -130,7 +202,9 @@ function renderAgents(){
     const out=el("div",{class:"result"});
     const prov=el("select",{onchange:e=>{a.provider=e.target.value; changed();}},
       providers.map(p=>{const o=el("option",{value:p},p); if(p===a.provider) o.selected=true; return o;}));
-    const model=el("input",{class:"model",list:"models",value:a.model,oninput:e=>{a.model=e.target.value.trim(); changed();}});
+    const model=el("input",{class:"model",value:a.model,autocomplete:"off",placeholder:"点击选择或直接输入",
+      oninput:e=>{a.model=e.target.value.trim(); changed();}});
+    attachPicker(model, ()=>a.role, ()=>a.provider, v=>{a.model=v; changed();});
     const reas=el("select",{onchange:e=>{a.reasoning=e.target.value; changed();}},
       ["low","medium","high"].map(r=>{const o=el("option",{value:r},r); if(r===(a.reasoning||"medium")) o.selected=true; return o;}));
     const fb=el("textarea",{placeholder:a.role==="REVIEWER"?"建议留空：Reviewer 不静默降级":"每行一个，按顺序尝试",
@@ -153,8 +227,9 @@ function renderRouting(){
   cfg.developer_routing = cfg.developer_routing || {};
   for (const k of ["simple","complex"]) {
     const out=el("div",{class:"result"});
-    const inp=el("input",{class:"model",list:"models",value:cfg.developer_routing[k]||"",
+    const inp=el("input",{class:"model",value:cfg.developer_routing[k]||"",autocomplete:"off",
       oninput:e=>{cfg.developer_routing[k]=e.target.value.trim(); changed();}});
+    attachPicker(inp, ()=>"DEVELOPER", ()=>"openrouter", v=>{cfg.developer_routing[k]=v; changed();});
     box.append(el("div",{class:"row"},el("label",{},k==="simple"?"简单任务":"复杂任务"),inp,
       el("button",{onclick:()=>testModel(cfg.developer_routing[k],"medium",out)},"测试"),out));
   }

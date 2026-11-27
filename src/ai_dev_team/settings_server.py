@@ -130,6 +130,73 @@ def test_model(data: dict, model: str, reasoning: str = "low") -> dict:
         return {"ok": False, "error": f"{hint}{type(exc).__name__}: {str(exc)[:500]}"}
 
 
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+_catalog_cache: dict = {"at": 0.0, "data": None}
+
+
+def _price(pricing: dict | None) -> tuple[float, float] | None:
+    try:
+        return float(pricing["prompt"]), float(pricing["completion"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def build_catalog(raw: list[dict]) -> list[dict]:
+    """OpenRouter /models -> picker rows, free first, then strongest first.
+
+    OpenRouter publishes no capability score, so "strongest" is a proxy: a free model is
+    ranked by the price of its paid twin (same id without ":free"), else by context length;
+    paid models by their own price. JSON / tool support decide which roles can use it."""
+    by_id = {m.get("id"): m for m in raw if m.get("id")}
+    rows = []
+    for mid, m in by_id.items():
+        params = set(m.get("supported_parameters") or [])
+        free = mid.endswith(":free")
+        own = _price(m.get("pricing"))
+        twin = _price((by_id.get(mid[:-5]) or {}).get("pricing")) if free else None
+        ref = twin if free else own
+        rows.append({
+            "id": "openrouter/" + mid, "name": m.get("name") or mid, "free": free,
+            "context": int(m.get("context_length") or 0),
+            "json": bool({"response_format", "structured_outputs"} & params),
+            "tools": "tools" in params,
+            "price_in": ref[0] * 1e6 if ref else None,      # USD per million tokens
+            "price_out": ref[1] * 1e6 if ref else None,
+            "twin": bool(twin),
+        })
+    rows.sort(key=lambda r: (not r["free"], -((r["price_in"] or 0) + (r["price_out"] or 0)),
+                             -r["context"], r["id"]))
+    return rows
+
+
+def model_catalog(fetch=None, ttl_s: float = 600) -> dict:
+    """Cached for 10 minutes; a failure returns the last good list with an error."""
+    now = time.monotonic()
+    if _catalog_cache["data"] is not None and now - _catalog_cache["at"] < ttl_s:
+        return {"models": _catalog_cache["data"], "source": OPENROUTER_MODELS_URL}
+    try:
+        raw = (fetch or _fetch_openrouter)()
+        data = build_catalog(raw)
+        _catalog_cache.update(at=now, data=data)
+        return {"models": data, "source": OPENROUTER_MODELS_URL}
+    except Exception as exc:  # noqa: BLE001 - offline etc.: the page still works by typing
+        return {"models": _catalog_cache["data"] or [], "source": OPENROUTER_MODELS_URL,
+                "error": f"无法获取 OpenRouter 模型列表：{type(exc).__name__}: {str(exc)[:200]}"}
+
+
+def _fetch_openrouter() -> list[dict]:
+    import ssl
+    import urllib.request
+    try:
+        import certifi  # the frozen app has no system CA path; certifi ships with httpx
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        ctx = ssl.create_default_context()
+    req = urllib.request.Request(OPENROUTER_MODELS_URL, headers={"User-Agent": "ai-dev-team"})
+    with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+        return json.loads(r.read().decode("utf-8")).get("data") or []
+
+
 def state(path: Path) -> dict:
     data = load_raw(path)
     errors, warnings = check(data)
@@ -308,6 +375,8 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 self.end_headers()
                 self.wfile.write(got[0])
                 return None
+            if route == "/api/model-catalog":
+                return self._send(200, model_catalog())
             if route == "/api/state":
                 return self._send(200, state(config_path))
             if route == "/dashboard":

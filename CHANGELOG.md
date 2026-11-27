@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 模型设置: clicking a main model (or a Developer routing model) opens a picker under the
+  box with OpenRouter's live model list: free models first, ranked "strongest first" by
+  the price of their paid twin (OpenRouter publishes no capability score), then paid
+  models by price. Filtered per role (Manager/Architect/Reviewer: JSON output;
+  Developer: tool calls), with a search-as-you-type box and "显示全部". `GET /api/model-catalog`,
+  cached 10 minutes; offline it says so and typing an ID still works.
 - Rate limits (429) on free models: each model call now retries 5 times with waits of
   5, 10, 20, 40, 60 s (Retry-After wins) before its fallback model. Tunable with
   `defaults.transient_retries` / `defaults.retry_backoff_s` in agents.yaml.
