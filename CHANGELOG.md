@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Rate limits (429) on free models: each model call now retries 5 times with waits of
+  5, 10, 20, 40, 60 s (Retry-After wins) before its fallback model. Tunable with
+  `defaults.transient_retries` / `defaults.retry_backoff_s` in agents.yaml.
+- A review that still fails on a rate limit waits 60 s and runs once more instead of
+  leaving the task in REVIEWING. Reviewer process timeout 600 → 900 s.
+- Free preset: the Reviewer (gemma-4-31b-it:free) now falls back to
+  nemotron-3.5-super-vl:free. Existing installs: `ai-dev-team use-preset openrouter-free`.
+- 模型设置 → 测试 retries a 429 twice and says it is a rate limit, not a bad config.
 - Fix (desktop app): every button that starts a job (添加, 规划, 运行, 验收…) failed with
   `No such option: -m`. Jobs re-launch `sys.executable -m ai_dev_team`, and in the packaged
   app `sys.executable` is the app itself. The app now understands `-m ai_dev_team` and

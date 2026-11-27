@@ -139,6 +139,28 @@ def test_model_test_button(server, monkeypatch):
     assert seen["api_key"] == "sk-x" and seen["api_base"] == "https://api.deepseek.com"
 
 
+def test_model_test_button_retries_rate_limit(monkeypatch, tmp_path):
+    from ai_dev_team import settings_server
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-x")
+
+    class RateLimitError(Exception):
+        status_code = 429
+
+    calls = []
+
+    def completion(**kw):
+        calls.append(1)
+        raise RateLimitError("429 temporarily rate-limited upstream")
+
+    monkeypatch.setitem(sys.modules, "litellm", types.SimpleNamespace(completion=completion))
+    import time as _t
+    monkeypatch.setattr(_t, "sleep", lambda s: None)
+    data = yaml.safe_load((ROOT / "tests" / "fixtures" / "agents.yaml").read_text())
+    res = settings_server.test_model(data, "deepseek/deepseek-v4-pro")
+    assert res["ok"] is False and len(calls) == 3
+    assert "已自动重试 2 次" in res["error"] and "RateLimitError" in res["error"]
+
+
 def test_developer_routing_by_complexity(repo):
     from ai_dev_team.executors import DryRunExecutor
     s = DurableScheduler(repo, DryRunExecutor(0), [WorkerSpec("developer-a", "flash")],

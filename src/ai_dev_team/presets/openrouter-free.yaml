@@ -46,7 +46,8 @@ agents:
     provider: openrouter
     model: openrouter/google/gemma-4-31b-it:free   # different vendor from Manager: independent review
     reasoning: high
-    fallbacks: []
+    # Google's free pool is often rate-limited upstream (429); fall back to another vendor.
+    fallbacks: [openrouter/nvidia/nemotron-3.5-super-vl:free]
     independent: true
 
 opencode:

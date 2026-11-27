@@ -18,10 +18,23 @@ from .tester import Tester
 
 log = logging.getLogger(__name__)
 
+TRANSIENT_MARKERS = ("RateLimit", "rate-limited", "429", "Timeout", "timed out",
+                     "ServiceUnavailable", "APIConnection", "InternalServerError", "502", "503")
+
+
+def _transient_text(text: str) -> bool:
+    """The reviewer runs in another process, so its exception arrives as text."""
+    return any(m in text for m in TRANSIENT_MARKERS)
+
 
 class ReviewPipeline:
     def __init__(self, repo: TaskRepository, tester: Tester, reviewer: Reviewer,
-                 workspace_fn: Callable[[str], Path], base_ref: str | None = None):
+                 workspace_fn: Callable[[str], Path], base_ref: str | None = None,
+                 review_attempts: int = 2, review_pause_s: float = 60.0, sleep=None):
+        import time
+        self.review_attempts = max(1, review_attempts)
+        self.review_pause_s = review_pause_s
+        self.sleep = sleep or time.sleep
         self.repo = repo
         self.tester = tester
         self.reviewer = reviewer
@@ -60,12 +73,19 @@ class ReviewPipeline:
         diff = diff or collect_diff(ws, self._base(task_id))
         inp = build_input(self.repo.task_spec(task_id), self.repo.rework_notes(task_id),
                           diff, report)
-        try:
-            result, out = self.reviewer.review(inp, diff_empty=diff.empty)
-        except Exception as exc:  # noqa: BLE001 - stays REVIEWING; `review` command retries
-            log.error("%s: review failed: %s", task_id, exc)
-            self.repo.add_artifact(task_id, "REVIEW_ERROR", {"error": str(exc)[:2000]})
-            return TaskStatus.REVIEWING
+        for attempt in range(1, self.review_attempts + 1):
+            try:
+                result, out = self.reviewer.review(inp, diff_empty=diff.empty)
+                break
+            except Exception as exc:  # noqa: BLE001 - stays REVIEWING; `review` command retries
+                log.error("%s: review failed (attempt %d/%d): %s", task_id, attempt,
+                          self.review_attempts, exc)
+                self.repo.add_artifact(task_id, "REVIEW_ERROR",
+                                       {"error": str(exc)[:2000], "attempt": attempt})
+                if attempt == self.review_attempts or not _transient_text(str(exc)):
+                    return TaskStatus.REVIEWING
+                # Rate limits on shared free pools usually clear within a minute.
+                self.sleep(self.review_pause_s)
         self.repo.record_usage(out.model, out.input_tokens, out.output_tokens, "OK",
                                task_id=task_id)
         for call in out.calls:

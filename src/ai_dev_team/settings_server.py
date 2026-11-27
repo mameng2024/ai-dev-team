@@ -115,15 +115,19 @@ def test_model(data: dict, model: str, reasoning: str = "low") -> dict:
     from .llm import LiteLLMClient
 
     reg = ModelRegistry.model_validate(json.loads(json.dumps(data)))
-    client = LiteLLMClient(reg, timeout_s=60)
+    # A short retry so a momentary 429 on a shared free pool does not read as "broken".
+    client = LiteLLMClient(reg, timeout_s=60, transient_retries=2, backoff_s=3.0)
     start = time.monotonic()
     try:
-        text, usage = client._call(model, "Reply with JSON only.",
-                                   'Return {"ok": true}.', reasoning)
+        text, usage = client._call_with_backoff(model, "Reply with JSON only.",
+                                                'Return {"ok": true}.', reasoning, None)
         return {"ok": True, "latency_ms": int((time.monotonic() - start) * 1000),
                 "reply": text[:200], **usage}
     except Exception as exc:  # noqa: BLE001 - shown to the user verbatim
-        return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:500]}"}
+        from .llm import is_transient
+        hint = ("限流或服务暂时不可用（已自动重试 2 次）。配置本身没问题，正式运行时会自动"
+                "重试更久并切换备用模型。\n") if is_transient(exc) else ""
+        return {"ok": False, "error": f"{hint}{type(exc).__name__}: {str(exc)[:500]}"}
 
 
 def state(path: Path) -> dict:

@@ -149,7 +149,7 @@ def apply_guardrails(task_id: str, v: ModelVerdict, inp: ReviewInput, model: str
 class Reviewer:
     """Runs the review in a separate process and applies the guardrails."""
 
-    def __init__(self, config_path: Path, timeout_s: int = 600,
+    def __init__(self, config_path: Path, timeout_s: int = 900,
                  python: str = sys.executable):
         self.config_path = config_path
         self.timeout_s = timeout_s

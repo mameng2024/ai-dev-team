@@ -136,6 +136,42 @@ def test_review_worker_failure_keeps_reviewing_and_can_retry(repo, ws, tmp_path,
     assert p.process("T1") == S.MERGE_QUEUED
 
 
+def test_rate_limited_review_waits_and_retries_once(repo, ws, tmp_path, monkeypatch):
+    make_task(repo)
+    (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    monkeypatch.setenv("AI_DEV_TEAM_REVIEW_FAKE", str(verdict_file(tmp_path)))
+    p = pipeline(repo, ws, tmp_path)
+    sleeps, real = [], p.reviewer.review
+    p.sleep = sleeps.append
+    attempts = []
+
+    def flaky(inp, diff_empty):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("review worker failed (exit 1): litellm.RateLimitError: 429")
+        return real(inp, diff_empty=diff_empty)
+
+    p.reviewer.review = flaky
+    assert p.process("T1") == S.MERGE_QUEUED
+    assert sleeps == [60.0] and len(attempts) == 2
+
+
+def test_non_transient_review_error_is_not_retried(repo, ws, tmp_path):
+    make_task(repo)
+    (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    p = pipeline(repo, ws, tmp_path)
+    sleeps, attempts = [], []
+    p.sleep = sleeps.append
+
+    def broken(inp, diff_empty):
+        attempts.append(1)
+        raise RuntimeError("review worker failed (exit 1): ValidationError")
+
+    p.reviewer.review = broken
+    assert p.process("T1") == S.REVIEWING
+    assert sleeps == [] and len(attempts) == 1
+
+
 def _inp(ws, tests_passed=True):
     task = TaskSpec(id="T", project_id="p", title="t", description="d",
                     acceptance_criteria=["c"])

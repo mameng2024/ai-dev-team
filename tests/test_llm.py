@@ -76,7 +76,7 @@ def test_rate_limit_retries_same_model_with_backoff(monkeypatch, config_path):
     v = client.complete_json("reviewer", "s", "u", ModelVerdict)
     assert v.verdict == "PASS"
     assert calls == ["deepseek/deepseek-v4-pro"] * 3          # never switched reviewer model
-    assert sleeps == [3.0, 4.0]                               # Retry-After, then 2*2^1
+    assert sleeps == [3.0, 10.0]                              # Retry-After, then 5*2^1
     assert usage == ["RETRY", "RETRY", "OK"]
 
 
@@ -93,3 +93,30 @@ def test_persistent_rate_limit_gives_up(monkeypatch, config_path):
                            transient_retries=2)
     with pytest.raises(LLMError, match="all models failed for reviewer"):
         client.complete_json("reviewer", "s", "u", ModelVerdict)
+
+
+def test_rate_limit_backoff_comes_from_config(monkeypatch, config_path):
+    """Defaults: 5 retries, waits 5, 10, 20, 40, 60 s (capped) before the fallback model."""
+    import litellm
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "y")
+    calls, sleeps = [], []
+
+    def always_429(model, **kw):
+        calls.append(model)
+        raise RateLimitError("429 temporarily rate-limited upstream")
+
+    monkeypatch.setattr(litellm, "completion", always_429)
+    from ai_dev_team.reviewer import ModelVerdict
+    reg = ModelRegistry.load(config_path)
+    client = LiteLLMClient(reg, sleep=sleeps.append)
+    assert (client.transient_retries, client.backoff_s) == (5, 5.0)
+    with pytest.raises(LLMError):
+        client.complete_json("reviewer", "s", "u", ModelVerdict)
+    per_model = len(calls) // len({*calls})
+    assert per_model == 6 and sleeps[:5] == [5.0, 10.0, 20.0, 40.0, 60.0]
+
+    reg.defaults.transient_retries, reg.defaults.retry_backoff_s = 1, 2.0
+    calls.clear(); sleeps.clear()
+    with pytest.raises(LLMError):
+        LiteLLMClient(reg, sleep=sleeps.append).complete_json("reviewer", "s", "u", ModelVerdict)
+    assert sleeps[:1] == [2.0] and len(calls) // len({*calls}) == 2

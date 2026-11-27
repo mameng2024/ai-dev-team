@@ -63,13 +63,16 @@ def retry_after(exc: Exception) -> float | None:
 
 class LiteLLMClient:
     def __init__(self, registry: ModelRegistry, usage_sink=None, timeout_s: int | None = None,
-                 transient_retries: int = 3, backoff_s: float = 2.0, sleep=None,
+                 transient_retries: int | None = None, backoff_s: float | None = None,
+                 sleep=None,
                  trace_sink=None, project_id: str | None = None):
         # trace_sink(**call) keeps each call's prompt and reply (TaskRepository.record_call)
         self.trace_sink = trace_sink
         self.project_id = project_id
-        self.transient_retries = transient_retries
-        self.backoff_s = backoff_s
+        d = registry.defaults
+        self.transient_retries = (d.transient_retries if transient_retries is None
+                                  else transient_retries)
+        self.backoff_s = d.retry_backoff_s if backoff_s is None else backoff_s
         import time as _time
         self.sleep = sleep or _time.sleep
         self.registry = registry
@@ -155,8 +158,8 @@ class LiteLLMClient:
                     raise
                 wait = retry_after(exc) or self.backoff_s * (2 ** attempt)
                 self._usage(model, {}, "RETRY", task_id)
-                log.warning("model %s transient error (%s); retry in %.1fs", model,
-                            type(exc).__name__, wait)
+                log.warning("model %s transient error (%s); retry %d/%d in %.1fs", model,
+                            type(exc).__name__, attempt + 1, self.transient_retries, wait)
                 self.sleep(min(wait, 60))
         raise AssertionError("unreachable")
 
