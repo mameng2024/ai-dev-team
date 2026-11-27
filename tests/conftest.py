@@ -24,7 +24,7 @@ def repo(tmp_path: Path) -> TaskRepository:
 @pytest.fixture
 def config_path(tmp_path: Path) -> Path:
     dst = tmp_path / "agents.yaml"
-    shutil.copy(ROOT / "config" / "agents.yaml", dst)
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", dst)
     return dst
 
 

@@ -30,7 +30,7 @@ def server(tmp_path, monkeypatch):
         monkeypatch.delenv(k, raising=False)
     cfg = tmp_path / "config" / "agents.yaml"
     cfg.parent.mkdir()
-    shutil.copy(ROOT / "config" / "agents.yaml", cfg)
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
     srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, TOKEN))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_port}", cfg
@@ -102,7 +102,7 @@ def test_keys_saved_privately_and_never_returned(server, tmp_path):
     f = tmp_path / "home" / "secrets.env"
     assert "DEEPSEEK_API_KEY=sk-abc123" in f.read_text()
     assert stat.S_IMODE(os.stat(f).st_mode) == 0o600
-    assert ModelRegistry.load(ROOT / "config" / "agents.yaml").providers["deepseek"].api_key() \
+    assert ModelRegistry.load(ROOT / "tests" / "fixtures" / "agents.yaml").providers["deepseek"].api_key() \
         == "sk-abc123"
     assert call(base, "/api/key", {"name": "bad name", "value": "x"})[0] == 400
     call(base, "/api/key", {"name": "DEEPSEEK_API_KEY", "delete": True})
@@ -113,7 +113,7 @@ def test_env_var_wins_over_file(server, monkeypatch):
     base, _ = server
     call(base, "/api/key", {"name": "DEEPSEEK_API_KEY", "value": "from-file"})
     monkeypatch.setenv("DEEPSEEK_API_KEY", "from-env")
-    reg = ModelRegistry.load(ROOT / "config" / "agents.yaml")
+    reg = ModelRegistry.load(ROOT / "tests" / "fixtures" / "agents.yaml")
     assert reg.providers["deepseek"].api_key() == "from-env"
 
 
@@ -162,7 +162,7 @@ def test_dashboard_api(tmp_path, repo):
     repo.promote_ready()
     repo.record_usage("deepseek/deepseek-v4-pro", 100, 20, "OK", "p1:T1")
     cfg = tmp_path / "agents.yaml"
-    shutil.copy(ROOT / "config" / "agents.yaml", cfg)
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
     srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, TOKEN, repo.db.path))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_port}"

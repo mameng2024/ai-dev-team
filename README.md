@@ -44,13 +44,18 @@ program checks first, then the Manager, then you. You merge into main yourself.
 
 ## Roles
 
-| Agent | Default model | Job |
+| Agent | Default model (OpenRouter free) | Job |
 |---|---|---|
-| Manager | Qwen4-Max (DashScope) | turns a request into a plan |
-| Architect | DeepSeek-V4-Pro | builds a dependency-checked task DAG |
-| Developer A/B | DeepSeek-V4.1-Flash through OpenCode | write code, one worktree per task, 2 in parallel |
-| Reviewer | DeepSeek-V4-Pro, separate process | reads the diff and the test report, has a veto |
+| Manager | Nemotron 3 Ultra `:free` | turns a request into a plan |
+| Architect | Nemotron 3 Ultra `:free` | builds a dependency-checked task DAG |
+| Developer A/B | Nemotron 3.5 Super `:free` through OpenCode | write code, one worktree per task |
+| Reviewer | Gemma 4 31B `:free`, separate process | reads the diff and the test report, has a veto |
 | Scheduler | (code, no model) | leases, retries, state machine, merge queue |
+
+The default is `config/agents.yaml` = the `openrouter-free` preset: one `OPENROUTER_API_KEY`,
+no cost, but rate-limited (concurrency 1). For stronger paid models run
+`ai-dev-team use-preset openrouter`; any other vendor (DeepSeek, DashScope, ...) is set up by
+hand on the model settings page.
 
 ## Install
 

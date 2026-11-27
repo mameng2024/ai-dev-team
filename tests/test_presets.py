@@ -43,3 +43,9 @@ def test_openrouter_free_preset_uses_only_free_models():
     m = reg.by_role(AgentRole.MANAGER)[0]
     r = reg.by_role(AgentRole.REVIEWER)[0]
     assert _vendor(m.model) != _vendor(r.model)
+
+
+def test_repo_default_is_openrouter_free_preset():
+    root = Path(__file__).parents[1]
+    assert (root / "config/agents.yaml").read_text() == \
+        (root / "src/ai_dev_team/presets/openrouter-free.yaml").read_text()

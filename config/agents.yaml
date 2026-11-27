@@ -1,65 +1,58 @@
-# AI Dev Team - per-agent model configuration
-# Model IDs use LiteLLM format "<provider>/<model-id>".
-# !! Verify every model ID against your provider console before first run.
-#    Nothing here is assumed to exist; `ai-dev-team config-check` reports what is missing.
-# API keys are read from environment variables only (never written in this file).
+# AI Dev Team - OpenRouter FREE preset (one key: OPENROUTER_API_KEY, :free models only)
+# Free models have per-minute and per-day request caps on OpenRouter, so concurrency is 1.
+# Model IDs are "openrouter/<vendor>/<model>" (LiteLLM and OpenCode use the same form).
+# Checked against https://openrouter.ai/api/v1/models on 2026-11-20.
 
 defaults:
   timeout_s: 180
-  max_retries: 3          # per-task rework limit
-  max_concurrency: 2      # concurrent Developer tasks
-  lease_seconds: 900      # a claimed task returns to READY if its worker stops renewing
+  max_retries: 3
+  max_concurrency: 1
+  lease_seconds: 900
 
 providers:
-  deepseek:
-    api_key_env: DEEPSEEK_API_KEY
-    api_base: https://api.deepseek.com
-  dashscope:
-    api_key_env: DASHSCOPE_API_KEY
-    api_base: https://dashscope.aliyuncs.com/compatible-mode/v1
+  openrouter:
+    api_key_env: OPENROUTER_API_KEY
+    api_base: https://openrouter.ai/api/v1
 
 agents:
   manager:
     role: MANAGER
-    provider: dashscope
-    model: dashscope/qwen4-max          # TODO verify exact Qwen4-Max model ID in Model Studio
+    provider: openrouter
+    model: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
     reasoning: high
-    fallbacks: [deepseek/deepseek-v4-pro]
+    fallbacks: [openrouter/nvidia/nemotron-3.5-super-vl:free]
   architect:
     role: ARCHITECT
-    provider: deepseek
-    model: deepseek/deepseek-v4-pro
+    provider: openrouter
+    model: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
     reasoning: high
-    fallbacks: [dashscope/qwen4-max]
+    fallbacks: [openrouter/nvidia/nemotron-3.5-super-vl:free]
   developer-a:
     role: DEVELOPER
-    provider: deepseek
-    model: deepseek/deepseek-flash
+    provider: openrouter
+    model: openrouter/nvidia/nemotron-3.5-super-vl:free
     reasoning: medium
-    fallbacks: [deepseek/deepseek-v4-pro]
-    executor: opencode                  # code is written by OpenCode, this model is passed to it
+    fallbacks: [openrouter/nvidia/nemotron-3-ultra-550b-a55b:free]
+    executor: opencode
   developer-b:
     role: DEVELOPER
-    provider: deepseek
-    model: deepseek/deepseek-flash
+    provider: openrouter
+    model: openrouter/nvidia/nemotron-3.5-super-vl:free
     reasoning: medium
-    fallbacks: [deepseek/deepseek-v4-pro]
+    fallbacks: [openrouter/nvidia/nemotron-3-ultra-550b-a55b:free]
     executor: opencode
   reviewer:
     role: REVIEWER
-    provider: deepseek
-    model: deepseek/deepseek-v4-pro
+    provider: openrouter
+    model: openrouter/google/gemma-4-31b-it:free   # different vendor from Manager: independent review
     reasoning: high
-    fallbacks: []                       # never silently downgrade the reviewer
-    independent: true                   # separate process/session; never sees developer session
+    fallbacks: []
+    independent: true
 
-# OpenCode (Developer executor)
 opencode:
-  auto_approve: true          # pass --auto (tool permissions), only inside task worktrees
-  model_map: {}               # LiteLLM id -> OpenCode id if they differ; see `opencode models`
-  # e.g. deepseek/deepseek-flash: deepseek/deepseek-v4-flash
+  auto_approve: true
+  model_map: {}
 
-# Developer model may be switched per task by complexity (P2+):
 developer_routing:
-  simple: deepseek/deepseek-flash
-  complex: deepseek/deepseek-v4-pro
+  simple: openrouter/nvidia/nemotron-3.5-super-vl:free
+  complex: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free

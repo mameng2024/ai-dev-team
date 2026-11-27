@@ -78,7 +78,7 @@ def call(base, path, body=None):
 def test_unified_page_end_to_end(tmp_path, monkeypatch):
     """Add a project, rehearse a run (real states untouched), see the overview, quit."""
     cfg = tmp_path / "agents.yaml"
-    shutil.copy(ROOT / "config" / "agents.yaml", cfg)
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
     db = tmp_path / "db.sqlite3"
     monkeypatch.setenv("AI_DEV_TEAM_CONFIG", str(cfg))
     monkeypatch.setenv("AI_DEV_TEAM_DB", str(db))

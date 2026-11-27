@@ -62,7 +62,7 @@ def make_task(repo, tid="T1"):
 
 
 def pipeline(repo, ws, tmp_path):
-    cfg = Path(__file__).resolve().parents[1] / "config" / "agents.yaml"
+    cfg = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "agents.yaml"
     return ReviewPipeline(repo, Tester(), Reviewer(cfg), lambda _t: ws, base_ref="main")
 
 

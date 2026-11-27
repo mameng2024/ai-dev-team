@@ -21,7 +21,7 @@ from ai_dev_team.tester import Tester
 from ai_dev_team.worktrees import GitError, WorktreeManager, git
 
 FAKE = Path(__file__).parent / "fakes" / "opencode"
-CFG = Path(__file__).resolve().parents[1] / "config" / "agents.yaml"
+CFG = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "agents.yaml"
 PY = sys.executable
 
 

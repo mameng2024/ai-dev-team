@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Default model config is now the OpenRouter free preset (`config/agents.yaml` = `openrouter-free`), the same as the desktop app. DeepSeek/DashScope are configured by hand. The old config is kept as a test fixture.
 - Test and acceptance commands that say `python` or `python3` now run the project's
   `.venv`/`venv` interpreter, else `$VIRTUAL_ENV`, else whichever of `python`/`python3` is
   on PATH. macOS has no `python`, so such checks used to fail with exit 127.
