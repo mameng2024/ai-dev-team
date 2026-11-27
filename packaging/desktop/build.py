@@ -71,6 +71,7 @@ def pyinstaller() -> None:
         "--copy-metadata", "litellm",
         "--copy-metadata", "ai-dev-team",
         "--hidden-import", "ai_dev_team.cli",
+        "--collect-submodules", "ai_dev_team",  # review_worker etc. are only run via -m
         "--add-data", f"{ROOT / 'src' / 'ai_dev_team' / 'presets'}{sep}ai_dev_team/presets",
         *icon(),
         str(HERE / "entry.py"),
@@ -126,6 +127,12 @@ def smoke() -> None:
         print(r.stdout, r.stderr, text)
         if r.returncode != 0 or "smoke ok" not in text:
             raise SystemExit("smoke test failed")
+        # Background jobs re-launch the app as `<app> -m ai_dev_team <command>`.
+        r = subprocess.run([str(executable()), "-m", "ai_dev_team", "--help"],
+                           capture_output=True, text=True, env=env, timeout=180, check=False)
+        if r.returncode != 0 or "project-add" not in r.stdout:
+            print(r.stdout, r.stderr)
+            raise SystemExit("smoke test failed: `-m ai_dev_team` (job runner) does not work")
 
 
 if __name__ == "__main__":

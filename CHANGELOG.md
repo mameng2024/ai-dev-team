@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix (desktop app): every button that starts a job (添加, 规划, 运行, 验收…) failed with
+  `No such option: -m`. Jobs re-launch `sys.executable -m ai_dev_team`, and in the packaged
+  app `sys.executable` is the app itself. The app now understands `-m ai_dev_team` and
+  `-m ai_dev_team.review_worker`; the dmg smoke test checks it.
 - Model call log: every Manager / Architect / Reviewer call keeps its full prompt and reply,
   every OpenCode run keeps its prompt and stdout/stderr (SQLite table `model_calls`, schema
   v4, 200k chars per side). The board has a new "模型调用记录（输入 / 输出）" section: click a

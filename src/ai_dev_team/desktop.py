@@ -136,8 +136,29 @@ def _open_window(url: str) -> bool:
         return False
 
 
+def _run_module(argv: list[str]) -> int:
+    """The packaged app has no separate Python: background jobs re-launch the app itself as
+    `<app> -m ai_dev_team <command>` (job runner) or `<app> -m ai_dev_team.review_worker`
+    (reviewer process), mirroring `python -m`."""
+    module, rest = (argv[0], argv[1:]) if argv else ("", [])
+    if module == "ai_dev_team":
+        prepare_environment()
+        from .cli import app
+        app(args=rest, prog_name="ai-dev-team")
+        return 0
+    if module == "ai_dev_team.review_worker":
+        prepare_environment()
+        from . import review_worker
+        sys.argv = ["ai_dev_team.review_worker", *rest]
+        return review_worker.main()
+    print(f"{APP_NAME}: unsupported module {module!r}", file=sys.stderr)
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["-m"]:
+        return _run_module(argv[1:])
     if argv and argv[0] not in ("--smoke", "--browser"):
         # Packaged app used as a CLI: `AI Dev Team.exe status`, etc.
         prepare_environment()
