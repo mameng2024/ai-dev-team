@@ -25,7 +25,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 DIST = ROOT / "dist"
 SYSTEM = platform.system()
-VERSION = re.search(r'^version = "(.+)"', (ROOT / "pyproject.toml").read_text(), re.M).group(1)
+VERSION = re.search(r'^version = "(.+)"', (ROOT / "pyproject.toml").read_text(), re.MULTILINE).group(1)
 NAME = "ai-dev-team" if SYSTEM == "Linux" else "AI Dev Team"
 
 
@@ -120,7 +120,7 @@ def smoke() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, AI_DEV_TEAM_APP_DIR=tmp, AI_DEV_TEAM_HOME=tmp)
         r = subprocess.run([str(executable()), "--smoke"], capture_output=True, text=True,
-                           env=env, timeout=180)
+                           env=env, timeout=180, check=False)
         result = Path(tmp, "smoke.txt")
         text = result.read_text() if result.exists() else ""
         print(r.stdout, r.stderr, text)

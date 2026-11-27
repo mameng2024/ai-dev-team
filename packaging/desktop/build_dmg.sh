@@ -53,9 +53,10 @@ if [ ! -x "$VENV/bin/python" ]; then
       >/dev/null 2>&1
   }
   PYBIN=""
-  for c in ${PYTHON:-} python3.12 python3.13 python3.14 python3 \
-           /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.13 /usr/local/bin/python3.12; do
-    [ -n "$c" ] || continue
+  CANDIDATES=(python3.12 python3.13 python3.14 python3
+              /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.13 /usr/local/bin/python3.12)
+  [ -n "${PYTHON:-}" ] && CANDIDATES=("$PYTHON" "${CANDIDATES[@]}")
+  for c in "${CANDIDATES[@]}"; do
     command -v "$c" >/dev/null 2>&1 || continue
     usable "$c" || continue
     REAL="$("$c" -c 'import os, sys; print(os.path.realpath(sys.executable))')"

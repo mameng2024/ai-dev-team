@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Test and acceptance commands that say `python` or `python3` now run the project's
+  `.venv`/`venv` interpreter, else `$VIRTUAL_ENV`, else whichever of `python`/`python3` is
+  on PATH. macOS has no `python`, so such checks used to fail with exit 127.
+- Lint: ruff pinned to 0.17.6 and run in the PR workflow; `build.py` cleaned up.
+- `build_dmg.sh`: `PYTHON=` paths with spaces work. `docs/MAC_APP.md`: architecture and
+  Gatekeeper notes for the unsigned dmg.
+
 - `packaging/desktop/build_dmg.sh`: one script builds the macOS app and the dmg from a
   clean checkout — venv, dependencies, PyInstaller, dmg, self-check. `--no-smoke`,
   `--fresh` and `--open`; it fails loudly if the app or the dmg is missing.

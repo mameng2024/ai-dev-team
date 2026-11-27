@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -83,6 +84,35 @@ def load_project_commands(workspace: Path) -> tuple[list[list[str]], bool, int]:
     return detected, True, 900
 
 
+PYTHON_NAMES = {"python", "python3"}
+
+
+def resolve_command(cmd: list[str], workspace: Path,
+                    env: dict[str, str] | None = None) -> list[str]:
+    """Point a bare `python`/`python3` at a real interpreter.
+
+    macOS ships `python3` but no `python`, and a project usually keeps its own venv. Order:
+    the workspace's .venv/venv, the active $VIRTUAL_ENV, then `python`, then `python3` on PATH.
+    Anything else, or an explicit path, is left alone.
+    """
+    if not cmd or cmd[0] not in PYTHON_NAMES:
+        return cmd
+    env = os.environ if env is None else env
+    roots = [workspace / ".venv", workspace / "venv"]
+    if env.get("VIRTUAL_ENV"):
+        roots.append(Path(env["VIRTUAL_ENV"]))
+    for root in roots:
+        for exe in (root / "bin" / "python", root / "Scripts" / "python.exe"):
+            if exe.is_file() and os.access(exe, os.X_OK):
+                return [str(exe), *cmd[1:]]
+    path = env.get("PATH")
+    for name in (cmd[0], "python3", "python"):
+        found = shutil.which(name, path=path)
+        if found:
+            return [found, *cmd[1:]]
+    return cmd
+
+
 def scrubbed_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items()
            if not any(m in k.upper() for m in SECRET_ENV_MARKERS)}
@@ -106,7 +136,8 @@ class Tester:
         for cmd in commands:
             start = time.monotonic()
             try:
-                r = subprocess.run(cmd, cwd=workspace, capture_output=True, text=True,
+                r = subprocess.run(resolve_command(cmd, workspace), cwd=workspace,
+                                   capture_output=True, text=True,
                                    timeout=timeout_s, env=scrubbed_env(), check=False)
                 out = (r.stdout + "\n" + r.stderr)[-self.tail_chars:]
                 results.append(CommandResult(command=cmd, exit_code=r.returncode,

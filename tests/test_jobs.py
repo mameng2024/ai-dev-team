@@ -2,6 +2,7 @@
 import json
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -82,7 +83,7 @@ def test_unified_page_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_DEV_TEAM_CONFIG", str(cfg))
     monkeypatch.setenv("AI_DEV_TEAM_DB", str(db))
     monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
-    subprocess.run(["python", "-m", "ai_dev_team", "init"], check=True, capture_output=True)
+    subprocess.run([sys.executable, "-m", "ai_dev_team", "init"], check=True, capture_output=True)
     proj = tmp_path / "Mini"
     proj.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(proj)], check=True)

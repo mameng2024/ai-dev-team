@@ -27,7 +27,12 @@ dist/AI-Dev-Team-<版本>-macos-<架构>.dmg
 ```
 
 生成的 dmg 是自包含的：拷到别的 Mac 上，打开、拖进「应用程序」即可，那台机器
-不需要 Python，也不用再跑脚本。第一次打开因为没签名，要右键选「打开」。
+不需要 Python，也不用再跑脚本。
+
+- 只能在同架构的 Mac 上用：Apple Silicon 编出的 dmg（`arm64`）在 Intel Mac 上打不开。
+- 没有签名：在自己这台 Mac 上编出的直接能开。从别处下载或拷来的，第一次打开会被拦下，
+  到「系统设置 → 隐私与安全性」底部点「仍要打开」（较新的 macOS 已不支持右键「打开」绕过）。
+  也可以在终端运行 `xattr -dr com.apple.quarantine "/Applications/AI Dev Team.app"`。
 
 选项：
 

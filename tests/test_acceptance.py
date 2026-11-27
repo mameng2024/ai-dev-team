@@ -1,5 +1,6 @@
 """Final acceptance: program checks decide, the Manager only judges with evidence,
 the person has the last word."""
+import os
 import sys
 from pathlib import Path
 
@@ -96,6 +97,9 @@ def test_guardrails_program_decides_and_manual_never_met():
 @pytest.fixture
 def proj(tmp_path, repo, monkeypatch):
     monkeypatch.setenv("AI_DEV_TEAM_HOME", str(tmp_path / "home"))
+    # Checks say `python`; make it the interpreter running the tests, venv or not.
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setenv("PATH", str(Path(PY).parent) + os.pathsep + os.environ.get("PATH", ""))
     project = tmp_path / "MiniTot"
     (project / "tests").mkdir(parents=True)
     sh(project, "init", "-q", "-b", "main")
@@ -238,3 +242,28 @@ def test_job_argv_for_acceptance():
         "reject", "minitot", "--note", "too dark", "--replan"]
     with pytest.raises(JobError):
         build_argv("reject", {"project": "minitot", "note": ""})
+
+
+def test_resolve_command_prefers_project_venv(tmp_path, monkeypatch):
+    from ai_dev_team.tester import resolve_command
+    exe = tmp_path / ".venv" / "bin" / "python"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    assert resolve_command(["python", "-m", "pytest"], tmp_path) == [str(exe), "-m", "pytest"]
+    assert resolve_command(["python3", "x.py"], tmp_path)[0] == str(exe)
+    assert resolve_command(["npm", "test"], tmp_path) == ["npm", "test"]
+
+
+def test_resolve_command_falls_back_to_python3(tmp_path):
+    from ai_dev_team.tester import resolve_command
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    py3 = bin_dir / "python3"
+    py3.write_text("#!/bin/sh\n")
+    py3.chmod(0o755)
+    env = {"PATH": str(bin_dir)}  # a Mac: python3 but no python
+    assert resolve_command(["python", "-m", "pytest"], tmp_path / "ws", env) == \
+        [str(py3), "-m", "pytest"]
+    assert resolve_command(["python"], tmp_path / "ws", {"PATH": str(tmp_path / "none")}) == \
+        ["python"]
