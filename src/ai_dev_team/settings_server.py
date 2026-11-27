@@ -126,6 +126,30 @@ def test_model(data: dict, model: str, reasoning: str = "low") -> dict:
         return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:500]}"}
 
 
+PRESET_LABELS = {
+    "openrouter": "OpenRouter（付费，一个 OPENROUTER_API_KEY）",
+    "openrouter-free": "OpenRouter 免费模型（有限流，并发 1）",
+    "deepseek-dashscope": "DeepSeek + 通义 DashScope（两个 Key）",
+}
+
+
+def list_presets() -> list[dict]:
+    """Built-in presets shipped in ai_dev_team/presets/."""
+    folder = resources.files("ai_dev_team").joinpath("presets")
+    names = sorted(p.name[:-5] for p in folder.iterdir() if p.name.endswith(".yaml"))
+    return [{"name": n, "label": PRESET_LABELS.get(n, n)} for n in names]
+
+
+def load_preset(name: str) -> dict:
+    """A preset's config, validated; raises KeyError for an unknown name."""
+    if name not in {p["name"] for p in list_presets()}:
+        raise KeyError(f"没有这个预设：{name}")
+    src = resources.files("ai_dev_team").joinpath("presets", f"{name}.yaml")
+    data = yaml.safe_load(src.read_text(encoding="utf-8")) or {}
+    ModelRegistry.model_validate(data)
+    return data
+
+
 def state(path: Path) -> dict:
     data = load_raw(path)
     errors, warnings = check(data)
@@ -306,6 +330,14 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 return None
             if route == "/api/state":
                 return self._send(200, state(config_path))
+            if route == "/api/presets":
+                name = (q.get("name") or [None])[0]
+                if not name:
+                    return self._send(200, {"presets": list_presets()})
+                try:
+                    return self._send(200, {"name": name, "config": load_preset(name)})
+                except KeyError as exc:
+                    return self._send(404, {"error": exc.args[0]})
             if route == "/dashboard":
                 return self._send(200, board, "text/html")
             if route == "/api/dashboard":
@@ -341,7 +373,10 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     return self._send(200, {"ok": True})
                 if route == "/api/validate":
                     errors, warnings = check(body["config"])
-                    return self._send(200, {"errors": errors, "warnings": warnings})
+                    keys = {name: {"env": pr.get("api_key_env"),
+                                   "source": secret_source(pr.get("api_key_env", ""))}
+                            for name, pr in (body["config"].get("providers") or {}).items()}
+                    return self._send(200, {"errors": errors, "warnings": warnings, "keys": keys})
                 if route == "/api/save":
                     backup = save(config_path, body["config"])
                     return self._send(200, {**state(config_path),
