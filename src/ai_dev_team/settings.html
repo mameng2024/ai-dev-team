@@ -53,13 +53,6 @@
 <main>
   <div class="card" id="checkbox"><b>检查结果</b><ul id="checks"></ul></div>
 
-  <h2>预设</h2>
-  <div class="card">
-    <div class="row"><label>一键套用</label><select id="preset"></select>
-      <button id="applyPreset">套用</button></div>
-    <div class="hint">套用后页面里的模型全部换成预设，点右上角「保存」才生效（旧配置自动备份）；已保存的 Key 不受影响。</div>
-  </div>
-
   <h2>Agent 模型</h2>
   <div class="grid" id="agents"></div>
 
@@ -226,22 +219,11 @@ document.getElementById("save").onclick=async()=>{
     toast(S.backup?"已保存，旧配置已备份":"已保存"); }
   catch(e){ toast("✕ "+e.message); } };
 document.getElementById("reload").onclick=load;
-async function loadPresets(){ const sel=document.getElementById("preset"); sel.innerHTML="";
-  const r=await api("/api/presets"); r.presets.forEach(p=>sel.append(el("option",{value:p.name},p.label))); }
-document.getElementById("applyPreset").onclick=async()=>{
-  const name=document.getElementById("preset").value; if(!name) return;
-  if(dirty && !confirm("当前有未保存的修改，套用预设会覆盖它们。继续？")) return;
-  try{ const r=await api("/api/presets?name="+encodeURIComponent(name));
-    cfg=r.config; dirty=true; renderAll();
-    const v=await api("/api/validate",{config:cfg}); S.keys=v.keys; renderProviders(); renderChecks(v.errors,v.warnings);
-    toast("已套用预设，点「保存」生效"); }
-  catch(e){ toast("✕ "+e.message); } };
 document.getElementById("addProvider").onclick=()=>{
   const name=prompt("厂商名（也是模型前缀，例如 openai、anthropic、moonshot）"); if(!name) return;
   cfg.providers[name.trim()]={api_key_env:name.trim().toUpperCase().replace(/[^A-Z0-9]/g,"_")+"_API_KEY"};
   changed(); renderAll(); };
 window.addEventListener("beforeunload",e=>{ if(dirty){ e.preventDefault(); e.returnValue=""; } });
-loadPresets().catch(()=>{});
 load().catch(e=>document.body.innerHTML="<p style='padding:24px'>无法加载："+e.message+"<br>请用命令行打印的完整链接打开。</p>");
 </script>
 </body>

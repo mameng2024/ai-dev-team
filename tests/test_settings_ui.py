@@ -176,20 +176,3 @@ def test_dashboard_api(tmp_path, repo):
         assert any(e["event_type"] == "TASK_CREATED" for e in d["events"])
     finally:
         srv.shutdown()
-
-
-def test_presets_listed_and_loadable(server):
-    base, cfg = server
-    names = [p["name"] for p in json.loads(call(base, "/api/presets")[1])["presets"]]
-    assert {"openrouter", "openrouter-free", "deepseek-dashscope"} <= set(names)
-    code, body = call(base, "/api/presets?name=openrouter")
-    data = json.loads(body)["config"]
-    assert code == 200 and set(data["providers"]) == {"openrouter"}
-    before = cfg.read_text()
-    assert call(base, "/api/presets?name=nope")[0] == 404
-    assert cfg.read_text() == before  # loading a preset never writes the config
-    res = json.loads(call(base, "/api/validate", {"config": data})[1])
-    assert res["errors"] == []
-    assert res["keys"]["openrouter"]["env"] == "OPENROUTER_API_KEY"
-    st = json.loads(call(base, "/api/save", {"config": data})[1])
-    assert set(st["config"]["providers"]) == {"openrouter"} and st["backup"]
