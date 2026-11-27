@@ -114,8 +114,8 @@ class OpenCodeExecutor:
                       rework_notes: list[str] | None = None) -> ExecutionResult:
         execution_id = str(uuid.uuid4())
         started = datetime.now(UTC)
-        cmd = await asyncio.to_thread(self.command, model, build_prompt(task, rework_notes),
-                                      workspace)
+        prompt = build_prompt(task, rework_notes)
+        cmd = await asyncio.to_thread(self.command, model, prompt, workspace)
         env = {**os.environ, **self.extra_env}
         proc = await asyncio.create_subprocess_exec(
             *cmd, cwd=str(workspace), env=env, stdin=asyncio.subprocess.DEVNULL,
@@ -138,8 +138,8 @@ class OpenCodeExecutor:
         return ExecutionResult(
             execution_id=execution_id, task_id=task.id, worker_id=worker_id,
             exit_code=proc.returncode if proc.returncode is not None else -9,
-            stdout=stdout_b.decode("utf-8", errors="replace")[-20000:],
-            stderr=stderr_b.decode("utf-8", errors="replace")[-20000:],
+            stdout=stdout_b.decode("utf-8", errors="replace")[-200000:],
+            stderr=stderr_b.decode("utf-8", errors="replace")[-200000:], prompt=prompt,
             started_at=started, finished_at=datetime.now(UTC), timed_out=timed_out)
 
     @staticmethod

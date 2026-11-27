@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import Protocol, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -62,7 +63,11 @@ def retry_after(exc: Exception) -> float | None:
 
 class LiteLLMClient:
     def __init__(self, registry: ModelRegistry, usage_sink=None, timeout_s: int | None = None,
-                 transient_retries: int = 3, backoff_s: float = 2.0, sleep=None):
+                 transient_retries: int = 3, backoff_s: float = 2.0, sleep=None,
+                 trace_sink=None, project_id: str | None = None):
+        # trace_sink(**call) keeps each call's prompt and reply (TaskRepository.record_call)
+        self.trace_sink = trace_sink
+        self.project_id = project_id
         self.transient_retries = transient_retries
         self.backoff_s = backoff_s
         import time as _time
@@ -110,14 +115,19 @@ class LiteLLMClient:
             for attempt in range(2):  # one repair retry per model on invalid JSON
                 prompt = user if attempt == 0 else (
                     user + f"\n\nYour previous answer was invalid: {errors[-1]}\nReturn valid JSON.")
+                t0 = time.monotonic()
+                trace = {"role": agent_id, "model": model, "task_id": task_id,
+                         "input_text": f"[system]\n{sys_prompt}\n\n[user]\n{prompt}"}
                 try:
                     text, usage = self._call_with_backoff(model, sys_prompt, prompt,
                                                           agent.reasoning, task_id)
-                except LLMError:
+                except LLMError as exc:
+                    self._trace(trace, "ERROR", str(exc), {}, t0)
                     raise
                 except Exception as exc:  # noqa: BLE001 - network / provider error -> next model
                     errors.append(f"{model}: {exc}")
                     self._usage(model, {}, "ERROR", task_id)
+                    self._trace(trace, "ERROR", f"{type(exc).__name__}: {exc}", {}, t0)
                     log.warning("model %s failed: %s", model, exc)
                     break
                 try:
@@ -125,8 +135,10 @@ class LiteLLMClient:
                 except (ValidationError, LLMError, ValueError) as exc:
                     errors.append(f"{model}: invalid output: {str(exc)[:300]}")
                     self._usage(model, usage, "INVALID", task_id)
+                    self._trace(trace, "INVALID", text, usage, t0)
                     continue
                 self._usage(model, usage, "OK", task_id)
+                self._trace(trace, "OK", text, usage, t0)
                 return result
         raise LLMError(f"all models failed for {agent_id}: " + " | ".join(errors))
 
@@ -147,6 +159,18 @@ class LiteLLMClient:
                             type(exc).__name__, wait)
                 self.sleep(min(wait, 60))
         raise AssertionError("unreachable")
+
+    def _trace(self, trace: dict, status: str, output: str, usage: dict, t0: float) -> None:
+        if not self.trace_sink:
+            return
+        try:
+            self.trace_sink(kind="llm", status=status, output_text=output,
+                            input_tokens=usage.get("input_tokens", 0),
+                            output_tokens=usage.get("output_tokens", 0),
+                            duration_ms=int((time.monotonic() - t0) * 1000),
+                            project_id=self.project_id, **trace)
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
+            log.warning("could not record model call: %s", exc)
 
     def _usage(self, model: str, usage: dict, status: str, task_id: str | None) -> None:
         if self.usage_sink:

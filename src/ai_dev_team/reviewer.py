@@ -56,6 +56,7 @@ class ReviewOutput(BaseModel):
     model: str
     input_tokens: int = 0
     output_tokens: int = 0
+    calls: list[dict] = []  # each model call's prompt and reply, recorded by the pipeline
 
 
 def build_input(task: TaskSpec, previous_fixes: list[str], diff: DiffBundle,

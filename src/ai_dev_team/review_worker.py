@@ -26,14 +26,17 @@ def main() -> int:
         return 0
     reg = ModelRegistry.load()
     usage: list[tuple] = []
-    client = LiteLLMClient(reg, usage_sink=lambda *a, **k: usage.append(a))
+    calls: list[dict] = []
+    client = LiteLLMClient(reg, usage_sink=lambda *a, **k: usage.append(a),
+                           trace_sink=lambda **k: calls.append(k))
     verdict = client.complete_json("reviewer", REVIEWER_SYSTEM, render_prompt(inp), ModelVerdict,
                                    task_id=inp.task.id)
     ok = [u for u in usage if u[3] == "OK"]
     model = ok[-1][0] if ok else reg.get("reviewer").model
     print(ReviewOutput(verdict=verdict, model=model,
                        input_tokens=sum(u[1] for u in usage),
-                       output_tokens=sum(u[2] for u in usage)).model_dump_json())
+                       output_tokens=sum(u[2] for u in usage),
+                       calls=calls).model_dump_json())
     return 0
 
 

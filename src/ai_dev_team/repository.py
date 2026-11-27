@@ -585,6 +585,54 @@ class TaskRepository:
                    estimated_cost,status) VALUES(?,?,?,?,?,?,?)""",
                 (str(uuid.uuid4()), task_id, model_id, input_tokens, output_tokens, cost, status))
 
+    CALL_TEXT_LIMIT = 200_000  # chars kept per input / output (tail for output)
+
+    def record_call(self, *, role: str, kind: str, model: str | None, status: str,
+                    input_text: str = "", output_text: str = "", input_tokens: int = 0,
+                    output_tokens: int = 0, duration_ms: int | None = None,
+                    task_id: str | None = None, project_id: str | None = None) -> int:
+        """Keep one model call's full input and output so the board can show it."""
+        lim = self.CALL_TEXT_LIMIT
+        if task_id and not project_id:
+            try:
+                project_id = self.get_task(task_id)["project_id"]
+            except KeyError:
+                project_id = None
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                """INSERT INTO model_calls(project_id,task_id,role,kind,model,status,input_text,
+                   output_text,input_tokens,output_tokens,duration_ms)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (project_id, task_id, role, kind, model, status, (input_text or "")[:lim],
+                 (output_text or "")[-lim:], input_tokens or 0, output_tokens or 0,
+                 duration_ms))
+            return int(cur.lastrowid)
+
+    def model_calls(self, project_id: str | None = None, task_id: str | None = None,
+                    limit: int = 100) -> list[dict]:
+        """Newest first, without the full texts (a short preview of each)."""
+        conds, params = [], []
+        if project_id:
+            conds.append("project_id=?")
+            params.append(project_id)
+        if task_id:
+            conds.append("task_id=?")
+            params.append(task_id)
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        with self.db.connect() as conn:
+            return [dict(r) for r in conn.execute(
+                f"""SELECT id, project_id, task_id, role, kind, model, status, input_tokens,
+                    output_tokens, duration_ms, created_at,
+                    length(input_text) AS input_chars, length(output_text) AS output_chars,
+                    substr(output_text, 1, 160) AS output_preview
+                    FROM model_calls {where} ORDER BY id DESC LIMIT ?""",
+                (*params, limit))]
+
+    def model_call(self, call_id: int) -> dict | None:
+        with self.db.connect() as conn:
+            r = conn.execute("SELECT * FROM model_calls WHERE id=?", (call_id,)).fetchone()
+            return dict(r) if r else None
+
     def events(self, task_id: str | None = None) -> list[dict]:
         with self.db.connect() as conn:
             if task_id:

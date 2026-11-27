@@ -144,7 +144,8 @@ def _plan(project_id: str, request: str, save: bool, ctx: str = "") -> None:
     if repo.get_project(project_id) is None:
         raise typer.BadParameter(f"unknown project {project_id}; run project-add first")
     reg = settings.registry()
-    llm = LiteLLMClient(reg, usage_sink=repo.record_usage)
+    llm = LiteLLMClient(reg, usage_sink=repo.record_usage, trace_sink=repo.record_call,
+                        project_id=project_id)
     state = Planner(llm).run(request, ctx)
     if state.get("problems"):
         print("[red]Architect could not produce a valid DAG:[/red]")
@@ -390,7 +391,8 @@ def acceptance(project_id: str):
 
     settings, repo = _repo()
     wt = _worktrees(repo, project_id)
-    llm = LiteLLMClient(settings.registry(), usage_sink=repo.record_usage)
+    llm = LiteLLMClient(settings.registry(), usage_sink=repo.record_usage,
+                        trace_sink=repo.record_call, project_id=project_id)
     try:
         report = ManagerAcceptance(llm, repo, wt).run(project_id)
     except AcceptanceError as exc:

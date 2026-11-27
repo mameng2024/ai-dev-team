@@ -139,6 +139,7 @@ class DurableScheduler:
                     claim.task, workspace, self.model_for(claim.task, worker), worker.id,
                     timeout=self.timeout_seconds, rework_notes=claim.rework_notes)
                 ok = result.exit_code == 0 and not result.timed_out
+                self._record_call(claim, worker, result, ok)
                 status = self.repo.finish_execution(
                     claim, success=ok, exit_code=result.exit_code, timed_out=result.timed_out,
                     commit_sha=result.commit_sha,
@@ -160,6 +161,23 @@ class DurableScheduler:
         if status == TaskStatus.TESTING and self.on_testing:
             await self.on_testing(claim.task.id)
             self.report.outcomes[claim.task.id] = self.repo.status_of(claim.task.id).value
+
+    def _record_call(self, claim: Claim, worker: WorkerSpec, result, ok: bool) -> None:
+        record = getattr(self.repo, "record_call", None)
+        if record is None:
+            return
+        status = "TIMEOUT" if result.timed_out else ("OK" if ok else "FAILED")
+        out = result.stdout
+        if result.stderr.strip():
+            out += "\n\n[stderr]\n" + result.stderr
+        try:
+            record(role=worker.id, kind="opencode", model=self.model_for(claim.task, worker),
+                   status=status, input_text=result.prompt, output_text=out,
+                   duration_ms=int((result.finished_at - result.started_at)
+                                   .total_seconds() * 1000),
+                   task_id=claim.task.id, project_id=claim.task.project_id)
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
+            log.warning("could not record developer output for %s: %s", claim.task.id, exc)
 
     async def _heartbeat(self, claim: Claim) -> None:
         try:

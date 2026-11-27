@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Columns added after v0.1.0, applied to existing databases by `initialize()`.
 MIGRATIONS_V2 = [
@@ -157,6 +157,25 @@ CREATE TABLE IF NOT EXISTS acceptances (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_acceptances_project ON acceptances(project_id);
+
+-- v4: every model call's input and output (LLM roles and OpenCode developers), for the board.
+CREATE TABLE IF NOT EXISTS model_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT,
+    task_id TEXT,
+    role TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('llm','opencode')),
+    model TEXT,
+    status TEXT NOT NULL,
+    input_text TEXT NOT NULL DEFAULT '',
+    output_text TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_calls_task ON model_calls(task_id);
+CREATE INDEX IF NOT EXISTS idx_calls_project ON model_calls(project_id);
 
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 """

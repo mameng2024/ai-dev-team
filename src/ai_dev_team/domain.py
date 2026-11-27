@@ -83,6 +83,7 @@ class ExecutionResult(BaseModel):
     exit_code: int
     stdout: str = ""
     stderr: str = ""
+    prompt: str = ""  # what the developer was asked, kept for the call log
     started_at: datetime
     finished_at: datetime
     timed_out: bool = False

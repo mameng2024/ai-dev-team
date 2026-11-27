@@ -317,7 +317,31 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 from .repository import TaskRepository
                 project = (q.get("project") or [None])[0] or None
                 return self._send(200, TaskRepository(Database(Path(db_path))).dashboard(project))
+            if route == "/api/calls" or route.startswith("/api/calls/"):
+                return self._calls(route, q)
             return self._send(404, {"error": "not found"})
+
+        def _calls(self, route: str, q: dict):
+            """Model call log: list (no full texts) or one call with its input and output."""
+            import sqlite3
+
+            from .db import Database
+            from .repository import TaskRepository
+            if db_path is None or not Path(db_path).exists():
+                return self._send(200, {"calls": []})
+            repo = TaskRepository(Database(Path(db_path)))
+            try:
+                if route == "/api/calls":
+                    return self._send(200, {"calls": repo.model_calls(
+                        (q.get("project") or [None])[0] or None,
+                        (q.get("task") or [None])[0] or None)})
+                tail = route.rsplit("/", 1)[-1]
+                call = repo.model_call(int(tail)) if tail.isdigit() else None
+            except sqlite3.OperationalError:  # database from before v0.7: no call log yet
+                return self._send(200, {"calls": []})
+            if call is None:
+                return self._send(404, {"error": "没有这条记录"})
+            return self._send(200, call)
 
         def do_POST(self):
             if not self._authorized() or self.headers.get("X-Token") is None:

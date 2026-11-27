@@ -68,6 +68,11 @@ class ReviewPipeline:
             return TaskStatus.REVIEWING
         self.repo.record_usage(out.model, out.input_tokens, out.output_tokens, "OK",
                                task_id=task_id)
+        for call in out.calls:
+            try:
+                self.repo.record_call(**{**call, "task_id": task_id})
+            except Exception as exc:  # noqa: BLE001 - the log must never block a review
+                log.warning("%s: could not record reviewer call: %s", task_id, exc)
         execution = self.repo.latest_execution(task_id)
         self.repo.add_artifact(task_id, "DIFF_STATS", {
             "head": diff.head_sha, "files": [f.model_dump() for f in diff.files],

@@ -33,6 +33,18 @@
   @media (max-width:900px){ .grid2{grid-template-columns:1fr;} }
   select { font:inherit; border:1px solid var(--line); border-radius:8px; padding:4px 8px; background:#fff; }
   body.embed header h1, body.embed nav { display:none; }
+  tr.click { cursor:pointer; } tr.click:hover td { background:#fafaf8; } tr.sel td { background:#eef1fd; }
+  .btn { font:inherit; font-size:12px; border:1px solid var(--line); background:#fff; border-radius:8px; padding:3px 10px; cursor:pointer; }
+  .OK{background:#eaf7ef;color:#1f8a4c} .INVALID,.TIMEOUT{background:#fff4e0;color:#b26a00} .ERROR{background:#fdeeee;color:#c62828}
+  #callBox { position:fixed; inset:0; background:rgba(0,0,0,.35); display:none; z-index:10; padding:32px; }
+  #callBox.on { display:flex; justify-content:center; }
+  #callBox .panel { background:#fff; border-radius:12px; width:min(1100px,100%); display:flex; flex-direction:column; min-height:0; }
+  #callBox .phead { padding:12px 16px; border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center; }
+  #callBox .pbody { display:grid; grid-template-columns:1fr 1fr; gap:12px; padding:12px 16px; flex:1; min-height:0; }
+  @media (max-width:900px){ #callBox .pbody{grid-template-columns:1fr;} }
+  #callBox .pane { display:flex; flex-direction:column; min-height:0; }
+  #callBox pre { flex:1; overflow:auto; margin:6px 0 0; background:#f6f6f4; border-radius:8px; padding:10px;
+                 font:12px/1.45 ui-monospace,Menlo,monospace; white-space:pre-wrap; word-break:break-word; }
 </style>
 </head>
 <body>
@@ -54,7 +66,20 @@
     <div><h2>模型用量</h2><div class="card"><table><thead><tr><th>模型</th><th>调用</th><th>输入</th><th>输出</th></tr></thead>
       <tbody id="usage"></tbody></table></div></div>
   </div>
+  <h2>模型调用记录（输入 / 输出） <span class="mute" id="callFilter"></span></h2>
+  <div class="card"><table><thead><tr>
+    <th>时间</th><th>角色</th><th>模型</th><th>任务</th><th>状态</th><th>tokens 入 / 出</th><th>耗时</th><th>输出开头</th>
+  </tr></thead><tbody id="calls"></tbody></table></div>
 </main>
+<div id="callBox"><div class="panel">
+  <div class="phead"><b id="callTitle"></b><span class="spacer"></span>
+    <button class="btn" id="copyIn">复制输入</button><button class="btn" id="copyOut">复制输出</button>
+    <button class="btn" id="closeCall">关闭</button></div>
+  <div class="pbody">
+    <div class="pane"><b>输入（发给模型的内容）</b><pre id="callIn"></pre></div>
+    <div class="pane"><b>输出（模型返回的内容）</b><pre id="callOut"></pre></div>
+  </div>
+</div></div>
 <script>
 const TOKEN = new URLSearchParams(location.search).get("token");
 if (new URLSearchParams(location.search).get("embed")) document.body.classList.add("embed");
@@ -83,7 +108,7 @@ async function load(){
   const tasks=[...d.tasks].sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
   if(!tasks.length) tb.append(el("tr",{},el("td",{colspan:8,class:"mute"},"还没有任务。用 ai-dev-team plan 生成。")));
   for(const t of tasks){
-    tb.append(el("tr",{},
+    const row=el("tr",{class:"click"+(t.id===taskFilter?" sel":""),title:"点击只看这个任务的模型调用"},
       el("td",{},el("span",{class:"st "+t.status},CN[t.status]||t.status)),
       el("td",{},el("div",{class:"mono"},t.id),el("div",{},t.title), t.last_error?el("div",{class:"err"},t.last_error.slice(0,300)):""),
       el("td",{class:"mono"},t.depends_on||""),
@@ -91,7 +116,9 @@ async function load(){
       el("td",{},`${t.retry_count}/${t.max_retries}`),
       el("td",{},t.last_review||""),
       el("td",{class:"mono mute"},t.branch_name||""),
-      el("td",{class:"mute"},ago(t.updated_at))));
+      el("td",{class:"mute"},ago(t.updated_at)));
+    row.onclick=()=>{ taskFilter = taskFilter===t.id ? "" : t.id; load(); };
+    tb.append(row);
   }
   const ev=document.getElementById("events"); ev.innerHTML="";
   for(const e of d.events){ let pl=""; try{ const o=JSON.parse(e.payload_json||"{}");
@@ -102,9 +129,50 @@ async function load(){
   for(const u of d.usage) us.append(el("tr",{},el("td",{class:"mono"},u.model_id+(u.status!=="OK"?` (${u.status})`:"")),
     el("td",{},String(u.calls)),el("td",{},String(u.input_tokens||0)),el("td",{},String(u.output_tokens||0))));
   if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:4,class:"mute"},"暂无调用")));
+  await loadCalls(p);
   document.getElementById("stamp").textContent="每 5 秒刷新 · "+new Date().toLocaleTimeString();
 }
-document.getElementById("project").onchange=load;
+let taskFilter="";
+const ROLE={manager:"Manager",architect:"Architect",reviewer:"Reviewer"};
+const KIND={llm:"",opencode:"OpenCode"};
+const CALLST={OK:"成功",INVALID:"格式不对",ERROR:"出错",FAILED:"失败",TIMEOUT:"超时"};
+function secs(ms){ return ms==null?"":ms<1000?`${ms} ms`:`${(ms/1000).toFixed(1)} 秒`; }
+async function loadCalls(p){
+  const qs=new URLSearchParams(); if(p) qs.set("project",p); if(taskFilter) qs.set("task",taskFilter);
+  const r=await fetch("/api/calls?"+qs,{headers:{"X-Token":TOKEN}}); if(!r.ok) return;
+  const {calls}=await r.json(); const tb=document.getElementById("calls"); tb.innerHTML="";
+  const f=document.getElementById("callFilter"); f.innerHTML="";
+  if(taskFilter){ const b=el("button",{class:"btn"},"显示全部"); b.onclick=()=>{taskFilter=""; load();};
+    f.append(`只看任务 ${taskFilter} `, b); }
+  if(!calls.length) tb.append(el("tr",{},el("td",{colspan:8,class:"mute"},"暂无记录。规划、开发、审核、验收时每次调用模型都会记在这里。")));
+  for(const c of calls){
+    const row=el("tr",{class:"click",title:"点击查看完整输入和输出"},
+      el("td",{class:"mute",style:"white-space:nowrap"},ago(c.created_at)),
+      el("td",{},(ROLE[c.role]||c.role)+(KIND[c.kind]?` · ${KIND[c.kind]}`:"")),
+      el("td",{class:"mono mute"},c.model||""),
+      el("td",{class:"mono"},c.task_id||"（规划/验收）"),
+      el("td",{},el("span",{class:"st "+c.status},CALLST[c.status]||c.status)),
+      el("td",{},c.kind==="llm"?`${c.input_tokens} / ${c.output_tokens}`:""),
+      el("td",{class:"mute"},secs(c.duration_ms)),
+      el("td",{class:"mono mute"},(c.output_preview||"").replace(/\s+/g," ").slice(0,80)));
+    row.onclick=()=>openCall(c.id); tb.append(row);
+  }
+}
+let openText={in:"",out:""};
+async function openCall(id){
+  const r=await fetch("/api/calls/"+id,{headers:{"X-Token":TOKEN}}); if(!r.ok) return;
+  const c=await r.json(); openText={in:c.input_text,out:c.output_text};
+  document.getElementById("callTitle").textContent=`${ROLE[c.role]||c.role} · ${c.model||""} · ${CALLST[c.status]||c.status}${c.task_id?" · "+c.task_id:""}`;
+  document.getElementById("callIn").textContent=c.input_text||"（空）";
+  document.getElementById("callOut").textContent=c.output_text||"（空）";
+  document.getElementById("callBox").classList.add("on");
+}
+document.getElementById("closeCall").onclick=()=>document.getElementById("callBox").classList.remove("on");
+document.getElementById("callBox").onclick=e=>{ if(e.target.id==="callBox") e.target.classList.remove("on"); };
+document.addEventListener("keydown",e=>{ if(e.key==="Escape") document.getElementById("callBox").classList.remove("on"); });
+document.getElementById("copyIn").onclick=()=>navigator.clipboard.writeText(openText.in);
+document.getElementById("copyOut").onclick=()=>navigator.clipboard.writeText(openText.out);
+document.getElementById("project").onchange=()=>{ taskFilter=""; load(); };
 load(); setInterval(load,5000);
 </script>
 </body>

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Model call log: every Manager / Architect / Reviewer call keeps its full prompt and reply,
+  every OpenCode run keeps its prompt and stdout/stderr (SQLite table `model_calls`, schema
+  v4, 200k chars per side). The board has a new "模型调用记录（输入 / 输出）" section: click a
+  row to see input and output side by side; click a task to show only its calls. API:
+  `GET /api/calls?project=&task=`, `GET /api/calls/<id>`. Logging failures never stop a run.
 - Default model config is now the OpenRouter free preset (`config/agents.yaml` = `openrouter-free`), the same as the desktop app. DeepSeek/DashScope are configured by hand. The old config is kept as a test fixture.
 - Test and acceptance commands that say `python` or `python3` now run the project's
   `.venv`/`venv` interpreter, else `$VIRTUAL_ENV`, else whichever of `python`/`python3` is
