@@ -101,10 +101,29 @@ def validate_graph(graph: TaskGraph, max_tasks: int = 30) -> list[str]:
     return problems
 
 
-def to_task_specs(graph: TaskGraph, project_id: str, max_retries: int = 3) -> list[TaskSpec]:
-    """Namespace keys by project so ids stay globally unique in SQLite."""
+def to_task_specs(graph: TaskGraph, project_id: str, max_retries: int = 3,
+                  taken: set[str] | frozenset[str] = frozenset()) -> list[TaskSpec]:
+    """Namespace keys by project so ids stay globally unique in SQLite.
+
+    When the project already has tasks with the same ids (a second plan for the
+    same project), the new tasks are renumbered after the highest existing
+    number, e.g. T006, T007, ..., and their dependencies follow.
+    """
+    rename: dict[str, str] = {}
+    if any(f"{project_id}:{t.key}" in taken for t in graph.tasks):
+        nums = [int(m.group(1)) for i in taken
+                if i.startswith(project_id + ":") and (m := re.search(r"(\d+)$", i))]
+        n = max(nums, default=0)
+        for t in graph.tasks:
+            while True:
+                n += 1
+                key = f"T{n:03d}"
+                if f"{project_id}:{key}" not in taken:
+                    break
+            rename[t.key] = key
+
     def tid(key: str) -> str:
-        return f"{project_id}:{key}"
+        return f"{project_id}:{rename.get(key, key)}"
     return [
         TaskSpec(
             id=tid(t.key), project_id=project_id, title=t.title,

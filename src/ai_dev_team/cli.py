@@ -173,7 +173,11 @@ def _plan(project_id: str, request: str, save: bool, ctx: str = "") -> None:
         for c in checks:
             how = shlex.join(c.command) if c.kind == "command" else (c.how_to_verify or "by you")
             print(f"  - [{'program' if c.kind == 'command' else 'you'}] {c.criterion}: {how}")
-    specs = to_task_specs(state["graph"], project_id, reg.defaults.max_retries)
+    taken = {r["id"] for r in repo.list_tasks(project_id)}
+    specs = to_task_specs(state["graph"], project_id, reg.defaults.max_retries, taken)
+    if taken and any(s.id.split(":", 1)[1] not in {t.key for t in state["graph"].tasks}
+                     for s in specs):
+        print("[yellow]项目里已有之前的任务，新任务编号顺延（旧任务不受影响）。[/yellow]")
     t = Table(title="Task DAG")
     for c in ("ID", "Title", "Depends on", "Priority"):
         t.add_column(c)
