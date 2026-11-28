@@ -34,6 +34,10 @@ ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
 }
 
 
+# A RUNNING model call older than this (seconds, per kind) is from a process that died.
+STALE_RUNNING_S: dict[str, int] = {"llm": 900, "opencode": 2100}
+
+
 class TransitionError(ValueError):
     pass
 
@@ -586,12 +590,57 @@ class TaskRepository:
                 (str(uuid.uuid4()), task_id, model_id, input_tokens, output_tokens, cost, status))
 
     CALL_TEXT_LIMIT = 200_000  # chars kept per input / output (tail for output)
+    # A RUNNING row older than this belongs to a process that died mid-call: it no longer
+    # counts as "thinking" and the board shows it as interrupted. LLM calls time out after
+    # timeout_s (plus rate-limit retries); OpenCode runs after command_timeout_seconds (1800).
+    STALE_RUNNING_S = STALE_RUNNING_S
+
+    def start_call(self, *, role: str, kind: str, model: str | None,
+                   task_id: str | None = None, project_id: str | None = None,
+                   input_text: str = "") -> int:
+        """Write a model call when it starts (status RUNNING); finish it with
+        ``record_call(call_id=...)`` or drop it with ``discard_call``."""
+        return self._insert_call(role=role, kind=kind, model=model, status="RUNNING",
+                                 input_text=input_text, task_id=task_id,
+                                 project_id=project_id, finished=False)
 
     def record_call(self, *, role: str, kind: str, model: str | None, status: str,
                     input_text: str = "", output_text: str = "", input_tokens: int = 0,
                     output_tokens: int = 0, duration_ms: int | None = None,
-                    task_id: str | None = None, project_id: str | None = None) -> int:
-        """Keep one model call's full input and output so the board can show it."""
+                    task_id: str | None = None, project_id: str | None = None,
+                    call_id: int | None = None) -> int:
+        """Keep one model call's full input and output so the board can show it.
+        With ``call_id`` the RUNNING row written by ``start_call`` is completed."""
+        lim = self.CALL_TEXT_LIMIT
+        if call_id is not None:
+            with self.db.transaction() as conn:
+                cur = conn.execute(
+                    """UPDATE model_calls SET status=?, model=COALESCE(?, model),
+                       input_text=CASE WHEN ?='' THEN input_text ELSE ? END, output_text=?,
+                       input_tokens=?, output_tokens=?, duration_ms=?,
+                       finished_at=CURRENT_TIMESTAMP
+                       WHERE id=? AND status='RUNNING'""",
+                    (status, model, input_text or "", (input_text or "")[:lim],
+                     (output_text or "")[-lim:], input_tokens or 0, output_tokens or 0,
+                     duration_ms, call_id))
+                if cur.rowcount == 1:
+                    return call_id
+        return self._insert_call(role=role, kind=kind, model=model, status=status,
+                                 input_text=input_text, output_text=output_text,
+                                 input_tokens=input_tokens, output_tokens=output_tokens,
+                                 duration_ms=duration_ms, task_id=task_id,
+                                 project_id=project_id)
+
+    def discard_call(self, call_id: int) -> None:
+        """Drop a RUNNING placeholder whose real calls were recorded another way."""
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM model_calls WHERE id=? AND status='RUNNING'", (call_id,))
+
+    def _insert_call(self, *, role: str, kind: str, model: str | None, status: str,
+                     input_text: str = "", output_text: str = "", input_tokens: int = 0,
+                     output_tokens: int = 0, duration_ms: int | None = None,
+                     task_id: str | None = None, project_id: str | None = None,
+                     finished: bool = True) -> int:
         lim = self.CALL_TEXT_LIMIT
         if task_id and not project_id:
             try:
@@ -600,9 +649,9 @@ class TaskRepository:
                 project_id = None
         with self.db.transaction() as conn:
             cur = conn.execute(
-                """INSERT INTO model_calls(project_id,task_id,role,kind,model,status,input_text,
-                   output_text,input_tokens,output_tokens,duration_ms)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                f"""INSERT INTO model_calls(project_id,task_id,role,kind,model,status,input_text,
+                   output_text,input_tokens,output_tokens,duration_ms,finished_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,{"CURRENT_TIMESTAMP" if finished else "NULL"})""",
                 (project_id, task_id, role, kind, model, status, (input_text or "")[:lim],
                  (output_text or "")[-lim:], input_tokens or 0, output_tokens or 0,
                  duration_ms))
@@ -610,7 +659,8 @@ class TaskRepository:
 
     def model_calls(self, project_id: str | None = None, task_id: str | None = None,
                     limit: int = 100) -> list[dict]:
-        """Newest first, without the full texts (a short preview of each)."""
+        """Newest first, without the full texts (a short preview of each). A RUNNING call
+        whose process died long ago is reported as STALE."""
         conds, params = [], []
         if project_id:
             conds.append("project_id=?")
@@ -620,13 +670,23 @@ class TaskRepository:
             params.append(task_id)
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
         with self.db.connect() as conn:
-            return [dict(r) for r in conn.execute(
+            rows = [dict(r) for r in conn.execute(
                 f"""SELECT id, project_id, task_id, role, kind, model, status, input_tokens,
                     output_tokens, duration_ms, created_at,
                     length(input_text) AS input_chars, length(output_text) AS output_chars,
-                    substr(output_text, 1, 160) AS output_preview
+                    substr(output_text, 1, 160) AS output_preview,
+                    CAST((julianday('now') - julianday(created_at)) * 86400 AS INTEGER)
+                        AS age_s
                     FROM model_calls {where} ORDER BY id DESC LIMIT ?""",
                 (*params, limit))]
+        for r in rows:
+            age = r.pop("age_s") or 0
+            if r["status"] == "RUNNING":
+                if age > self.STALE_RUNNING_S.get(r["kind"], 900):
+                    r["status"] = "STALE"
+                else:
+                    r["elapsed_s"] = age
+        return rows
 
     def model_call(self, call_id: int) -> dict | None:
         with self.db.connect() as conn:

@@ -35,7 +35,7 @@
   body.embed header h1, body.embed nav { display:none; }
   tr.click { cursor:pointer; } tr.click:hover td { background:#fafaf8; } tr.sel td { background:#eef1fd; }
   .btn { font:inherit; font-size:12px; border:1px solid var(--line); background:#fff; border-radius:8px; padding:3px 10px; cursor:pointer; }
-  .OK{background:#eaf7ef;color:#1f8a4c} .INVALID,.TIMEOUT{background:#fff4e0;color:#b26a00} .ERROR{background:#fdeeee;color:#c62828}
+  .OK{background:#eaf7ef;color:#1f8a4c} .INVALID,.TIMEOUT{background:#fff4e0;color:#b26a00} .ERROR{background:#fdeeee;color:#c62828} .RUNNING{background:#eef1fd;color:#2f5bea} .STALE{background:#f0f0ee;color:#6e6e73}
   #callBox { position:fixed; inset:0; background:rgba(0,0,0,.35); display:none; z-index:10; padding:32px; }
   #callBox.on { display:flex; justify-content:center; }
   #callBox .panel { background:#fff; border-radius:12px; width:min(1100px,100%); display:flex; flex-direction:column; min-height:0; }
@@ -135,7 +135,7 @@ async function load(){
 let taskFilter="";
 const ROLE={manager:"Manager",architect:"Architect",reviewer:"Reviewer"};
 const KIND={llm:"",opencode:"OpenCode"};
-const CALLST={OK:"成功",INVALID:"格式不对",ERROR:"出错",FAILED:"失败",TIMEOUT:"超时"};
+const CALLST={OK:"成功",INVALID:"格式不对",ERROR:"出错",FAILED:"失败",TIMEOUT:"超时",RUNNING:"进行中",STALE:"已中断"};
 function secs(ms){ return ms==null?"":ms<1000?`${ms} ms`:`${(ms/1000).toFixed(1)} 秒`; }
 async function loadCalls(p){
   const qs=new URLSearchParams(); if(p) qs.set("project",p); if(taskFilter) qs.set("task",taskFilter);
@@ -153,7 +153,7 @@ async function loadCalls(p){
       el("td",{class:"mono"},c.task_id||"（规划/验收）"),
       el("td",{},el("span",{class:"st "+c.status},CALLST[c.status]||c.status)),
       el("td",{},c.kind==="llm"?`${c.input_tokens} / ${c.output_tokens}`:""),
-      el("td",{class:"mute"},secs(c.duration_ms)),
+      el("td",{class:"mute"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
       el("td",{class:"mono mute"},(c.output_preview||"").replace(/\s+/g," ").slice(0,80)));
     row.onclick=()=>openCall(c.id); tb.append(row);
   }

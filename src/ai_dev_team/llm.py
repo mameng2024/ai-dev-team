@@ -65,9 +65,12 @@ class LiteLLMClient:
     def __init__(self, registry: ModelRegistry, usage_sink=None, timeout_s: int | None = None,
                  transient_retries: int | None = None, backoff_s: float | None = None,
                  sleep=None,
-                 trace_sink=None, project_id: str | None = None):
-        # trace_sink(**call) keeps each call's prompt and reply (TaskRepository.record_call)
+                 trace_sink=None, project_id: str | None = None, start_sink=None):
+        # trace_sink(**call) keeps each call's prompt and reply (TaskRepository.record_call);
+        # start_sink(**call) -> id writes the call as RUNNING when it starts
+        # (TaskRepository.start_call), so the board can show who is thinking right now.
         self.trace_sink = trace_sink
+        self.start_sink = start_sink
         self.project_id = project_id
         d = registry.defaults
         self.transient_retries = (d.transient_retries if transient_retries is None
@@ -121,6 +124,7 @@ class LiteLLMClient:
                 t0 = time.monotonic()
                 trace = {"role": agent_id, "model": model, "task_id": task_id,
                          "input_text": f"[system]\n{sys_prompt}\n\n[user]\n{prompt}"}
+                self._start(trace)
                 try:
                     text, usage = self._call_with_backoff(model, sys_prompt, prompt,
                                                           agent.reasoning, task_id)
@@ -162,6 +166,14 @@ class LiteLLMClient:
                             type(exc).__name__, attempt + 1, self.transient_retries, wait)
                 self.sleep(min(wait, 60))
         raise AssertionError("unreachable")
+
+    def _start(self, trace: dict) -> None:
+        if not (self.start_sink and self.trace_sink):
+            return
+        try:
+            trace["call_id"] = self.start_sink(kind="llm", project_id=self.project_id, **trace)
+        except Exception as exc:  # noqa: BLE001 - the live view must never break a run
+            log.warning("could not record model call start: %s", exc)
 
     def _trace(self, trace: dict, status: str, output: str, usage: dict, t0: float) -> None:
         if not self.trace_sink:

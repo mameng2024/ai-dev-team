@@ -392,7 +392,25 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 return self._send(200, TaskRepository(Database(Path(db_path))).dashboard(project))
             if route == "/api/calls" or route.startswith("/api/calls/"):
                 return self._calls(route, q)
+            if route == "/api/flow":
+                return self._flow(q)
             return self._send(404, {"error": "not found"})
+
+        def _flow(self, q: dict):
+            """Live team view: who is thinking, which handoff just happened."""
+            from .flow import flow_state
+            role_map: dict[str, str] = {}
+            configured: dict[str, str] = {}
+            try:
+                reg = ModelRegistry.load(config_path)
+                for a in reg.agents.values():
+                    role = a.role.value.lower()
+                    role_map[a.id] = role
+                    configured.setdefault(role, a.model)
+            except Exception:  # noqa: BLE001 - a broken config only loses the model labels
+                role_map, configured = {}, {}
+            return self._send(200, flow_state(db_path, (q.get("project") or [None])[0] or None,
+                                              role_map=role_map, configured=configured))
 
         def _calls(self, route: str, q: dict):
             """Model call log: list (no full texts) or one call with its input and output."""

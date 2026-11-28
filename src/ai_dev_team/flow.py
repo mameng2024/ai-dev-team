@@ -1,0 +1,189 @@
+"""Live team view: who is thinking right now and which handoffs just happened.
+
+Read-only and cheap (a few indexed queries), so the page can poll it every ~1.5 s.
+
+- A role is *thinking* while one of its model calls is RUNNING in ``model_calls``
+  (written at call start by LiteLLMClient / the scheduler / the review pipeline). A RUNNING
+  row older than ``TaskRepository.STALE_RUNNING_S`` belongs to a process that died and is
+  ignored.
+- An edge is *active* when its handoff happened within the last ``window_s`` seconds
+  (task transitions and plan/acceptance events in ``events``), or while the receiving
+  role is working on that handoff (Architect planning, Reviewer reviewing).
+
+All Developer agents (developer-a, developer-b, ...) collapse into one ``developer`` block.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from .repository import TaskRepository
+
+ROLES = ("manager", "architect", "developer", "reviewer")
+
+# (from, to, label shown on the line)
+EDGES = (
+    ("manager", "architect", "规划"),
+    ("architect", "developer", "分配任务"),
+    ("developer", "reviewer", "送审"),
+    ("reviewer", "developer", "返工"),
+    ("reviewer", "manager", "通过/验收"),
+)
+
+WINDOW_S = 8
+
+# Task transitions (target status) that are a handoff along an edge.
+TRANSITION_EDGE = {
+    "READY": ("architect", "developer"),
+    "ASSIGNED": ("architect", "developer"),
+    "TESTING": ("developer", "reviewer"),
+    "REVIEWING": ("developer", "reviewer"),
+    "REWORK": ("reviewer", "developer"),
+    "MERGE_QUEUED": ("reviewer", "manager"),
+    "COMPLETED": ("reviewer", "manager"),
+}
+EVENT_EDGE = {
+    "PLAN_SAVED": ("architect", "developer"),
+    "TASK_CREATED": ("architect", "developer"),
+    "MANAGER_REPLAN": ("reviewer", "manager"),
+    "ACCEPTANCE_MANAGER": ("reviewer", "manager"),
+}
+
+
+def role_of(agent_id: str | None, kind: str | None, role_map: dict[str, str]) -> str | None:
+    """Agent id (as written in model_calls.role) -> one of ROLES."""
+    if kind == "opencode":
+        return "developer"
+    rid = (agent_id or "").lower()
+    if rid in role_map:
+        return role_map[rid]
+    for r in ROLES:
+        if rid.startswith(r):
+            return r
+    return None
+
+
+def _iso(ts: str | None) -> str | None:
+    """SQLite CURRENT_TIMESTAMP (UTC, 'YYYY-MM-DD HH:MM:SS') -> ISO 8601 with Z."""
+    return ts.replace(" ", "T") + "Z" if ts else None
+
+
+def empty_flow(note: str | None = None) -> dict:
+    out = {"window_s": WINDOW_S,
+           "roles": {r: {"thinking": False, "model": None, "task_id": None, "since": None,
+                         "elapsed_s": None} for r in ROLES},
+           "edges": [{"from": f, "to": t, "label": lbl, "active": False, "last_at": None,
+                      "age_s": None} for f, t, lbl in EDGES]}
+    out["roles"]["developer"].update(count=0, active=[])
+    if note:
+        out["note"] = note
+    return out
+
+
+def flow_state(db_path: Path | str | None, project_id: str | None = None,
+               role_map: dict[str, str] | None = None,
+               configured: dict[str, str] | None = None,
+               window_s: int = WINDOW_S) -> dict:
+    """role_map: agent id -> role (from the model config); configured: role -> model,
+    shown for a role that has not called a model yet."""
+    role_map = {k.lower(): v for k, v in (role_map or {}).items()}
+    out = empty_flow()
+    out["window_s"] = window_s
+    roles = out["roles"]
+    for r, m in (configured or {}).items():
+        if r in roles:
+            roles[r]["model"] = m
+    if db_path is None or not Path(db_path).exists():
+        out["note"] = "database not initialised"
+        return out
+    conn = sqlite3.connect(db_path, timeout=2.0)  # reads only
+    conn.row_factory = sqlite3.Row
+    try:
+        running, recent, events = _read(conn, project_id)
+    except sqlite3.OperationalError:  # database from before v0.7 (no call log yet)
+        return out
+    finally:
+        conn.close()
+
+    # Last model used per role (shown when idle).
+    for c in reversed(recent):
+        r = role_of(c["role"], c["kind"], role_map)
+        if r and c["model"]:
+            roles[r]["model"] = c["model"]
+
+    # Thinking: RUNNING calls that are not stale.
+    stale = TaskRepository.STALE_RUNNING_S
+    devs: list[dict] = []
+    for c in running:  # oldest first
+        if c["age_s"] > stale.get(c["kind"], 900):
+            continue
+        r = role_of(c["role"], c["kind"], role_map)
+        if r is None:
+            continue
+        info = {"id": c["role"], "model": c["model"], "task_id": c["task_id"],
+                "since": _iso(c["created_at"]), "elapsed_s": max(0, int(c["age_s"]))}
+        if r == "developer":
+            devs.append(info)
+        if not roles[r]["thinking"]:
+            roles[r].update(thinking=True, model=c["model"] or roles[r]["model"],
+                            task_id=c["task_id"], since=info["since"],
+                            elapsed_s=info["elapsed_s"])
+    roles["developer"].update(count=len(devs), active=devs)
+
+    # Edges: the latest handoff event on each.
+    last: dict[tuple[str, str], tuple[str, float]] = {}
+    for e in events:  # newest first
+        key = None
+        if e["event_type"] == "TASK_TRANSITION":
+            try:
+                key = TRANSITION_EDGE.get(json.loads(e["payload_json"] or "{}").get("to"))
+            except ValueError:
+                key = None
+        else:
+            key = EVENT_EDGE.get(e["event_type"])
+        if key and key not in last:
+            last[key] = (e["created_at"], e["age_s"])
+    # Manager -> Architect: the Manager finished its plan and handed it to the Architect.
+    for c in recent:  # newest first
+        if (role_of(c["role"], c["kind"], role_map) == "manager" and c["task_id"] is None
+                and c["status"] == "OK" and c["finished_at"]):
+            last[("manager", "architect")] = (c["finished_at"], c["finished_age_s"])
+            break
+
+    live = {
+        ("manager", "architect"): roles["architect"]["thinking"]
+        and not roles["architect"]["task_id"],
+        ("developer", "reviewer"): roles["reviewer"]["thinking"],
+    }
+    for edge in out["edges"]:
+        key = (edge["from"], edge["to"])
+        at, age = last.get(key, (None, None))
+        edge["last_at"] = _iso(at)
+        edge["age_s"] = None if age is None else max(0, int(age))
+        edge["active"] = bool(live.get(key)) or (age is not None and age <= window_s)
+    return out
+
+
+AGE = "(julianday('now') - julianday({col})) * 86400"
+
+
+def _read(conn: sqlite3.Connection, project_id: str | None):
+    pc, pp = ("AND project_id=?", (project_id,)) if project_id else ("", ())
+    running = [dict(r) for r in conn.execute(
+        f"""SELECT role, kind, model, task_id, created_at, {AGE.format(col='created_at')} AS age_s
+            FROM model_calls WHERE status='RUNNING' {pc} ORDER BY id""", pp)]
+    recent = [dict(r) for r in conn.execute(
+        f"""SELECT role, kind, model, task_id, status, finished_at,
+            {AGE.format(col='finished_at')} AS finished_age_s
+            FROM model_calls WHERE status<>'RUNNING' {pc} ORDER BY id DESC LIMIT 200""", pp)]
+    if project_id:
+        ev_where, ev_params = "WHERE e.project_id=? OR t.project_id=?", (project_id, project_id)
+    else:
+        ev_where, ev_params = "", ()
+    events = [dict(r) for r in conn.execute(
+        f"""SELECT e.event_type, e.payload_json, e.created_at,
+            {AGE.format(col='e.created_at')} AS age_s
+            FROM events e LEFT JOIN tasks t ON t.id = e.task_id {ev_where}
+            ORDER BY e.id DESC LIMIT 400""", ev_params)]
+    return running, recent, events

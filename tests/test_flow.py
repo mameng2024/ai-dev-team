@@ -1,0 +1,268 @@
+"""Live team view: RUNNING model calls, stale handling and GET /api/flow."""
+import asyncio
+import json
+import shutil
+import sqlite3
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+from ai_dev_team.agents.planning import ProjectPlan
+from ai_dev_team.config import ModelRegistry
+from ai_dev_team.db import SCHEMA_VERSION, Database
+from ai_dev_team.domain import TaskSpec, TaskStatus
+from ai_dev_team.executors import DryRunExecutor
+from ai_dev_team.flow import flow_state
+from ai_dev_team.llm import LiteLLMClient
+from ai_dev_team.scheduler import DurableScheduler, WorkerSpec
+from ai_dev_team.settings_server import make_handler
+
+ROOT = Path(__file__).resolve().parents[1]
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+PLAN = '{"summary":"s","milestones":[{"name":"m","goal":"g"}],"completion_criteria":["c"]}'
+
+
+def age(repo, table, row_id, seconds):
+    """Pretend a row was written `seconds` ago."""
+    with repo.db.connect() as conn:
+        conn.execute(f"UPDATE {table} SET created_at=datetime('now', ?) WHERE id=?",
+                     (f"-{seconds} seconds", row_id))
+
+
+def task(repo, tid="p1:T1"):
+    repo.create_tasks([TaskSpec(id=tid, project_id="p1", title="t", description="x",
+                                acceptance_criteria=["ok"])])
+
+
+def test_running_call_is_finished_in_place(repo):
+    cid = repo.start_call(role="architect", kind="llm", model="m1", project_id="p1",
+                          input_text="IN")
+    [row] = repo.model_calls("p1")
+    assert row["status"] == "RUNNING" and row["elapsed_s"] >= 0
+    assert repo.model_call(cid)["finished_at"] is None
+    assert repo.record_call(role="architect", kind="llm", model="m1", status="OK",
+                            input_text="", output_text="OUT", input_tokens=3,
+                            duration_ms=10, call_id=cid) == cid
+    [row] = repo.model_calls("p1")
+    assert row["id"] == cid and row["status"] == "OK"
+    full = repo.model_call(cid)
+    assert full["input_text"] == "IN" and full["output_text"] == "OUT"  # input kept
+    assert full["finished_at"] is not None
+
+
+def test_finishing_an_unknown_call_inserts_a_new_row(repo):
+    cid = repo.record_call(role="manager", kind="llm", model="m", status="OK", call_id=999,
+                           project_id="p1")
+    assert cid != 999 and repo.model_call(cid)["status"] == "OK"
+
+
+def test_discard_only_drops_running_rows(repo):
+    cid = repo.start_call(role="reviewer", kind="llm", model="r", project_id="p1")
+    repo.discard_call(cid)
+    assert repo.model_call(cid) is None
+    done = repo.record_call(role="reviewer", kind="llm", model="r", status="OK",
+                            project_id="p1")
+    repo.discard_call(done)
+    assert repo.model_call(done) is not None
+
+
+def test_stale_running_call_is_not_thinking(repo):
+    cid = repo.start_call(role="architect", kind="llm", model="m", project_id="p1")
+    age(repo, "model_calls", cid, 3600)
+    assert repo.model_calls("p1")[0]["status"] == "STALE"
+    assert flow_state(repo.db.path, "p1")["roles"]["architect"]["thinking"] is False
+    # an OpenCode run may legitimately take 30 minutes
+    dev = repo.start_call(role="developer-a", kind="opencode", model="d", project_id="p1")
+    age(repo, "model_calls", dev, 1500)
+    assert flow_state(repo.db.path, "p1")["roles"]["developer"]["thinking"] is True
+
+
+def test_llm_client_writes_running_then_ok(monkeypatch, config_path, repo):
+    import litellm
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "x")
+    seen = []
+
+    def completion(model, **kw):
+        seen.append([c["status"] for c in repo.model_calls("p1")])
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=PLAN))],
+            usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    client = LiteLLMClient(ModelRegistry.load(config_path), trace_sink=repo.record_call,
+                           start_sink=repo.start_call, project_id="p1")
+    client.complete_json("manager", "s", "u", ProjectPlan)
+    assert seen == [["RUNNING"]]  # thinking while the model call is in flight
+    [row] = repo.model_calls("p1")
+    assert row["status"] == "OK" and repo.model_call(row["id"])["output_text"] == PLAN
+
+
+def test_developer_is_thinking_while_opencode_runs(repo):
+    task(repo)
+    seen = []
+
+    class Watching(DryRunExecutor):
+        async def execute(self, task, *a, **k):
+            seen.append(flow_state(repo.db.path, "p1")["roles"]["developer"])
+            r = await super().execute(task, *a, **k)
+            r.prompt, r.stdout = "DO IT", "done"
+            return r
+
+    sched = DurableScheduler(repo, Watching(0.01), [WorkerSpec("developer-a", "flash")],
+                             lambda c: Path("."), poll_seconds=0.01)
+    asyncio.run(sched.run_until_idle())
+    assert seen[0]["thinking"] and seen[0]["count"] == 1
+    assert seen[0]["active"][0]["id"] == "developer-a"
+    assert seen[0]["task_id"] == "p1:T1"
+    [call] = repo.model_calls(task_id="p1:T1")  # the RUNNING row was completed, not duplicated
+    assert call["status"] == "OK" and repo.model_call(call["id"])["input_text"] == "DO IT"
+    assert flow_state(repo.db.path, "p1")["roles"]["developer"]["thinking"] is False
+
+
+def test_executor_crash_closes_the_running_row(repo):
+    task(repo)
+
+    class Crashing(DryRunExecutor):
+        async def execute(self, *a, **k):
+            raise RuntimeError("boom")
+
+    sched = DurableScheduler(repo, Crashing(0.01), [WorkerSpec("developer-a", "flash")],
+                             lambda c: Path("."), poll_seconds=0.01)
+    asyncio.run(sched.run_until_idle())
+    calls = repo.model_calls(task_id="p1:T1")
+    assert calls and all(c["status"] == "FAILED" for c in calls)
+
+
+def test_flow_edges_from_recent_transitions(repo):
+    task(repo)
+    repo.promote_ready()  # PENDING -> READY: Architect hands the task to the Developers
+    f = flow_state(repo.db.path, "p1")
+    edges = {(e["from"], e["to"]): e for e in f["edges"]}
+    assert edges[("architect", "developer")]["active"]
+    assert edges[("architect", "developer")]["last_at"].endswith("Z")
+    assert not edges[("developer", "reviewer")]["active"]
+    assert not edges[("reviewer", "developer")]["active"]
+    # once the handoff is older than the window, the line goes back to idle
+    with repo.db.connect() as conn:
+        conn.execute("UPDATE events SET created_at=datetime('now','-60 seconds')")
+    edges = {(e["from"], e["to"]): e for e in flow_state(repo.db.path, "p1")["edges"]}
+    assert not edges[("architect", "developer")]["active"]
+    assert edges[("architect", "developer")]["age_s"] >= 59
+
+
+def test_flow_review_and_rework_edges(repo):
+    task(repo)
+    for st in (TaskStatus.READY, TaskStatus.ASSIGNED, TaskStatus.RUNNING,
+               TaskStatus.TESTING, TaskStatus.REVIEWING):
+        repo.transition("p1:T1", st)
+    edges = {(e["from"], e["to"]): e for e in flow_state(repo.db.path, "p1")["edges"]}
+    assert edges[("developer", "reviewer")]["active"]
+    repo.transition("p1:T1", TaskStatus.REWORK)
+    edges = {(e["from"], e["to"]): e for e in flow_state(repo.db.path, "p1")["edges"]}
+    assert edges[("reviewer", "developer")]["active"]
+    assert not edges[("reviewer", "manager")]["active"]
+
+
+def test_flow_planning_handoff_and_project_filter(repo):
+    repo.create_project("p2", "other", "/tmp")
+    repo.record_call(role="manager", kind="llm", model="mgr-model", status="OK",
+                     project_id="p1")
+    cid = repo.start_call(role="architect", kind="llm", model="arch-model", project_id="p1")
+    f = flow_state(repo.db.path, "p1")
+    assert f["roles"]["manager"]["model"] == "mgr-model"
+    arch = f["roles"]["architect"]
+    assert arch["thinking"] and arch["model"] == "arch-model" and arch["since"].endswith("Z")
+    edges = {(e["from"], e["to"]): e for e in f["edges"]}
+    assert edges[("manager", "architect")]["active"]
+    assert not flow_state(repo.db.path, "p2")["roles"]["architect"]["thinking"]
+    repo.record_call(role="architect", kind="llm", model="arch-model", status="OK",
+                     call_id=cid)
+    assert not flow_state(repo.db.path, "p1")["roles"]["architect"]["thinking"]
+
+
+def test_old_database_is_migrated(tmp_path):
+    path = tmp_path / "old.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.executescript("""CREATE TABLE model_calls (id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id TEXT, task_id TEXT, role TEXT NOT NULL, kind TEXT NOT NULL, model TEXT,
+        status TEXT NOT NULL, input_text TEXT NOT NULL DEFAULT '',
+        output_text TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        INSERT INTO model_calls(role,kind,status) VALUES('manager','llm','OK');""")
+    conn.commit()
+    conn.close()
+    db = Database(path)
+    db.initialize()
+    with db.connect() as c:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(model_calls)")}
+        assert "finished_at" in cols
+        assert c.execute("SELECT version FROM schema_version").fetchone()[0] == SCHEMA_VERSION
+    assert SCHEMA_VERSION == 5
+
+
+def test_flow_api(tmp_path, repo):
+    repo.start_call(role="developer-a", kind="opencode", model="dev-model", task_id=None,
+                    project_id="p1")
+    repo.start_call(role="developer-b", kind="opencode", model="dev-model", project_id="p1")
+    repo.start_call(role="reviewer", kind="llm", model="rev-model", project_id="p1")
+    cfg = tmp_path / "agents.yaml"
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, "tk", repo.db.path))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        try:
+            OPENER.open(base + "/api/flow?project=p1", timeout=5)
+            raise AssertionError("must require the token")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+        req = urllib.request.Request(base + "/api/flow?project=p1", headers={"X-Token": "tk"})
+        with OPENER.open(req, timeout=5) as r:
+            d = json.loads(r.read())
+        assert set(d["roles"]) == {"manager", "architect", "developer", "reviewer"}
+        dev = d["roles"]["developer"]
+        assert dev["thinking"] and dev["count"] == 2
+        assert {a["id"] for a in dev["active"]} == {"developer-a", "developer-b"}
+        assert d["roles"]["reviewer"]["thinking"]
+        # roles with no calls yet show the configured model
+        reg = ModelRegistry.load(cfg)
+        assert d["roles"]["manager"]["model"] == reg.get("manager").model
+        assert not d["roles"]["manager"]["thinking"]
+        edges = {(e["from"], e["to"]): e for e in d["edges"]}
+        assert edges[("developer", "reviewer")]["active"]  # reviewer is reviewing
+        assert edges[("reviewer", "manager")]["label"]
+        req = urllib.request.Request(base + "/?token=tk")
+        with OPENER.open(req, timeout=5) as r:
+            page = r.read().decode()
+        assert "团队协作" in page and 'id="flow"' in page and "/api/flow" in page
+        for role in ("ag-manager", "ag-architect", "ag-developer", "ag-reviewer"):
+            assert f'id="{role}"' in page
+        assert "prefers-reduced-motion" in page
+    finally:
+        srv.shutdown()
+
+
+def test_flow_without_database(tmp_path):
+    d = flow_state(tmp_path / "missing.sqlite3", "p1")
+    assert d["note"] and not any(r["thinking"] for r in d["roles"].values())
+
+
+def test_review_placeholder_while_reviewer_process_runs(repo, config_path):
+    from ai_dev_team.pipeline import ReviewPipeline
+    from ai_dev_team.reviewer import Reviewer
+    task(repo)
+    pipe = ReviewPipeline(repo, None, Reviewer(config_path), lambda _t: Path("."))
+    cid = pipe._start_live("p1:T1")
+    rev = flow_state(repo.db.path, "p1")["roles"]["reviewer"]
+    assert rev["thinking"] and rev["task_id"] == "p1:T1"
+    assert rev["model"] == ModelRegistry.load(config_path).get("reviewer").model
+    pipe._end_live(cid)  # success: the real calls are recorded from ReviewOutput.calls
+    assert repo.model_calls("p1") == []
+    cid = pipe._start_live("p1:T1")
+    pipe._end_live(cid, "RuntimeError: review worker failed")
+    [row] = repo.model_calls("p1")
+    assert row["status"] == "ERROR" and "review worker failed" in row["output_preview"]

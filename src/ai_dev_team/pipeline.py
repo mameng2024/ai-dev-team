@@ -74,10 +74,13 @@ class ReviewPipeline:
         inp = build_input(self.repo.task_spec(task_id), self.repo.rework_notes(task_id),
                           diff, report)
         for attempt in range(1, self.review_attempts + 1):
+            live = self._start_live(task_id)
             try:
                 result, out = self.reviewer.review(inp, diff_empty=diff.empty)
+                self._end_live(live)
                 break
             except Exception as exc:  # noqa: BLE001 - stays REVIEWING; `review` command retries
+                self._end_live(live, f"{type(exc).__name__}: {exc}")
                 log.error("%s: review failed (attempt %d/%d): %s", task_id, attempt,
                           self.review_attempts, exc)
                 self.repo.add_artifact(task_id, "REVIEW_ERROR",
@@ -98,6 +101,41 @@ class ReviewPipeline:
             "head": diff.head_sha, "files": [f.model_dump() for f in diff.files],
             "truncated": diff.truncated}, commit_sha=diff.head_sha)
         return self.repo.apply_review(result, execution["id"] if execution else None)
+
+    LIVE_NOTE = ("（审核在独立进程中进行，没有数据库访问；结束后这条占位记录会被替换成"
+                 "审核模型每次调用的完整输入和输出）")
+
+    def _start_live(self, task_id: str) -> int | None:
+        """The reviewer process has no database handle, so the pipeline writes a RUNNING
+        placeholder for the board's live view while it waits on that process."""
+        start = getattr(self.repo, "start_call", None)
+        if start is None:
+            return None
+        try:
+            return start(role="reviewer", kind="llm", model=self._reviewer_model(),
+                         task_id=task_id, input_text=self.LIVE_NOTE)
+        except Exception as exc:  # noqa: BLE001 - the live view must never block a review
+            log.warning("%s: could not record review start: %s", task_id, exc)
+            return None
+
+    def _end_live(self, call_id: int | None, error: str | None = None) -> None:
+        if call_id is None:
+            return
+        try:
+            if error is None:  # the real calls ride back in ReviewOutput.calls
+                self.repo.discard_call(call_id)
+            else:
+                self.repo.record_call(role="reviewer", kind="llm", model=None, status="ERROR",
+                                      output_text=error[-4000:], call_id=call_id)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("could not close review placeholder %s: %s", call_id, exc)
+
+    def _reviewer_model(self) -> str | None:
+        try:
+            from .config import ModelRegistry
+            return ModelRegistry.load(self.reviewer.config_path).get("reviewer").model
+        except Exception:  # noqa: BLE001 - only a label on the live view
+            return None
 
     def _base(self, task_id: str) -> str:
         if self.base_ref:

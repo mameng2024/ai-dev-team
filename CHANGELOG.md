@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- 团队协作 (live team view) at the top of 项目与运行: Manager / Architect / Developer /
+  Reviewer as four blocks joined by thick lines. A line changes colour and its dashes flow
+  in the handoff's direction while that handoff is happening (规划, 分配任务, 送审, 返工,
+  通过/验收; task transitions and plan/acceptance events from the last 8 s). A block gets a
+  rotating colour ring while its model call is in progress; all Developers share one block
+  with a badge per active Developer and its task. Polls `GET /api/flow?project=` every
+  1.5 s while the page is visible; respects prefers-reduced-motion; no external assets.
+- Model calls are now written when they start (status `RUNNING`) and completed in place
+  when they end (schema v5: `model_calls.finished_at`, old databases migrated on start).
+  The reviewer process has no database, so the pipeline keeps a RUNNING placeholder while
+  it waits and replaces it with the reviewer's real calls. A RUNNING row older than 900 s
+  (LLM) / 2100 s (OpenCode) is from a process that died: it never shows as thinking and
+  the call log shows it as 已中断; in-progress calls show as 进行中.
+
 - 模型设置: clicking a main model (or a Developer routing model) opens a picker under the
   box with OpenRouter's live model list: free models first, ranked "strongest first" by
   the price of their paid twin (OpenRouter publishes no capability score), then paid

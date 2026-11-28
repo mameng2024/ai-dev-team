@@ -132,14 +132,17 @@ class DurableScheduler:
             self._active += 1
             self.report.peak_concurrency = max(self.report.peak_concurrency, self._active)
             heartbeat = asyncio.create_task(self._heartbeat(claim))
+            call_id = None
             try:
                 self.repo.mark_running(claim)
                 workspace = self.workspace_fn(claim)
+                call_id = self._start_call(claim, worker)
                 result = await self.executor.execute(
                     claim.task, workspace, self.model_for(claim.task, worker), worker.id,
                     timeout=self.timeout_seconds, rework_notes=claim.rework_notes)
                 ok = result.exit_code == 0 and not result.timed_out
-                self._record_call(claim, worker, result, ok)
+                self._record_call(claim, worker, result, ok, call_id)
+                call_id = None
                 status = self.repo.finish_execution(
                     claim, success=ok, exit_code=result.exit_code, timed_out=result.timed_out,
                     commit_sha=result.commit_sha,
@@ -149,6 +152,8 @@ class DurableScheduler:
                 status = TaskStatus(self.repo.status_of(claim.task.id))
             except Exception as exc:  # executor crash -> record as failure
                 log.exception("executor error on %s", claim.task.id)
+                self._fail_call(claim, call_id, f"{type(exc).__name__}: {exc}")
+                call_id = None
                 try:
                     status = self.repo.finish_execution(
                         claim, success=False, exit_code=-1, error=str(exc)[:2000])
@@ -157,12 +162,38 @@ class DurableScheduler:
             finally:
                 heartbeat.cancel()
                 self._active -= 1
+                if call_id is not None:  # cancelled mid-run: never leave it "thinking"
+                    self._fail_call(claim, call_id, "stopped")
         self.report.outcomes[claim.task.id] = status.value
         if status == TaskStatus.TESTING and self.on_testing:
             await self.on_testing(claim.task.id)
             self.report.outcomes[claim.task.id] = self.repo.status_of(claim.task.id).value
 
-    def _record_call(self, claim: Claim, worker: WorkerSpec, result, ok: bool) -> None:
+    def _start_call(self, claim: Claim, worker: WorkerSpec) -> int | None:
+        """Mark this Developer as working (a RUNNING row) for the board's live view."""
+        start = getattr(self.repo, "start_call", None)
+        if start is None:
+            return None
+        try:
+            return start(role=worker.id, kind="opencode",
+                         model=self.model_for(claim.task, worker), task_id=claim.task.id,
+                         project_id=claim.task.project_id)
+        except Exception as exc:  # noqa: BLE001 - the live view must never break a run
+            log.warning("could not record developer start for %s: %s", claim.task.id, exc)
+            return None
+
+    def _fail_call(self, claim: Claim, call_id: int | None, error: str) -> None:
+        if call_id is None:
+            return
+        try:
+            self.repo.record_call(role=claim.worker_id, kind="opencode", model=None,
+                                  status="FAILED", output_text=error, call_id=call_id,
+                                  task_id=claim.task.id, project_id=claim.task.project_id)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("could not close developer call for %s: %s", claim.task.id, exc)
+
+    def _record_call(self, claim: Claim, worker: WorkerSpec, result, ok: bool,
+                     call_id: int | None = None) -> None:
         record = getattr(self.repo, "record_call", None)
         if record is None:
             return
@@ -175,7 +206,8 @@ class DurableScheduler:
                    status=status, input_text=result.prompt, output_text=out,
                    duration_ms=int((result.finished_at - result.started_at)
                                    .total_seconds() * 1000),
-                   task_id=claim.task.id, project_id=claim.task.project_id)
+                   task_id=claim.task.id, project_id=claim.task.project_id,
+                   **({"call_id": call_id} if call_id is not None else {}))
         except Exception as exc:  # noqa: BLE001 - logging must never break a run
             log.warning("could not record developer output for %s: %s", claim.task.id, exc)
 

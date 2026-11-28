@@ -64,6 +64,45 @@
   .empty { color:var(--mute); font-size:13px; }
   .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#1d1d1f; color:#fff; padding:10px 16px; border-radius:10px; display:none; z-index:9; max-width:70%; }
   .bye { margin:auto; text-align:center; color:var(--mute); }
+
+  /* ---------- 团队协作: live team view */
+  .flowhead { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
+  .flowhead h3 { margin:0; }
+  .flowlegend { display:flex; gap:10px; font-size:11px; color:var(--mute); flex-wrap:wrap; }
+  .flowlegend i { display:inline-block; width:18px; height:4px; border-radius:2px; vertical-align:middle; margin-right:4px; background:#cfcfca; }
+  .flowlegend i.act { background:var(--accent); }
+  .flowlegend i.ring { width:10px; height:10px; border-radius:3px; background:conic-gradient(#2f5bea,#8e44ef,#f2a100,#1f8a4c,#2f5bea); }
+  #flowCard { container-type:inline-size; }
+  .flow { position:relative; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); column-gap:72px; row-gap:52px; padding:6px 2px; }
+  @container (max-width: 420px) { .flow { column-gap:48px; row-gap:48px; } }
+  @container (max-width: 320px) { .flowlegend { display:none; } }
+  .flow svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; z-index:0; }
+  .agent { position:relative; z-index:1; display:flex; border-radius:12px; padding:3px; background:var(--line); overflow:hidden; min-width:0; }
+  .agent::before { content:""; position:absolute; left:50%; top:50%; width:200%; aspect-ratio:1; transform:translate(-50%,-50%);
+                   background:conic-gradient(from 0deg, #2f5bea, #8e44ef, #f2a100, #1f8a4c, #2f5bea); opacity:0; transition:opacity .3s; }
+  .agent.thinking { background:transparent; box-shadow:0 0 0 1px rgba(47,91,234,.15), 0 4px 16px rgba(47,91,234,.18); }
+  .agent.thinking::before { opacity:1; animation:spin 2.2s linear infinite; }
+  @keyframes spin { to { transform:translate(-50%,-50%) rotate(360deg); } }
+  .agent .body { position:relative; flex:1; min-width:0; background:#fff; border-radius:9px; padding:8px 10px; }
+  .agent .name { font-weight:600; font-size:13px; display:flex; flex-wrap:wrap; align-items:baseline; column-gap:5px; line-height:1.35; }
+  .agent .name small { font-weight:400; color:var(--mute); font-size:11px; }
+  .agent .state { font-size:11px; font-weight:600; color:var(--mute); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .agent .state::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:#c9c9c4; margin-right:5px; vertical-align:1px; }
+  .agent.thinking .state { color:var(--accent); }
+  .agent.thinking .state::before { background:var(--accent); animation:pulse 1s infinite; }
+  .agent .meta { font-size:11px; color:var(--mute); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .agent .meta.mono { font-family:ui-monospace,Menlo,monospace; }
+  .agent .badges { display:flex; gap:4px; flex-wrap:wrap; margin-top:3px; }
+  .agent .badges span { font-size:10px; background:#eef1fd; color:var(--accent); border-radius:6px; padding:0 5px; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+  .edge { fill:none; stroke:#d4d4cf; stroke-width:6; stroke-linecap:round; transition:stroke .3s; }
+  .edge.on { stroke-dasharray:12 9; animation:flowdash .6s linear infinite; }
+  @keyframes flowdash { from { stroke-dashoffset:21; } to { stroke-dashoffset:0; } }
+  .elabel { font-size:11px; fill:var(--mute); paint-order:stroke; stroke:#fff; stroke-width:4px; stroke-linejoin:round; }
+  .elabel.on { font-weight:600; }
+  @media (prefers-reduced-motion: reduce) {
+    .agent.thinking::before, .agent.thinking .state::before { animation:none; }
+    .edge.on { animation:none; stroke-dasharray:none; }
+  }
 </style>
 </head>
 <body>
@@ -98,7 +137,20 @@
     </div>
   </div>
 
-  <div class="col mid" id="detail"></div>
+  <div class="col mid">
+    <div class="card" id="flowCard">
+      <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
+        <span class="flowlegend"><span><i class="ring"></i>正在思考</span><span><i class="act"></i>正在交接</span><span><i></i>空闲</span></span></div>
+      <div class="flow" id="flow">
+        <svg id="flowSvg" aria-hidden="true"><defs></defs><g id="flowEdges"></g></svg>
+        <div class="agent" id="ag-manager"><div class="body"><div class="name">经理 <small>Manager</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
+        <div class="agent" id="ag-architect"><div class="body"><div class="name">架构师 <small>Architect</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
+        <div class="agent" id="ag-reviewer"><div class="body"><div class="name">审核 <small>Reviewer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
+        <div class="agent" id="ag-developer"><div class="body"><div class="name">开发 <small>Developer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="badges"></div></div></div>
+      </div>
+    </div>
+    <div class="col" id="detail"></div>
+  </div>
 
   <div class="col right">
     <div class="card">
@@ -147,7 +199,7 @@ function showTab(tab){
   const q = "token="+encodeURIComponent(TOKEN)+"&embed=1";
   if(tab==="board" && !$("boardFrame").src) $("boardFrame").src = "/dashboard?"+q;
   if(tab==="settings" && !$("settingsFrame").src) $("settingsFrame").src = "/settings?"+q;
-  if(tab==="run") refresh();
+  if(tab==="run"){ refresh(); pollFlow(); }
 }
 
 // ---------- overview
@@ -339,8 +391,80 @@ $("quit").onclick = async () => {
   document.body.innerHTML = "<div class='bye'><h2>AI Dev Team 已退出</h2><p>可以关闭这个标签页。下次双击 App 再打开。</p></div>";
 };
 
+
+// ---------- 团队协作 (live team view, /api/flow)
+const EDGE_COLOR = {"manager>architect":"#8e44ef","architect>developer":"#2f5bea","developer>reviewer":"#f2a100",
+  "reviewer>developer":"#c62828","reviewer>manager":"#1f8a4c"};
+let flowData = null;
+function flowSecs(s){ return s==null ? "" : s<60 ? `${s} 秒` : `${Math.floor(s/60)} 分 ${s%60} 秒`; }
+function shortModel(m){ return (m||"").replace(/^openrouter\//,""); }
+function renderAgents(d){
+  for(const r of ["manager","architect","developer","reviewer"]){
+    const info = d.roles[r] || {}, box = $("ag-"+r);
+    box.classList.toggle("thinking", !!info.thinking);
+    let state = info.thinking ? `思考中 ${flowSecs(info.elapsed_s)}` : "空闲";
+    if(r==="developer" && info.count>1) state = `${info.count} 个在开发`;
+    const st = box.querySelector(".state"); st.textContent = state; st.title = state;
+    const m = box.querySelector(".model"); m.textContent = info.model ? "模型 " + shortModel(info.model) : "模型 未配置"; m.title = info.model || "";
+    const t = box.querySelector(".task");
+    t.textContent = info.thinking ? (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中")) : "当前没有任务";
+    t.title = t.textContent;
+    if(r==="developer"){
+      const b = box.querySelector(".badges"); b.innerHTML = "";
+      for(const a of info.active||[]) b.append(el("span",{title:(a.model||"")+(a.task_id?" · "+a.task_id:"")}, `${a.id}${a.task_id?" · "+a.task_id.split(":").pop():""}`));
+    }
+  }
+}
+// Line endpoints between the four blocks (2x2: Manager | Architect / Reviewer | Developer).
+function edgePoints(from, to, flow){
+  const fr = flow.getBoundingClientRect();
+  const R = id => { const b=$("ag-"+id).getBoundingClientRect();
+    return {l:b.left-fr.left, r:b.right-fr.left, t:b.top-fr.top, b:b.bottom-fr.top, cx:(b.left+b.right)/2-fr.left, cy:(b.top+b.bottom)/2-fr.top}; };
+  const a = R(from), z = R(to), pad = 6;
+  const k = from+">"+to;
+  if(k==="manager>architect") return [a.r+pad, a.cy, z.l-pad, z.cy, "above"];
+  if(k==="architect>developer") return [a.cx, a.b+pad, z.cx, z.t-pad, "left"];
+  if(k==="developer>reviewer") return [a.l-pad, a.cy-9, z.r+pad, z.cy-9, "above"];
+  if(k==="reviewer>developer") return [a.r+pad, a.cy+9, z.l-pad, z.cy+9, "below"];
+  if(k==="reviewer>manager") return [a.cx, a.t-pad, z.cx, z.b+pad, "right"];
+  return null;
+}
+function renderEdges(d){
+  const flow = $("flow"), g = $("flowEdges"), defs = $("flowSvg").querySelector("defs");
+  if(!flow.offsetWidth) return;  // tab hidden
+  g.innerHTML = ""; defs.innerHTML = "";
+  const NS = "http://www.w3.org/2000/svg";
+  const mk = (tag, attrs) => { const e=document.createElementNS(NS, tag); for(const [k,v] of Object.entries(attrs)) e.setAttribute(k,v); return e; };
+  for(const e of d.edges){
+    const p = edgePoints(e.from, e.to, flow); if(!p) continue;
+    const [x1,y1,x2,y2,side] = p, k = e.from+">"+e.to, color = e.active ? (EDGE_COLOR[k]||"#2f5bea") : "#d4d4cf";
+    const id = "arrow-"+e.from+"-"+e.to;
+    const marker = mk("marker",{id, viewBox:"0 0 10 10", refX:"6", refY:"5", markerWidth:"3.2", markerHeight:"3.2", orient:"auto-start-reverse"});
+    marker.append(mk("path",{d:"M0,0 L10,5 L0,10 z", fill:color})); defs.append(marker);
+    const line = mk("path",{d:`M${x1},${y1} L${x2},${y2}`, class:"edge"+(e.active?" on":""), "marker-end":`url(#${id})`, "data-edge":k});
+    line.style.stroke = color;
+    const title = mk("title",{}); title.textContent = `${e.label}${e.last_at?" · 上次 "+new Date(e.last_at).toLocaleTimeString():""}`; line.append(title);
+    g.append(line);
+    const mx=(x1+x2)/2, my=(y1+y2)/2;
+    if((side==="left"||side==="right") && flow.offsetWidth < 320) continue;  // too narrow: label stays in the line's tooltip
+    const pos = {above:[mx,my-8,"middle"], below:[mx,my+16,"middle"], right:[mx+10,my+4,"start"], left:[mx-10,my+4,"end"]}[side];
+    const txt = mk("text",{x:pos[0], y:pos[1], "text-anchor":pos[2], class:"elabel"+(e.active?" on":"")});
+    if(e.active) txt.style.fill = color;
+    txt.textContent = e.label; g.append(txt);
+  }
+}
+function renderFlow(d){ if(!d) return; flowData = d; renderAgents(d); renderEdges(d); }
+async function pollFlow(){
+  if(document.visibilityState!=="visible" || !$("runView").classList.contains("on")) return;
+  try { renderFlow(await api("/api/flow"+(current?`?project=${encodeURIComponent(current)}`:""))); } catch(e){}
+}
+window.addEventListener("resize", ()=>flowData && renderEdges(flowData));
+document.addEventListener("visibilitychange", pollFlow);
+setInterval(pollFlow, 1500);
+
 refresh(); loadJobs();
 setInterval(()=>{ refresh(); loadJobs(); }, 4000);
+pollFlow();
 setInterval(()=>{ const j=jobsCache.find(x=>x.id===jobId); if(!j || j.status==="running") pollLog(); }, 1000);
 </script>
 </body>

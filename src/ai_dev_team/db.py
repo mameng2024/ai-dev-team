@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Columns added after v0.1.0, applied to existing databases by `initialize()`.
 MIGRATIONS_V2 = [
@@ -11,6 +11,8 @@ MIGRATIONS_V2 = [
     ("tasks", "rework_notes_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("tasks", "last_error", "TEXT"),
     ("executions", "status", "TEXT NOT NULL DEFAULT 'ACTIVE'"),
+    # v5: a model call is written when it starts (status RUNNING) and updated when it ends.
+    ("model_calls", "finished_at", "TEXT"),
 ]
 
 SCHEMA = """
@@ -172,10 +174,13 @@ CREATE TABLE IF NOT EXISTS model_calls (
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
     duration_ms INTEGER,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_calls_task ON model_calls(task_id);
 CREATE INDEX IF NOT EXISTS idx_calls_project ON model_calls(project_id);
+-- v5: calls still in progress (RUNNING) are read by the board's live team view.
+CREATE INDEX IF NOT EXISTS idx_calls_status ON model_calls(status);
 
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 """
