@@ -93,12 +93,12 @@ def check(data: dict) -> tuple[list[str], list[str]]:
     return [], warnings
 
 
-def save(path: Path, data: dict) -> Path | None:
+def save(path: Path, data: dict, backup_old: bool = True) -> Path | None:
     errors, _ = check(data)
     if errors:
         raise ValueError("; ".join(errors))
     backup = None
-    if path.exists():
+    if backup_old and path.exists():
         bdir = path.parent / "backups"
         bdir.mkdir(exist_ok=True)
         backup = bdir / f"{path.stem}-{datetime.now():%Y%m%d-%H%M%S-%f}.yaml"
@@ -465,7 +465,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     errors, warnings = check(body["config"])
                     return self._send(200, {"errors": errors, "warnings": warnings})
                 if route == "/api/save":
-                    backup = save(config_path, body["config"])
+                    backup = save(config_path, body["config"], bool(body.get("backup", True)))
                     return self._send(200, {**state(config_path),
                                             "backup": str(backup) if backup else None})
                 if route == "/api/test":

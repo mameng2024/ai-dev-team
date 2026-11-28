@@ -37,10 +37,9 @@
   td, th { text-align:left; padding:6px 6px; border-bottom:1px solid var(--line); vertical-align:middle; }
   th { color:var(--mute); font-weight:500; font-size:12px; }
   #checks li { margin:2px 0; }
-  .dirty { color:var(--warn); font-size:13px; font-weight:600; }
   .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#1d1d1f; color:#fff;
            padding:10px 16px; border-radius:10px; display:none; }
-  body.embed header h1, body.embed #navBoard { display:none; }
+  body.embed header { display:none; }
   .picker { position:absolute; z-index:20; background:#fff; border:1px solid var(--line); border-radius:10px;
             box-shadow:0 8px 28px rgba(0,0,0,.14); max-height:360px; overflow:auto; font-size:13px; }
   .picker .pi { padding:6px 10px; cursor:pointer; border-bottom:1px solid #f0f0ee; }
@@ -56,13 +55,9 @@
 <header>
   <h1>AI Dev Team · 模型设置</h1>
   <a id="navBoard" href="#" style="color:#6e6e73;text-decoration:none">看板 →</a>
-  <span class="path" id="path"></span>
-  <span id="dirty" class="dirty" style="display:none">● 有修改未保存</span>
-  <button id="reload">放弃修改</button>
-  <button class="primary" id="save">保存</button>
 </header>
 <main>
-  <div class="card" id="checkbox"><b>检查结果</b><ul id="checks"></ul></div>
+  <div class="card" id="checkbox"><div class="title"><b>检查结果</b><span id="saveState" class="hint">修改会自动保存</span></div><ul id="checks"></ul></div>
 
   <h2>Agent 模型</h2>
   <div class="grid" id="agents"></div>
@@ -113,19 +108,31 @@ function allModels(){ const s=new Set();
   Object.values(cfg.developer_routing||{}).forEach(m=>s.add(m)); return [...s].filter(Boolean).sort(); }
 function refreshDatalist(){ const d=document.getElementById("models"); d.innerHTML="";
   allModels().forEach(m=>d.append(el("option",{value:m}))); }
-function setDirty(v){ dirty=v; const d=document.getElementById("dirty"); if(d) d.style.display=v?"":"none"; }
+function setDirty(v){ dirty=v; }
+// Changes save themselves: once the config checks out, ~0.8 s after the last edit.
+// The first save of a page visit backs up the old file; later ones don't, so backups don't pile up.
+let backedUp=false, saving=false;
+function saveState(text, cls){ const s=document.getElementById("saveState"); s.textContent=text; s.className=cls||"hint"; }
+async function autoSave(){
+  if(!dirty || saving) return; saving=true; saveState("保存中…");
+  try{ const r=await api("/api/save",{config:cfg, backup:!backedUp}); backedUp=true;
+    S={...r, config:r.config}; setDirty(false);
+    saveState("✓ 已自动保存 "+new Date().toLocaleTimeString("zh-CN",{hour12:false}),"ok"); }
+  catch(e){ saveState("✕ 保存失败："+e.message,"err"); }
+  finally{ saving=false; if(dirty) validateSoon(); } }
 function changed(){ setDirty(true); refreshDatalist(); validateSoon(); }
 
 let vt=null;
 function validateSoon(){ clearTimeout(vt); vt=setTimeout(async()=>{
-  try { const r=await api("/api/validate",{config:cfg}); renderChecks(r.errors,r.warnings); }
-  catch(e){ renderChecks([e.message],[]); } },250); }
+  try { const r=await api("/api/validate",{config:cfg}); renderChecks(r.errors,r.warnings);
+    if(r.errors.length){ if(dirty) saveState("✕ 有错误，修改还没保存","err"); }
+    else await autoSave(); }
+  catch(e){ renderChecks([e.message],[]); } },800); }
 function renderChecks(errors, warnings){
   const ul=document.getElementById("checks"); ul.innerHTML="";
   errors.forEach(e=>ul.append(el("li",{class:"err"},"✕ "+e)));
   warnings.forEach(w=>ul.append(el("li",{class:"warn"},"! "+w)));
   if(!errors.length && !warnings.length) ul.append(el("li",{class:"ok"},"✓ 配置有效"));
-  document.getElementById("save").disabled = errors.length>0;
 }
 
 async function testModel(model, reasoning, out){
@@ -258,7 +265,6 @@ function renderOpenCode(){
 
 function renderProviders(){
   const tb=document.getElementById("providers"); tb.innerHTML="";
-  const saved=(S.config&&S.config.providers)||{};
   for (const [name,p] of Object.entries(cfg.providers||{})) {
     const k=S.keys[name]||{}; const has=k.source==="env"||k.source==="file";
     const status = k.source==="env" ? el("span",{class:"ok"},"✓ 已设置（环境变量）")
@@ -279,9 +285,8 @@ function renderProviders(){
         if(!confirm("删除 "+name+" 的 Key？")) return;
         S=await api("/api/key",{name:p.api_key_env,delete:true,config:cfg}); toast(name+" 的 Key 已删除"); renderProviders(); validateSoon(); }},"删除"));
     } else actions.append(editor);
-    const isNew=!saved[name];
     tb.append(el("tr",{"data-name":name},
-      el("td",{},el("b",{},name), isNew?el("span",{class:"tag no",title:"点右上角「保存」后生效"},"未保存"):""),
+      el("td",{},el("b",{},name)),
       el("td",{},el("input",{value:p.api_key_env||"",style:"width:200px",oninput:e=>{p.api_key_env=e.target.value.trim(); changed();}})),
       el("td",{},el("input",{value:p.api_base||"",style:"width:260px",placeholder:"留空用默认",
         oninput:e=>{const v=e.target.value.trim(); if(v) p.api_base=v; else delete p.api_base; changed();}})),
@@ -301,17 +306,12 @@ function renderDefaults(){
   box.append(row);
 }
 
-function renderAll(){ document.getElementById("path").textContent=S.path;
+function renderAll(){
   renderAgents(); renderRouting(); renderOpenCode(); renderProviders(); renderDefaults(); refreshDatalist();
   renderChecks(S.errors,S.warnings); }
 
 async function load(){ S=await api("/api/state"); cfg=structuredClone(S.config); setDirty(false); renderAll(); }
 
-document.getElementById("save").onclick=async()=>{
-  try{ S=await api("/api/save",{config:cfg}); cfg=structuredClone(S.config); setDirty(false); renderAll();
-    toast(S.backup?"已保存，旧配置已备份":"已保存"); }
-  catch(e){ toast("✕ "+e.message); } };
-document.getElementById("reload").onclick=load;
 // No JS prompt dialog: older pywebview builds on macOS ignore it, so the button did nothing.
 const KNOWN_PROVIDERS={openrouter:{api_key_env:"OPENROUTER_API_KEY",api_base:"https://openrouter.ai/api/v1"},
   zhipuai:{api_key_env:"ZHIPU_API_KEY",api_base:"https://open.bigmodel.cn/api/paas/v4",litellm_provider:"openai"}};
@@ -323,7 +323,7 @@ function addProvider(){
   if(cfg.providers[name]){ toast(name+" 已经在列表里"); highlightProvider(name); return; }
   cfg.providers[name]=structuredClone(KNOWN_PROVIDERS[name]||{api_key_env:name.toUpperCase().replace(/[^A-Z0-9]/g,"_")+"_API_KEY"});
   inp.value=""; changed(); renderAll(); highlightProvider(name);
-  toast("已添加 "+name+"：粘贴 Key 点「保存 Key」，再点右上角「保存」");
+  toast("已添加 "+name+"，粘贴 Key 后点「保存 Key」");
 }
 function highlightProvider(name){
   const tr=[...document.querySelectorAll("#providers tr")].find(r=>r.dataset.name===name); if(!tr) return;

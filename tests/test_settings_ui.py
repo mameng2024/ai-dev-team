@@ -304,3 +304,16 @@ def test_key_status_for_provider_added_but_not_saved(server, monkeypatch):
     assert json.loads(body)["keys"]["openrouter2"]["source"] == "file"
     body = call(base, "/api/key", {"name": "OPENROUTER2_API_KEY", "delete": True, "config": cfg})[1]
     assert json.loads(body)["keys"]["openrouter2"]["source"] is None
+
+
+def test_autosave_can_skip_backup(server):
+    base, cfg = server
+    data = json.loads(call(base, "/api/state")[1])["config"]
+    st = json.loads(call(base, "/api/save", {"config": data, "backup": False})[1])
+    assert st["backup"] is None and not (cfg.parent / "backups").exists()
+
+
+def test_settings_page_autosaves(server):
+    base, _ = server
+    html = call(base, "/settings")[1]
+    assert "function autoSave" in html and 'id="save"' not in html and 'id="reload"' not in html
