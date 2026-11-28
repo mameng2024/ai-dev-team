@@ -351,6 +351,24 @@ class TaskRepository:
                 or ex["status"] != "ACTIVE":
             raise TransitionError(f"{claim.task.id}: lease lost by {claim.worker_id}")
 
+    def retry_blocked(self, project_id: str) -> list[str]:
+        """Give BLOCKED tasks of a project a fresh set of retries (user's 重试)."""
+        done: list[str] = []
+        with self.db.transaction() as conn:
+            rows = conn.execute("SELECT id FROM tasks WHERE project_id=? AND status='BLOCKED'",
+                                (project_id,)).fetchall()
+            for r in rows:
+                deps = conn.execute(
+                    """SELECT COUNT(*) FROM task_dependencies d JOIN tasks t
+                       ON t.id=d.depends_on_task_id
+                       WHERE d.task_id=? AND t.status!='COMPLETED'""", (r["id"],)).fetchone()[0]
+                self._transition(
+                    conn, r["id"], S.PENDING if deps else S.READY, reason="retried by user",
+                    extra_sql=", retry_count=0, lease_owner=NULL, lease_expires_at=NULL, "
+                              "assigned_worker=NULL")
+                done.append(r["id"])
+        return done
+
     def recover_expired_leases(self, now: float | None = None) -> list[str]:
         """Return tasks whose worker vanished (crash / restart) to READY.
 

@@ -99,3 +99,18 @@ def test_failed_execution_retries_then_blocks(repo):
     c = repo.claim_next("developer-a", "m", 60)
     repo.mark_running(c)
     assert repo.finish_execution(c, success=False, exit_code=1) == S.BLOCKED
+
+
+def test_user_can_retry_blocked_task(repo):
+    repo.create_task(spec("t1"))
+    repo.promote_ready()
+    for _ in range(4):
+        c = repo.claim_next("developer-a", "m", 60)
+        repo.mark_running(c)
+        last = repo.finish_execution(c, success=False, exit_code=1)
+    assert last == S.BLOCKED
+    assert repo.retry_blocked("p1") == ["t1"]
+    c = repo.claim_next("developer-a", "m", 60)
+    assert c is not None and c.task.id == "t1"
+    repo.mark_running(c)
+    assert repo.finish_execution(c, success=False, exit_code=1) == S.READY

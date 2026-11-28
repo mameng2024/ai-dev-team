@@ -25,7 +25,7 @@ MUTATING = {"plan", "run", "merge", "review", "acceptance", "accept", "reject"}
 
 LABELS = {
     "init": "初始化", "project_add": "添加项目", "plan": "规划", "run": "运行",
-    "merge": "处理合并队列", "integration": "集成分支", "recover": "恢复租约",
+    "merge": "处理合并队列", "integration": "集成分支", "recover": "恢复租约", "retry_blocked": "重试阻塞任务",
     "review": "重新审核", "config_check": "检查配置", "opencode_check": "检查 OpenCode",
     "acceptance": "Manager 验收", "accept": "人工验收通过", "reject": "人工验收打回",
 }
@@ -52,6 +52,9 @@ def build_argv(kind: str, args: dict) -> tuple[list[str], str | None]:
         return ["opencode-check"], None
     if kind == "recover":
         return ["recover"], None
+    if kind == "retry_blocked":
+        pid = _need(args, "project", ID_RE, "项目 ID ")
+        return ["retry-blocked", pid], pid
     if kind == "project_add":
         pid = _need(args, "id", ID_RE, "项目 ID ")
         path = Path(str(args.get("path", "")).strip()).expanduser()

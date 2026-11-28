@@ -45,7 +45,9 @@
   .row input { flex:1; }
   .hint { font-size:12px; color:var(--mute); margin-top:6px; }
   .steps { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
-  .step { border:1px solid var(--line); border-radius:10px; padding:10px; background:#fafaf8; }
+  .step { border:1px solid var(--line); border-radius:10px; padding:10px; background:#fafaf8;
+          display:flex; flex-direction:column; }
+  .step .btn { margin-top:auto; align-self:flex-start; min-width:64px; }
   .step b { display:block; font-size:13px; } .step p { margin:4px 0 8px; font-size:12px; color:var(--mute); }
   .jobs { display:flex; flex-direction:column; gap:6px; max-height:180px; overflow:auto; }
   .job { display:flex; gap:8px; align-items:center; padding:6px 8px; border-radius:8px; cursor:pointer; font-size:13px; }
@@ -271,7 +273,9 @@ function renderDetail(){
       el("div",{class:"step"},el("b",{},"合并队列"),el("p",{},"手动处理待合并的任务"),
         el("button",{class:"btn",disabled:running?"":null,onclick:()=>start("merge",{project:p.id})},"处理")),
       el("div",{class:"step"},el("b",{},"恢复"),el("p",{},"崩溃或停止后，把超时任务放回就绪"),
-        el("button",{class:"btn",onclick:()=>start("recover")},"恢复"))),
+        el("button",{class:"btn",onclick:()=>start("recover")},"恢复")),
+      el("div",{class:"step"},el("b",{},"重试阻塞任务"),el("p",{},"重试用完的任务重新排队，再点正式开发"),
+        el("button",{class:"btn",disabled:running?"":null,onclick:()=>{ if(confirm("把阻塞的任务重新排队？")) start("retry_blocked",{project:p.id}); }},"重试"))),
     running ? el("div",{class:"hint"},"这个项目正在执行操作，结束或停止后才能开始新的。") : ""));
 
   box.append(acceptanceCard(p, running));

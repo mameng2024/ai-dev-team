@@ -213,6 +213,16 @@ def events(task_id: str | None = None, limit: int = 50):
               f"{json.dumps(json.loads(e['payload_json']), ensure_ascii=False)}")
 
 
+@app.command("retry-blocked")
+def retry_blocked(project_id: str):
+    """Put a project's BLOCKED tasks back in the queue with fresh retries."""
+    _, repo = _repo()
+    ids = repo.retry_blocked(project_id)
+    print(f"已重新排队 {len(ids)} 个阻塞任务: {', '.join(ids) or '-'}")
+    if ids:
+        print("点「正式开发」继续。")
+
+
 @app.command()
 def recover():
     """Return tasks with expired leases (crashed/stopped workers) to READY."""
