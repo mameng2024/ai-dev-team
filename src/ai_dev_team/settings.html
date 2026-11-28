@@ -37,6 +37,7 @@
   td, th { text-align:left; padding:6px 6px; border-bottom:1px solid var(--line); vertical-align:middle; }
   th { color:var(--mute); font-weight:500; font-size:12px; }
   #checks li { margin:2px 0; }
+  .dirty { color:var(--warn); font-size:13px; font-weight:600; }
   .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#1d1d1f; color:#fff;
            padding:10px 16px; border-radius:10px; display:none; }
   body.embed header h1, body.embed #navBoard { display:none; }
@@ -56,6 +57,7 @@
   <h1>AI Dev Team · 模型设置</h1>
   <a id="navBoard" href="#" style="color:#6e6e73;text-decoration:none">看板 →</a>
   <span class="path" id="path"></span>
+  <span id="dirty" class="dirty" style="display:none">● 有修改未保存</span>
   <button id="reload">放弃修改</button>
   <button class="primary" id="save">保存</button>
 </header>
@@ -111,7 +113,8 @@ function allModels(){ const s=new Set();
   Object.values(cfg.developer_routing||{}).forEach(m=>s.add(m)); return [...s].filter(Boolean).sort(); }
 function refreshDatalist(){ const d=document.getElementById("models"); d.innerHTML="";
   allModels().forEach(m=>d.append(el("option",{value:m}))); }
-function changed(){ dirty=true; refreshDatalist(); validateSoon(); }
+function setDirty(v){ dirty=v; const d=document.getElementById("dirty"); if(d) d.style.display=v?"":"none"; }
+function changed(){ setDirty(true); refreshDatalist(); validateSoon(); }
 
 let vt=null;
 function validateSoon(){ clearTimeout(vt); vt=setTimeout(async()=>{
@@ -255,22 +258,35 @@ function renderOpenCode(){
 
 function renderProviders(){
   const tb=document.getElementById("providers"); tb.innerHTML="";
+  const saved=(S.config&&S.config.providers)||{};
   for (const [name,p] of Object.entries(cfg.providers||{})) {
-    const k=S.keys[name]||{}; const keyIn=el("input",{type:"password",placeholder:"粘贴新 Key",autocomplete:"off",style:"width:150px"});
-    const status = k.source==="env" ? el("span",{class:"ok"},"✓ 环境变量")
-                 : k.source==="file" ? el("span",{class:"ok"},"✓ 已保存") : el("span",{class:"warn"},"未设置");
+    const k=S.keys[name]||{}; const has=k.source==="env"||k.source==="file";
+    const status = k.source==="env" ? el("span",{class:"ok"},"✓ 已设置（环境变量）")
+                 : k.source==="file" ? el("span",{class:"ok"},"✓ 已保存") : el("span",{class:"warn"},"✕ 未设置");
+    const keyIn=el("input",{type:"password",placeholder:"粘贴 Key",autocomplete:"off",style:"width:150px"});
+    const saveKey=async()=>{ if(!keyIn.value){ keyIn.focus(); toast("先粘贴 Key"); return; }
+      try{ S=await api("/api/key",{name:p.api_key_env,value:keyIn.value,config:cfg}); toast("✓ "+name+" 的 Key 已保存");
+        renderProviders(); validateSoon(); }
+      catch(e){ toast("✕ "+e.message); } };
+    keyIn.addEventListener("keydown",e=>{ if(e.key==="Enter") saveKey(); });
+    const editor=el("span",{class:"keyedit"},keyIn,el("button",{onclick:saveKey},"保存 Key"));
+    const actions=el("td",{});
+    if(has){
+      editor.style.display="none";
+      const replace=el("button",{onclick:()=>{ replace.style.display="none"; editor.style.display=""; keyIn.focus(); }},"更换 Key");
+      actions.append(replace, editor);
+      if(k.source==="file") actions.append(el("button",{onclick:async()=>{
+        if(!confirm("删除 "+name+" 的 Key？")) return;
+        S=await api("/api/key",{name:p.api_key_env,delete:true,config:cfg}); toast(name+" 的 Key 已删除"); renderProviders(); validateSoon(); }},"删除"));
+    } else actions.append(editor);
+    const isNew=!saved[name];
     tb.append(el("tr",{"data-name":name},
-      el("td",{},el("b",{},name)),
+      el("td",{},el("b",{},name), isNew?el("span",{class:"tag no",title:"点右上角「保存」后生效"},"未保存"):""),
       el("td",{},el("input",{value:p.api_key_env||"",style:"width:200px",oninput:e=>{p.api_key_env=e.target.value.trim(); changed();}})),
       el("td",{},el("input",{value:p.api_base||"",style:"width:260px",placeholder:"留空用默认",
         oninput:e=>{const v=e.target.value.trim(); if(v) p.api_base=v; else delete p.api_base; changed();}})),
       el("td",{},status),
-      el("td",{},keyIn,
-        el("button",{onclick:async()=>{ if(!keyIn.value) return;
-          try{ S=await api("/api/key",{name:p.api_key_env,value:keyIn.value,config:cfg}); keyIn.value=""; toast("Key 已保存"); renderProviders(); validateSoon(); }
-          catch(e){ toast("✕ "+e.message); } }},"保存 Key"),
-        k.source==="file" ? el("button",{onclick:async()=>{ S=await api("/api/key",{name:p.api_key_env,delete:true,config:cfg}); renderProviders(); validateSoon(); }},"删除") : "")
-    ));
+      actions));
   }
 }
 
@@ -289,10 +305,10 @@ function renderAll(){ document.getElementById("path").textContent=S.path;
   renderAgents(); renderRouting(); renderOpenCode(); renderProviders(); renderDefaults(); refreshDatalist();
   renderChecks(S.errors,S.warnings); }
 
-async function load(){ S=await api("/api/state"); cfg=structuredClone(S.config); dirty=false; renderAll(); }
+async function load(){ S=await api("/api/state"); cfg=structuredClone(S.config); setDirty(false); renderAll(); }
 
 document.getElementById("save").onclick=async()=>{
-  try{ S=await api("/api/save",{config:cfg}); cfg=structuredClone(S.config); dirty=false; renderAll();
+  try{ S=await api("/api/save",{config:cfg}); cfg=structuredClone(S.config); setDirty(false); renderAll();
     toast(S.backup?"已保存，旧配置已备份":"已保存"); }
   catch(e){ toast("✕ "+e.message); } };
 document.getElementById("reload").onclick=load;
@@ -307,7 +323,7 @@ function addProvider(){
   if(cfg.providers[name]){ toast(name+" 已经在列表里"); highlightProvider(name); return; }
   cfg.providers[name]=structuredClone(KNOWN_PROVIDERS[name]||{api_key_env:name.toUpperCase().replace(/[^A-Z0-9]/g,"_")+"_API_KEY"});
   inp.value=""; changed(); renderAll(); highlightProvider(name);
-  toast("已添加 "+name+"：粘贴 Key 后点「保存 Key」，再点右上角「保存」");
+  toast("已添加 "+name+"：粘贴 Key 点「保存 Key」，再点右上角「保存」");
 }
 function highlightProvider(name){
   const tr=[...document.querySelectorAll("#providers tr")].find(r=>r.dataset.name===name); if(!tr) return;
