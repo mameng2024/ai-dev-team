@@ -26,6 +26,8 @@ from pathlib import Path
 
 from ..domain import ExecutionResult, TaskSpec
 
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # colour codes from opencode
+
 
 @dataclass
 class OpenCodeCapabilities:
@@ -138,8 +140,8 @@ class OpenCodeExecutor:
         return ExecutionResult(
             execution_id=execution_id, task_id=task.id, worker_id=worker_id,
             exit_code=proc.returncode if proc.returncode is not None else -9,
-            stdout=stdout_b.decode("utf-8", errors="replace")[-200000:],
-            stderr=stderr_b.decode("utf-8", errors="replace")[-200000:], prompt=prompt,
+            stdout=ANSI.sub("", stdout_b.decode("utf-8", errors="replace"))[-200000:],
+            stderr=ANSI.sub("", stderr_b.decode("utf-8", errors="replace"))[-200000:], prompt=prompt,
             started_at=started, finished_at=datetime.now(UTC), timed_out=timed_out)
 
     @staticmethod
