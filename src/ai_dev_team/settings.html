@@ -314,6 +314,7 @@ async function load(){ S=await api("/api/state"); cfg=structuredClone(S.config);
 
 // No JS prompt dialog: older pywebview builds on macOS ignore it, so the button did nothing.
 const KNOWN_PROVIDERS={openrouter:{api_key_env:"OPENROUTER_API_KEY",api_base:"https://openrouter.ai/api/v1"},
+  nvidia:{api_key_env:"NVIDIA_API_KEY",api_base:"https://integrate.api.nvidia.com/v1"},
   zhipuai:{api_key_env:"ZHIPU_API_KEY",api_base:"https://open.bigmodel.cn/api/paas/v4",litellm_provider:"openai"}};
 function addProvider(){
   const inp=document.getElementById("newProvider"), name=inp.value.trim().toLowerCase();

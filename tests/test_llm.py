@@ -174,3 +174,14 @@ def test_provider_without_route_keeps_model_id():
     assert ProviderConfig(api_key_env="X").litellm_model("deepseek/v4") == "deepseek/v4"
     assert ProviderConfig(api_key_env="X", litellm_provider="openai").litellm_model(
         "zhipuai/glm-4.7-flash") == "openai/glm-4.7-flash"
+
+
+def test_unknown_prefix_with_api_base_routes_openai_compatible():
+    from ai_dev_team.config import ProviderConfig
+
+    p = ProviderConfig(api_key_env="NVIDIA_API_KEY", api_base="https://integrate.api.nvidia.com/v1")
+    assert p.litellm_model("nvidia/meta/llama-3.3-70b-instruct") == "openai/meta/llama-3.3-70b-instruct"
+    # Known LiteLLM providers keep their own route.
+    q = ProviderConfig(api_key_env="OPENROUTER_API_KEY", api_base="https://openrouter.ai/api/v1")
+    assert q.litellm_model("openrouter/x/y:free") == "openrouter/x/y:free"
+    assert ProviderConfig(api_key_env="K").litellm_model("deepseek/x") == "deepseek/x"

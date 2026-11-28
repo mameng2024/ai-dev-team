@@ -31,9 +31,19 @@ class ProviderConfig(BaseModel):
     key_url: str | None = None
 
     def litellm_model(self, model: str) -> str:
-        if not self.litellm_provider:
+        route = self.litellm_provider
+        if not route and self.api_base and "/" in model:
+            # A provider added on the settings page with only an API Base (e.g. "nvidia" at
+            # integrate.api.nvidia.com/v1): if LiteLLM doesn't know the prefix, call the
+            # base as an OpenAI-compatible API.
+            import litellm
+
+            known = getattr(litellm, "provider_list", None)
+            if known is not None and model.split("/", 1)[0] not in known:
+                route = "openai"
+        if not route:
             return model
-        return f"{self.litellm_provider}/{model.split('/', 1)[1]}"
+        return f"{route}/{model.split('/', 1)[1]}"
 
     def api_key(self) -> str | None:
         from .secrets import get_secret
