@@ -127,6 +127,15 @@ def project_add(project_id: str, repo_path: Path, name: str = "", branch: str = 
     repo_path = repo_path.expanduser().resolve()
     if not (repo_path / ".git").exists():
         raise typer.BadParameter(f"{repo_path} is not a Git repository")
+    existing = repo.get_project(project_id)
+    if existing is not None:
+        if Path(existing["repo_path"]) == repo_path:
+            print(f"[yellow]项目 {project_id} 已经添加过了（{repo_path}），无需再加。"
+                  f"直接在项目列表里选它即可。[/yellow]")
+            return
+        raise typer.BadParameter(
+            f"项目 ID {project_id} 已被占用，对应的是 {existing['repo_path']}。"
+            f"请换一个项目 ID。 (project id already exists)")
     repo.create_project(project_id, name or project_id, str(repo_path), branch)
     print(f"[green]Project added[/green] {project_id} -> {repo_path}")
 
