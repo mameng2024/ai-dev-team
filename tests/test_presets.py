@@ -49,3 +49,91 @@ def test_repo_default_is_openrouter_free_preset():
     root = Path(__file__).parents[1]
     assert (root / "config/agents.yaml").read_text() == \
         (root / "src/ai_dev_team/presets/openrouter-free.yaml").read_text()
+
+
+ZHIPU = PRESET.with_name("zhipu-free.yaml")
+
+
+def test_zhipu_free_preset_is_valid_and_mainland():
+    from ai_dev_team.domain import AgentRole
+    reg = ModelRegistry.load(ZHIPU)
+    assert set(reg.providers) == {"zhipuai"}
+    p = reg.providers["zhipuai"]
+    assert p.api_base == "https://open.bigmodel.cn/api/paas/v4"   # mainland, not api.z.ai
+    assert p.api_key_env == "ZHIPU_API_KEY"   # the env var OpenCode's zhipuai provider reads
+    assert p.litellm_provider == "openai"
+    free = {"zhipuai/glm-4.7-flash", "zhipuai/glm-4.6v-flash", "zhipuai/glm-4-flash-250414"}
+    for a in reg.agents.values():
+        for m in [a.model, *a.fallbacks]:
+            assert m in free, m
+            assert reg.provider_of_model(m) is p
+    for role in (AgentRole.MANAGER, AgentRole.ARCHITECT, AgentRole.DEVELOPER):
+        assert {a.model for a in reg.by_role(role)} == {"zhipuai/glm-4.7-flash"}
+    assert all(a.executor == "opencode" for a in reg.by_role(AgentRole.DEVELOPER))
+    assert set(reg.developer_routing.values()) == {"zhipuai/glm-4.7-flash"}
+    assert reg.defaults.max_concurrency == 1
+    assert "openrouter" not in ZHIPU.read_text().replace("OpenRouter", "")
+    # The config copy shipped for source checkouts matches the packaged preset.
+    assert (Path(__file__).parents[1] / "config/agents.zhipu-free.yaml").read_text() == \
+        ZHIPU.read_text()
+
+
+def test_use_preset_zhipu_free(tmp_path, monkeypatch):
+    cfg = tmp_path / "agents.yaml"
+    monkeypatch.setenv("AI_DEV_TEAM_CONFIG", str(cfg))
+    monkeypatch.setenv("AI_DEV_TEAM_DB", str(tmp_path / "t.db"))
+    monkeypatch.delenv("ZHIPU_API_KEY", raising=False)
+    res = CliRunner().invoke(app, ["use-preset", "zhipu-free"])
+    assert res.exit_code == 0, res.output
+    assert cfg.read_text() == ZHIPU.read_text()
+    assert "ZHIPU_API_KEY not set" in res.output
+
+
+def test_default_preset_unchanged():
+    from ai_dev_team.desktop import DEFAULT_PRESET
+    assert DEFAULT_PRESET == "openrouter-free"
+
+
+def test_zhipu_missing_key_message_is_clear(tmp_path, monkeypatch):
+    from ai_dev_team.config import Settings
+    from ai_dev_team.settings_server import _cn_problem
+    monkeypatch.delenv("ZHIPU_API_KEY", raising=False)
+    s = Settings(config_path=ZHIPU, database_path=tmp_path / "t.db")
+    key = [p for p in s.config_problems() if "ZHIPU_API_KEY" in p]
+    assert key and "bigmodel.cn/usercenter/proj-mgmt/apikeys" in key[0]
+    cn = _cn_problem(key[0], "opencode")
+    assert cn.startswith("还没有填 zhipuai 的 API Key（ZHIPU_API_KEY）")
+    assert "Key 在这里创建：https://bigmodel.cn/usercenter/proj-mgmt/apikeys" in cn
+
+
+def test_config_check_prints_chinese_hint(tmp_path, monkeypatch):
+    cfg = tmp_path / "agents.yaml"
+    cfg.write_text(ZHIPU.read_text())
+    monkeypatch.setenv("AI_DEV_TEAM_CONFIG", str(cfg))
+    monkeypatch.delenv("ZHIPU_API_KEY", raising=False)
+    res = CliRunner().invoke(app, ["config-check"])
+    assert res.exit_code == 1
+    assert "还没有填 zhipuai 的 API Key" in res.output
+
+
+def test_zhipu_key_saved_on_settings_page_is_used(tmp_path, monkeypatch):
+    """Same mechanism as the OpenRouter key: the page lists the provider's key, saving it
+    writes secrets.env, and the registry and OpenCode's env then see it."""
+    from ai_dev_team.secrets import set_secret
+    from ai_dev_team.settings_server import state
+    monkeypatch.delenv("ZHIPU_API_KEY", raising=False)
+    cfg = tmp_path / "agents.yaml"
+    cfg.write_text(ZHIPU.read_text())
+    st = state(cfg)
+    assert st["keys"] == {"zhipuai": {"env": "ZHIPU_API_KEY", "source": None}}
+    assert any("还没有设置 ZHIPU_API_KEY" in w for w in st["warnings"])
+    set_secret("ZHIPU_API_KEY", "zk-test")
+    st = state(cfg)
+    assert st["keys"]["zhipuai"]["source"] == "file"
+    assert not any("ZHIPU_API_KEY" in w for w in st["warnings"])
+    reg = ModelRegistry.load(cfg)
+    assert reg.key_env() == {"ZHIPU_API_KEY": "zk-test"}   # handed to OpenCode
+    # The page round-trips the provider dict, so the LiteLLM route survives a save.
+    from ai_dev_team.settings_server import save
+    save(cfg, st["config"])
+    assert ModelRegistry.load(cfg).providers["zhipuai"].litellm_provider == "openai"

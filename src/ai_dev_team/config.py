@@ -22,6 +22,18 @@ DEFAULT_CONFIG = Path("config/agents.yaml")
 class ProviderConfig(BaseModel):
     api_key_env: str
     api_base: str | None = None
+    # LiteLLM route when the config prefix is not a LiteLLM provider name. Example: Zhipu
+    # BigModel uses the prefix "zhipuai" (OpenCode's provider id, so Developers need no
+    # model_map) and litellm_provider "openai" (OpenAI-compatible API at api_base), so
+    # "zhipuai/glm-4.7-flash" is called as "openai/glm-4.7-flash".
+    litellm_provider: str | None = None
+    # Where to create a key; shown when the key is missing.
+    key_url: str | None = None
+
+    def litellm_model(self, model: str) -> str:
+        if not self.litellm_provider:
+            return model
+        return f"{self.litellm_provider}/{model.split('/', 1)[1]}"
 
     def api_key(self) -> str | None:
         from .secrets import get_secret
@@ -166,8 +178,11 @@ class Settings(BaseModel):
             if p is None:
                 problems.append(f"provider '{name}' referenced but not defined")
             elif not p.api_key():
-                problems.append(f"{p.api_key_env} not set (provider '{name}'): export it or "
-                                "add it in `ai-dev-team ui`")
+                msg = (f"{p.api_key_env} not set (provider '{name}'): export it or "
+                       "add it in `ai-dev-team ui`")
+                if p.key_url:
+                    msg += f"; get a key at {p.key_url}"
+                problems.append(msg)
         if shutil.which(self.opencode_bin) is None:
             problems.append(f"OpenCode binary '{self.opencode_bin}' not found on PATH")
         return problems

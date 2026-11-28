@@ -288,7 +288,9 @@ def _cn_problem(text: str, opencode_bin: str) -> str:
     import re
     m = re.match(r"(\w+) not set \(provider '([^']+)'\)", text)
     if m:
-        return f"还没有填 {m.group(2)} 的 API Key（{m.group(1)}），在「模型设置」页底部填写"
+        url = re.search(r"get a key at (\S+)", text)
+        return (f"还没有填 {m.group(2)} 的 API Key（{m.group(1)}），在「模型设置」页底部填写"
+                + (f"；Key 在这里创建：{url.group(1)}" if url else ""))
     if text.startswith("OpenCode binary"):
         return (f"找不到 OpenCode（{opencode_bin}）。请先安装 OpenCode；已经装了的话，"
                 "重新运行一次打包脚本 build_app.sh，它会自动记下路径")

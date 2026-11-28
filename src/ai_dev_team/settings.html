@@ -164,8 +164,9 @@ function attachPicker(input, roleFn, provFn, set){
     const pick=v=>{ input.value=v; set(v); closePicker(); };
     box.innerHTML="";
     if(!isOpenRouter(prov)){
-      box.append(el("div",{class:"sec"},"该厂商没有在线模型列表，可直接输入 ID；下面是配置里已用过的"));
-      allModels().forEach(m=>box.append(el("div",{class:"pi",onmousedown:e=>{e.preventDefault(); pick(m);}},el("span",{class:"id"},m))));
+      box.append(el("div",{class:"sec"},"该厂商没有在线模型列表，可直接输入 ID；下面是配置里 "+prov+" 已用过的"));
+      const mine=allModels().filter(m=>m.startsWith(prov+"/"));
+      (mine.length?mine:allModels()).forEach(m=>box.append(el("div",{class:"pi",onmousedown:e=>{e.preventDefault(); pick(m);}},el("span",{class:"id"},m))));
       return;
     }
     box.append(el("div",{class:"sec"},"加载 OpenRouter 模型列表…"));
@@ -229,7 +230,7 @@ function renderRouting(){
     const out=el("div",{class:"result"});
     const inp=el("input",{class:"model",value:cfg.developer_routing[k]||"",autocomplete:"off",
       oninput:e=>{cfg.developer_routing[k]=e.target.value.trim(); changed();}});
-    attachPicker(inp, ()=>"DEVELOPER", ()=>"openrouter", v=>{cfg.developer_routing[k]=v; changed();});
+    attachPicker(inp, ()=>"DEVELOPER", ()=>(cfg.developer_routing[k]||"openrouter/").split("/")[0], v=>{cfg.developer_routing[k]=v; changed();});
     box.append(el("div",{class:"row"},el("label",{},k==="simple"?"简单任务":"复杂任务"),inp,
       el("button",{onclick:()=>testModel(cfg.developer_routing[k],"medium",out)},"测试"),out));
   }

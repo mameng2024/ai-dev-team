@@ -109,9 +109,13 @@ def config_check():
         except Exception as exc:  # noqa: BLE001
             print(f"OpenCode found at {oc} but --version failed: {exc}")
     if problems:
-        print("[red]Problems:[/red]")
+        from .settings_server import _cn_problem
+        print("[red]Problems / 还缺：[/red]")
         for p in problems:
             print(f"  - {p}")
+            cn = _cn_problem(p, settings.opencode_bin)
+            if cn != p:
+                print(f"    {cn}")
         raise typer.Exit(1)
     print("[green]Config OK[/green]")
 
@@ -475,8 +479,11 @@ def opencode_check():
     print(f"OpenCode {caps.version}")
     for flag in ("--model", "--standalone", "--auto", "--archived", "--format", "--dir"):
         print(f"  {flag:<13} {'yes' if caps.has(flag) else 'no'}")
+    import os
+    # Same keys a real run hands OpenCode (e.g. ZHIPU_API_KEY saved on the settings page),
+    # so providers that read their key from the environment list their models here too.
     r = subprocess.run([settings.opencode_bin, "models"], capture_output=True, text=True,
-                       timeout=60, check=False)
+                       timeout=60, check=False, env={**os.environ, **reg.key_env()})
     available = set(r.stdout.split())
     models = {m for a in reg.by_role("DEVELOPER") for m in (a.model, *a.fallbacks)}
     models |= set(reg.developer_routing.values())

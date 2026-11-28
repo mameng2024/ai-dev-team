@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- New preset `zhipu-free` (智谱 BigModel, China mainland, one key `ZHIPU_API_KEY`): Manager,
+  Architect and Developers on the free GLM-4.7-Flash, Reviewer on the free GLM-4.6V-Flash
+  (Manager and Reviewer may not share a model) with GLM-4-Flash-250414 as its fallback;
+  concurrency 1, timeout 300 s. `ai-dev-team use-preset zhipu-free`; the default preset is
+  unchanged. Model ids are `zhipuai/<model>`, OpenCode's own provider id for
+  open.bigmodel.cn, so Developers need no model_map.
+- Providers can set `litellm_provider` (call `<prefix>/<model>` as `<litellm_provider>/<model>`,
+  e.g. zhipuai -> openai at `https://open.bigmodel.cn/api/paas/v4`) and `key_url` (shown
+  when the key is missing). `config-check` now also prints each problem in Chinese.
+- `opencode-check` passes the saved provider keys to `opencode models`, so providers that
+  read their key from the environment list their models.
+- 模型设置: for a provider without an online model list, the picker shows only the models
+  configured for that provider; the Developer routing picker follows the routing model's
+  provider instead of always OpenRouter.
+
 - 团队协作 (live team view) at the top of 项目与运行: Manager / Architect / Developer /
   Reviewer as four blocks joined by thick lines. A line changes colour and its dashes flow
   in the handoff's direction while that handoff is happening (规划, 分配任务, 送审, 返工,

@@ -54,7 +54,8 @@ program checks first, then the Manager, then you. You merge into main yourself.
 
 The default is `config/agents.yaml` = the `openrouter-free` preset: one `OPENROUTER_API_KEY`,
 no cost, but rate-limited (concurrency 1). For stronger paid models run
-`ai-dev-team use-preset openrouter`; any other vendor (DeepSeek, DashScope, ...) is set up by
+`ai-dev-team use-preset openrouter`; free in mainland China: `ai-dev-team use-preset zhipu-free`
+(see 智谱免费预设 below); any other vendor (DeepSeek, DashScope, ...) is set up by
 hand on the model settings page.
 
 ## Install
@@ -106,6 +107,35 @@ ai-dev-team opencode-check  # OpenCode version, supported flags, model ids it kn
 
 If OpenCode spells a model differently (`opencode models`), map it under **OpenCode → 模型名映射**
 in the page, or under `opencode.model_map` in `config/agents.yaml`.
+
+### 智谱免费预设（zhipu-free，国内直连）
+
+智谱 BigModel 的 GLM-4.7-Flash 免费（200K 上下文，只限并发）。这个预设让 Manager、Architect、
+Developer 都用 `zhipuai/glm-4.7-flash`；Reviewer 用另一个免费模型 `zhipuai/glm-4.6v-flash`
+（规则不允许 Manager 和 Reviewer 用同一个模型），备用 `zhipuai/glm-4-flash-250414`。并发 1。
+默认预设仍是 openrouter-free，不会自动切换。
+
+1. 在 https://bigmodel.cn/usercenter/proj-mgmt/apikeys 创建 API Key。
+2. 切换预设（旧配置自动备份为 `.bak`）：
+   ```bash
+   # 桌面 App 的配置
+   AI_DEV_TEAM_CONFIG="$HOME/Library/Application Support/AI Dev Team/agents.yaml" \
+     ai-dev-team use-preset zhipu-free
+   # 或者源码目录里的 config/agents.yaml
+   ai-dev-team use-preset zhipu-free
+   ```
+   没有命令行时也可以直接复制：`cp config/agents.zhipu-free.yaml "$HOME/Library/Application Support/AI Dev Team/agents.yaml"`（先自己备份原文件）。
+3. 打开 App →「模型设置」→ 页面底部厂商表里 `zhipuai` 一行（`ZHIPU_API_KEY`）→ 粘贴 Key →「保存 Key」。
+   然后在任一角色上按「测试」。
+4. OpenCode：模型 id `zhipuai/glm-4.7-flash` 就是 OpenCode 自己的厂商 id（models.dev 的
+   `zhipuai` = open.bigmodel.cn），不用填模型名映射。App 运行 Developer 时会把 `ZHIPU_API_KEY`
+   传给 OpenCode，一般不用再登录。想在终端里单独用 OpenCode，或 `opencode models` 里看不到它时：
+   `opencode auth login` → 选 **Zhipu AI**（不要选 Z.AI，那是国际站 api.z.ai）→ 粘贴同一个 Key。
+5. 检查：`ai-dev-team config-check`（缺 Key 会用中文提示），`ai-dev-team opencode-check`
+   （应显示 `zhipuai/glm-4.7-flash -> zhipuai/glm-4.7-flash: ok`）。
+
+注意：免费模型并发很低，限流（429）会自动等待重试；GLM-4.7 默认开启深度思考，单次调用较慢
+（超时设为 300 秒）。
 
 ## The target repo (MiniTot)
 

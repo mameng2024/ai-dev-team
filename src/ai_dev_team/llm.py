@@ -95,7 +95,7 @@ class LiteLLMClient:
             if provider.api_base:
                 kwargs["api_base"] = provider.api_base
         resp = litellm.completion(
-            model=model,
+            model=provider.litellm_model(model) if provider else model,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             response_format={"type": "json_object"},
             timeout=self.timeout_s,

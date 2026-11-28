@@ -120,3 +120,57 @@ def test_rate_limit_backoff_comes_from_config(monkeypatch, config_path):
     with pytest.raises(LLMError):
         LiteLLMClient(reg, sleep=sleeps.append).complete_json("reviewer", "s", "u", ModelVerdict)
     assert sleeps[:1] == [2.0] and len(calls) // len({*calls}) == 2
+
+
+def test_zhipu_routes_through_openai_compatible_endpoint(monkeypatch, tmp_path):
+    """zhipuai/glm-4.7-flash -> LiteLLM openai/glm-4.7-flash at open.bigmodel.cn, JSON mode on."""
+    from pathlib import Path
+
+    import litellm
+    preset = Path(__file__).parents[1] / "src/ai_dev_team/presets/zhipu-free.yaml"
+    monkeypatch.setenv("ZHIPU_API_KEY", "zk")
+    calls = []
+
+    def fake_completion(model, **kw):
+        calls.append((model, kw))
+        return resp(PLAN)
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    client = LiteLLMClient(ModelRegistry.load(preset))
+    assert client.complete_json("manager", "sys", "req", ProjectPlan).summary == "s"
+    model, kw = calls[0]
+    assert model == "openai/glm-4.7-flash"
+    assert kw["api_base"] == "https://open.bigmodel.cn/api/paas/v4"
+    assert kw["api_key"] == "zk"
+    assert kw["response_format"] == {"type": "json_object"}
+    assert kw["drop_params"] is True
+
+
+def test_zhipu_reviewer_fallback_and_missing_key(monkeypatch):
+    from pathlib import Path
+
+    import litellm
+    preset = Path(__file__).parents[1] / "src/ai_dev_team/presets/zhipu-free.yaml"
+    reg = ModelRegistry.load(preset)
+    monkeypatch.delenv("ZHIPU_API_KEY", raising=False)
+    with pytest.raises(LLMError, match="ZHIPU_API_KEY"):
+        LiteLLMClient(reg).complete_json("reviewer", "s", "u", ProjectPlan)
+    monkeypatch.setenv("ZHIPU_API_KEY", "zk")
+    calls = []
+
+    def fake_completion(model, **kw):
+        calls.append(model)
+        if model == "openai/glm-4.6v-flash":
+            raise RuntimeError("400 model unavailable")
+        return resp(PLAN)
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    LiteLLMClient(reg, transient_retries=0).complete_json("reviewer", "s", "u", ProjectPlan)
+    assert calls == ["openai/glm-4.6v-flash", "openai/glm-4-flash-250414"]
+
+
+def test_provider_without_route_keeps_model_id():
+    from ai_dev_team.config import ProviderConfig
+    assert ProviderConfig(api_key_env="X").litellm_model("deepseek/v4") == "deepseek/v4"
+    assert ProviderConfig(api_key_env="X", litellm_provider="openai").litellm_model(
+        "zhipuai/glm-4.7-flash") == "openai/glm-4.7-flash"

@@ -161,6 +161,30 @@ def test_model_test_button_retries_rate_limit(monkeypatch, tmp_path):
     assert "已自动重试 2 次" in res["error"] and "RateLimitError" in res["error"]
 
 
+def test_model_test_button_zhipu(monkeypatch):
+    """测试 on the Zhipu preset: key from secrets.env, routed to the mainland endpoint."""
+    from ai_dev_team import settings_server
+    from ai_dev_team.secrets import set_secret
+    monkeypatch.delenv("ZHIPU_API_KEY", raising=False)
+    seen = {}
+
+    def completion(**kw):
+        seen.update(kw)
+        msg = types.SimpleNamespace(content='{"ok": true}')
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)],
+                                     usage=types.SimpleNamespace(prompt_tokens=7,
+                                                                 completion_tokens=2))
+    monkeypatch.setitem(sys.modules, "litellm", types.SimpleNamespace(completion=completion))
+    data = yaml.safe_load((ROOT / "src/ai_dev_team/presets/zhipu-free.yaml").read_text())
+    res = settings_server.test_model(data, "zhipuai/glm-4.7-flash")
+    assert res["ok"] is False and "ZHIPU_API_KEY" in res["error"]
+    set_secret("ZHIPU_API_KEY", "zk-1")
+    res = settings_server.test_model(data, "zhipuai/glm-4.7-flash")
+    assert res["ok"] and res["input_tokens"] == 7
+    assert seen["model"] == "openai/glm-4.7-flash" and seen["api_key"] == "zk-1"
+    assert seen["api_base"] == "https://open.bigmodel.cn/api/paas/v4"
+
+
 def test_developer_routing_by_complexity(repo):
     from ai_dev_team.executors import DryRunExecutor
     s = DurableScheduler(repo, DryRunExecutor(0), [WorkerSpec("developer-a", "flash")],
