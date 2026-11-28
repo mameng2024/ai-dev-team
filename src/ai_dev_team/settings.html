@@ -267,9 +267,9 @@ function renderProviders(){
       el("td",{},status),
       el("td",{},keyIn,
         el("button",{onclick:async()=>{ if(!keyIn.value) return;
-          try{ S=await api("/api/key",{name:p.api_key_env,value:keyIn.value}); keyIn.value=""; toast("Key 已保存"); renderProviders(); validateSoon(); }
+          try{ S=await api("/api/key",{name:p.api_key_env,value:keyIn.value,config:cfg}); keyIn.value=""; toast("Key 已保存"); renderProviders(); validateSoon(); }
           catch(e){ toast("✕ "+e.message); } }},"保存 Key"),
-        k.source==="file" ? el("button",{onclick:async()=>{ S=await api("/api/key",{name:p.api_key_env,delete:true}); renderProviders(); validateSoon(); }},"删除") : "")
+        k.source==="file" ? el("button",{onclick:async()=>{ S=await api("/api/key",{name:p.api_key_env,delete:true,config:cfg}); renderProviders(); validateSoon(); }},"删除") : "")
     ));
   }
 }

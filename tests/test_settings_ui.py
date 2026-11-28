@@ -291,3 +291,16 @@ def test_add_provider_uses_inline_input_not_prompt(server):
     assert 'id="newProvider"' in html and "function addProvider" in html
     assert "prompt(" not in html.replace("render_prompt", "")
     assert "OPENROUTER_API_KEY" in html and "https://openrouter.ai/api/v1" in html
+
+
+def test_key_status_for_provider_added_but_not_saved(server, monkeypatch):
+    # A provider added on the page (not saved yet) must show its key as set after 保存 Key.
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    base, _ = server
+    cfg = json.loads(call(base, "/api/state")[1])["config"]
+    cfg["providers"]["openrouter2"] = {"api_key_env": "OPENROUTER2_API_KEY"}
+    code, body = call(base, "/api/key", {"name": "OPENROUTER2_API_KEY", "value": "sk-or-x", "config": cfg})
+    assert code == 200 and "sk-or-x" not in body
+    assert json.loads(body)["keys"]["openrouter2"]["source"] == "file"
+    body = call(base, "/api/key", {"name": "OPENROUTER2_API_KEY", "delete": True, "config": cfg})[1]
+    assert json.loads(body)["keys"]["openrouter2"]["source"] is None

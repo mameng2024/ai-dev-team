@@ -197,11 +197,16 @@ def _fetch_openrouter() -> list[dict]:
         return json.loads(r.read().decode("utf-8")).get("data") or []
 
 
+def key_status(data: dict) -> dict:
+    """Whether each provider's key is set (env or file), never the key itself."""
+    return {name: {"env": p.get("api_key_env"), "source": secret_source(p.get("api_key_env") or "")}
+            for name, p in (data.get("providers") or {}).items()}
+
+
 def state(path: Path) -> dict:
     data = load_raw(path)
     errors, warnings = check(data)
-    keys = {name: {"env": p.get("api_key_env"), "source": secret_source(p.get("api_key_env", ""))}
-            for name, p in (data.get("providers") or {}).items()}
+    keys = key_status(data)
     return {"config": data, "errors": errors, "warnings": warnings, "keys": keys,
             "path": str(path.resolve())}
 
@@ -471,7 +476,11 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                         delete_secret(body["name"])
                     else:
                         set_secret(body["name"], body["value"])
-                    return self._send(200, state(config_path))
+                    st = state(config_path)
+                    if isinstance(body.get("config"), dict):
+                        # A provider added on the page but not saved yet still gets its status.
+                        st["keys"] = {**st["keys"], **key_status(body["config"])}
+                    return self._send(200, st)
                 return self._send(404, {"error": "not found"})
             except JobError as exc:
                 return self._send(409, {"error": str(exc)})
