@@ -2,7 +2,9 @@
 
 def test_project_add_twice_is_friendly(tmp_path, monkeypatch):
     import subprocess
+
     from typer.testing import CliRunner
+
     from ai_dev_team.cli import app
     monkeypatch.setenv("AI_DEV_TEAM_DB", str(tmp_path / "db.sqlite3"))
     repo = tmp_path / "r"; repo.mkdir(); subprocess.run(["git", "init", "-q", str(repo)], check=True)
