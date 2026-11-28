@@ -316,4 +316,4 @@ def test_autosave_can_skip_backup(server):
 def test_settings_page_autosaves(server):
     base, _ = server
     html = call(base, "/settings")[1]
-    assert "function autoSave" in html and 'id="save"' not in html and 'id="reload"' not in html
+    assert "function autoSave" in html and "function removeProvider" in html and 'id="save"' not in html and 'id="reload"' not in html

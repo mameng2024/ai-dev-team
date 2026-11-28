@@ -24,6 +24,7 @@
   input.model { flex:1; min-width:220px; font-family:ui-monospace,Menlo,monospace; font-size:13px; }
   textarea { width:100%; font-family:ui-monospace,Menlo,monospace; font-size:13px; min-height:52px; }
   button { font:inherit; border:1px solid var(--line); background:#fff; border-radius:8px; padding:6px 12px; cursor:pointer; }
+  button.danger { color:var(--err); }
   button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
   button:disabled { opacity:.5; cursor:default; }
   .badge { font-size:11px; font-weight:600; padding:2px 8px; border-radius:99px; background:#eef1fd; color:var(--accent); }
@@ -283,8 +284,9 @@ function renderProviders(){
       actions.append(replace, editor);
       if(k.source==="file") actions.append(el("button",{onclick:async()=>{
         if(!confirm("删除 "+name+" 的 Key？")) return;
-        S=await api("/api/key",{name:p.api_key_env,delete:true,config:cfg}); toast(name+" 的 Key 已删除"); renderProviders(); validateSoon(); }},"删除"));
+        S=await api("/api/key",{name:p.api_key_env,delete:true,config:cfg}); toast(name+" 的 Key 已删除"); renderProviders(); validateSoon(); }},"删除 Key"));
     } else actions.append(editor);
+    actions.append(el("button",{class:"danger",onclick:()=>removeProvider(name,p,k)},"删除厂商"));
     tb.append(el("tr",{"data-name":name},
       el("td",{},el("b",{},name)),
       el("td",{},el("input",{value:p.api_key_env||"",style:"width:200px",oninput:e=>{p.api_key_env=e.target.value.trim(); changed();}})),
@@ -293,6 +295,24 @@ function renderProviders(){
       el("td",{},status),
       actions));
   }
+}
+
+function providerUsers(name){
+  const out=[];
+  for (const [id,a] of Object.entries(cfg.agents||{}))
+    if(a.provider===name || String(a.model||"").startsWith(name+"/") || (a.fallbacks||[]).some(f=>f.startsWith(name+"/"))) out.push(id);
+  for (const [k,m] of Object.entries(cfg.developer_routing||{})) if(String(m||"").startsWith(name+"/")) out.push("复杂度路由 "+k);
+  return out;
+}
+async function removeProvider(name,p,k){
+  const users=providerUsers(name);
+  if(users.length){ toast("✕ 还在用 "+name+"："+users.join("、")+"。先把它们换成别的厂商"); return; }
+  const withKey=k.source==="file";
+  if(!confirm("删除厂商 "+name+(withKey?"（连同已保存的 Key）":"")+"？")) return;
+  try{
+    if(withKey) S=await api("/api/key",{name:p.api_key_env,delete:true,config:cfg});
+    delete cfg.providers[name]; changed(); renderAll(); toast("已删除 "+name);
+  }catch(e){ toast("✕ "+e.message); }
 }
 
 function renderDefaults(){
