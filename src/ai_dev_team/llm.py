@@ -41,6 +41,16 @@ def extract_json(text: str) -> str:
     return text[start:]
 
 
+def is_schema_echo(raw: str) -> bool:
+    """True when a weak model sent the JSON schema back instead of an instance."""
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(raw)
+    except ValueError:
+        return False
+    return isinstance(obj, dict) and ("$defs" in obj or (
+        obj.get("type") == "object" and isinstance(obj.get("properties"), dict)))
+
+
 TRANSIENT_NAMES = ("RateLimit", "Timeout", "APIConnection", "ServiceUnavailable",
                    "InternalServerError", "BadGateway")
 
@@ -115,12 +125,21 @@ class LiteLLMClient:
         agent = self.registry.get(agent_id)
         models = [agent.model, *agent.fallbacks]
         errors: list[str] = []
+        js = schema.model_json_schema()
+        required = ", ".join(js.get("required", []))
         sys_prompt = (system + "\n\nReturn ONLY one JSON object matching this JSON schema:\n"
-                      + json.dumps(schema.model_json_schema(), ensure_ascii=False))
+                      + json.dumps(js, ensure_ascii=False)
+                      + "\n\nThe schema only describes the shape. Do NOT repeat the schema "
+                      "(no \"$defs\", \"properties\" or \"type\" keys at the top level). "
+                      f"Return the actual data, with these top-level keys filled in: {required}.")
+        echoed = False
         for model in models:
+            echoed = False
             for attempt in range(2):  # one repair retry per model on invalid JSON
                 prompt = user if attempt == 0 else (
-                    user + f"\n\nYour previous answer was invalid: {errors[-1]}\nReturn valid JSON.")
+                    user + f"\n\nYour previous answer was invalid: {errors[-1]}\nReturn valid JSON."
+                    + ("\nYou returned the JSON schema itself. Return the data object instead, "
+                       f"starting with keys: {required}." if echoed else ""))
                 t0 = time.monotonic()
                 trace = {"role": agent_id, "model": model, "task_id": task_id,
                          "input_text": f"[system]\n{sys_prompt}\n\n[user]\n{prompt}"}
@@ -138,7 +157,11 @@ class LiteLLMClient:
                     log.warning("model %s failed: %s", model, exc)
                     break
                 try:
-                    result = schema.model_validate_json(extract_json(text))
+                    raw = extract_json(text)
+                    echoed = is_schema_echo(raw)
+                    if echoed:
+                        raise LLMError("model returned the JSON schema instead of data")
+                    result = schema.model_validate_json(raw)
                 except (ValidationError, LLMError, ValueError) as exc:
                     errors.append(f"{model}: invalid output: {str(exc)[:300]}")
                     self._usage(model, usage, "INVALID", task_id)

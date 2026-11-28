@@ -185,3 +185,25 @@ def test_unknown_prefix_with_api_base_routes_openai_compatible():
     q = ProviderConfig(api_key_env="OPENROUTER_API_KEY", api_base="https://openrouter.ai/api/v1")
     assert q.litellm_model("openrouter/x/y:free") == "openrouter/x/y:free"
     assert ProviderConfig(api_key_env="K").litellm_model("deepseek/x") == "deepseek/x"
+
+
+def test_schema_echo_is_detected_and_repaired(monkeypatch, config_path):
+    import json
+
+    import litellm
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "x")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "y")
+    prompts = []
+
+    def fake_completion(model, messages, **kw):
+        prompts.append(messages)
+        if len(prompts) == 1:
+            return resp(json.dumps(ProjectPlan.model_json_schema()))
+        return resp(PLAN)
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    plan = LiteLLMClient(ModelRegistry.load(config_path)).complete_json(
+        "manager", "sys", "req", ProjectPlan)
+    assert plan.summary == "s"
+    assert "Do NOT repeat the schema" in prompts[0][0]["content"]
+    assert "You returned the JSON schema itself" in prompts[1][-1]["content"]
