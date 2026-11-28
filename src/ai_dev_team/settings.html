@@ -75,7 +75,8 @@
   <div class="card">
     <table><thead><tr><th>厂商（模型前缀）</th><th>Key 变量名</th><th>API Base</th><th>Key 状态</th><th></th></tr></thead>
       <tbody id="providers"></tbody></table>
-    <div class="row"><button id="addProvider">+ 添加厂商</button>
+    <div class="row"><input id="newProvider" placeholder="厂商名，例如 openrouter、openai、moonshot" autocomplete="off" style="width:260px">
+      <button id="addProvider">+ 添加厂商</button>
       <span class="hint">Key 只保存在本机 ~/.ai-dev-team/secrets.env（权限 600），页面不会回显；环境变量优先。</span></div>
   </div>
 
@@ -258,7 +259,7 @@ function renderProviders(){
     const k=S.keys[name]||{}; const keyIn=el("input",{type:"password",placeholder:"粘贴新 Key",autocomplete:"off",style:"width:150px"});
     const status = k.source==="env" ? el("span",{class:"ok"},"✓ 环境变量")
                  : k.source==="file" ? el("span",{class:"ok"},"✓ 已保存") : el("span",{class:"warn"},"未设置");
-    tb.append(el("tr",{},
+    tb.append(el("tr",{"data-name":name},
       el("td",{},el("b",{},name)),
       el("td",{},el("input",{value:p.api_key_env||"",style:"width:200px",oninput:e=>{p.api_key_env=e.target.value.trim(); changed();}})),
       el("td",{},el("input",{value:p.api_base||"",style:"width:260px",placeholder:"留空用默认",
@@ -295,10 +296,26 @@ document.getElementById("save").onclick=async()=>{
     toast(S.backup?"已保存，旧配置已备份":"已保存"); }
   catch(e){ toast("✕ "+e.message); } };
 document.getElementById("reload").onclick=load;
-document.getElementById("addProvider").onclick=()=>{
-  const name=prompt("厂商名（也是模型前缀，例如 openai、anthropic、moonshot）"); if(!name) return;
-  cfg.providers[name.trim()]={api_key_env:name.trim().toUpperCase().replace(/[^A-Z0-9]/g,"_")+"_API_KEY"};
-  changed(); renderAll(); };
+// No JS prompt dialog: older pywebview builds on macOS ignore it, so the button did nothing.
+const KNOWN_PROVIDERS={openrouter:{api_key_env:"OPENROUTER_API_KEY",api_base:"https://openrouter.ai/api/v1"},
+  zhipuai:{api_key_env:"ZHIPU_API_KEY",api_base:"https://open.bigmodel.cn/api/paas/v4",litellm_provider:"openai"}};
+function addProvider(){
+  const inp=document.getElementById("newProvider"), name=inp.value.trim().toLowerCase();
+  if(!name){ inp.focus(); toast("先输入厂商名"); return; }
+  if(!/^[a-z0-9][a-z0-9_-]*$/.test(name)){ toast("✕ 厂商名只能用小写字母、数字、- 和 _"); return; }
+  cfg.providers=cfg.providers||{};
+  if(cfg.providers[name]){ toast(name+" 已经在列表里"); highlightProvider(name); return; }
+  cfg.providers[name]=structuredClone(KNOWN_PROVIDERS[name]||{api_key_env:name.toUpperCase().replace(/[^A-Z0-9]/g,"_")+"_API_KEY"});
+  inp.value=""; changed(); renderAll(); highlightProvider(name);
+  toast("已添加 "+name+"：粘贴 Key 后点「保存 Key」，再点右上角「保存」");
+}
+function highlightProvider(name){
+  const tr=[...document.querySelectorAll("#providers tr")].find(r=>r.dataset.name===name); if(!tr) return;
+  tr.scrollIntoView({block:"center",behavior:"smooth"}); tr.style.background="#fff4c2";
+  setTimeout(()=>tr.style.background="",2500);
+}
+document.getElementById("addProvider").onclick=addProvider;
+document.getElementById("newProvider").addEventListener("keydown",e=>{ if(e.key==="Enter") addProvider(); });
 window.addEventListener("beforeunload",e=>{ if(dirty){ e.preventDefault(); e.returnValue=""; } });
 load().catch(e=>document.body.innerHTML="<p style='padding:24px'>无法加载："+e.message+"<br>请用命令行打印的完整链接打开。</p>");
 </script>

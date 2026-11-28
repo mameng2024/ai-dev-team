@@ -282,3 +282,12 @@ def test_settings_page_has_model_picker(server):
     base, _ = server
     html = call(base, "/settings")[1]
     assert "attachPicker(model" in html and "/api/model-catalog" in html
+
+
+def test_add_provider_uses_inline_input_not_prompt(server):
+    # window.prompt() is ignored by older pywebview on macOS, so the button did nothing.
+    base, _ = server
+    html = call(base, "/settings")[1]
+    assert 'id="newProvider"' in html and "function addProvider" in html
+    assert "prompt(" not in html.replace("render_prompt", "")
+    assert "OPENROUTER_API_KEY" in html and "https://openrouter.ai/api/v1" in html
