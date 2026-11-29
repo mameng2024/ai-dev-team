@@ -320,16 +320,13 @@ function renderDetail(){
     integ && integ.commits.length ? [
       acc.status!=="APPROVED" && acc.status!=="NO_PLAN" ? el("div",{class:"problems"},el("li",{},"还没通过人工验收，验收通过后才能合并。")) : "",
       el("div",{class:"row"}, el("span",{},"集成分支 "),
-        el("button",{class:"linkish",title:"查看相对 main 的全部改动",onclick:()=>showIntegrationDiff(p)},integ.branch),
-        el("button",{class:"btn",style:"margin-left:8px",onclick:()=>showIntegrationDiff(p)},"查看 diff")),
+        el("button",{class:"linkish",title:"查看相对 main 的全部改动",onclick:()=>showIntegrationDiff(p)},integ.branch)),
       el("div",{class:"commits"}, integ.commits.map(x=>el("div",{},x))),
-      el("div",{class:"row",style:"margin-top:8px"},
+      el("div",{class:"row",style:"margin-top:8px;justify-content:flex-start"},
         el("button",{class:"btn primary",disabled:canMerge?null:"",title:canMerge?"":"人工验收通过后可用",
           onclick:()=>{ if(confirm(`把 ${integ.branch} 合并到 ${p.default_branch||"main"}？\n要求主仓库在 ${p.default_branch||"main"} 分支且没有未提交的改动；有冲突会自动取消。`)) start("merge_main",{project:p.id}); }},
-          "合并到 "+(p.default_branch||"main"))),
-      el("label",{style:"margin-top:10px"},"也可以在终端手动合并（只有你点按钮或执行命令时才会合并到 main）"),
-      el("div",{class:"copy"},integ.merge_cmd),
-      el("div",{class:"row",style:"margin-top:8px"},el("button",{class:"btn",onclick:()=>{navigator.clipboard?.writeText(integ.merge_cmd); toast("已复制");}},"复制命令"))
+          "合并到 "+(p.default_branch||"main")),
+        el("button",{class:"btn",title:"查看相对 main 的全部改动",onclick:()=>showIntegrationDiff(p)},"查看 diff"))
     ] : el("div",{class:"empty"}, planned ? (integ ? "集成分支没有未合并到 main 的提交。" : "还没有完成合并的任务。") : "先完成第①步：规划并保存任务，然后开始开发。")));
 }
 

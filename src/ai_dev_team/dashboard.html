@@ -17,7 +17,8 @@
   h2 { font-size:15px; margin:24px 0 10px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 16px; overflow-x:auto; }
   .chips { display:flex; gap:8px; flex-wrap:wrap; }
-  .chip { border-radius:10px; padding:8px 12px; background:#fff; border:1px solid var(--line); min-width:96px; }
+  .chip { border-radius:10px; padding:8px 12px; background:#fff; border:1px solid var(--line); min-width:96px;
+          text-align:center; }
   .chip b { display:block; font-size:20px; }
   .runbar { margin-bottom:12px; }
   .run { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 14px;
@@ -41,11 +42,12 @@
   .taskmodel { max-width:190px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .taskdot { display:inline-block; width:6px; height:6px; border-radius:50%; background:#1f8a4c;
              margin-right:5px; vertical-align:1px; }
-  .more { margin-top:26px; border-top:1px solid var(--line); padding-top:10px; }
+  .more { margin-top:22px; }
   .more > summary { cursor:pointer; color:var(--mute); font-size:13px; }
   .more > summary:hover { color:var(--ink); }
   table { width:100%; border-collapse:collapse; font-size:13px; }
   td, th { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  tbody tr:last-child td { border-bottom:0; }
   th { color:var(--mute); font-weight:500; font-size:12px; white-space:nowrap; }
   .st { font-size:11px; font-weight:600; padding:2px 8px; border-radius:99px; white-space:nowrap; }
   .PENDING{background:#f0f0ee;color:#6e6e73} .READY{background:#eef1fd;color:#2f5bea}
