@@ -28,6 +28,16 @@ def _app_env(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_DEV_TEAM_APP_DIR", str(tmp_path))
 
 
+def test_app_requires_a_saved_plan_before_development_actions():
+    from importlib.resources import files
+
+    html = (files("ai_dev_team") / "app.html").read_text(encoding="utf-8")
+    assert 'confirm("保存这次规划生成的任务？")' not in html
+    assert 'confirm("开始正式开发？' not in html
+    assert "const planned = (p.total||0) > 0" in html
+    assert "step-locked" in html
+
+
 def test_packaged_app_accepts_python_dash_m_for_jobs(tmp_path, monkeypatch, capsys):
     """Jobs launch `sys.executable -m ai_dev_team ...`; in the packaged app sys.executable
     is the app itself, which used to fail with `No such option: -m`."""

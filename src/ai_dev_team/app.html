@@ -32,7 +32,12 @@
   .mid { flex:1; overflow:auto; min-width:0; }
   .right { width:44%; flex:none; min-width:360px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
-  .card h3 { font-size:13px; margin:0 0 10px; color:var(--mute); font-weight:600; }
+  .card h3 { font-size:13px; margin:0 0 10px; color:var(--mute); font-weight:600; display:flex; align-items:center; gap:8px; }
+  .card.step-current { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
+  .card.step-locked { background:#f7f7f5; border-style:dashed; }
+  .card.step-locked h3 { color:#9a9a95; }
+  .card.step-locked .row, .card.step-locked .hint { opacity:.7; }
+  .lock-badge { margin-left:auto; font-size:11px; font-weight:500; color:#8a5a00; background:#fff4df; border:1px solid #f0d7ae; border-radius:99px; padding:1px 8px; white-space:nowrap; }
   .proj { padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:#fff; cursor:pointer; }
   .proj.on { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
   .proj b { display:block; } .proj .path { font-size:11px; color:var(--mute); word-break:break-all; }
@@ -200,6 +205,7 @@ function el(tag, attrs={}, ...kids){ const e=document.createElement(tag);
   for (const [k,v] of Object.entries(attrs)) { if(k==="class") e.className=v; else if(k.startsWith("on")) e[k]=v; else if(v!=null) e.setAttribute(k,v); }
   for (const k of kids.flat()) e.append(k?.nodeType ? k : document.createTextNode(k ?? "")); return e; }
 function toast(msg){ const t=$("toast"); t.textContent=msg; t.style.display="block"; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display="none",4000); }
+function lockBadge(){ return el("span",{class:"lock-badge"},"需先完成 ①"); }
 async function api(path, body){
   const r = await fetch(path, body===undefined ? {headers:H} : {method:"POST", headers:H, body:JSON.stringify(body)});
   const d = await r.json().catch(()=>({}));
@@ -265,6 +271,8 @@ function renderDetail(){
   if(!p){ box.append(el("div",{class:"card empty"},"添加项目后，在这里写需求、规划、开始开发。")); return; }
   const running = busy();
   const c = p.counts||{};
+  const planned = (p.total||0) > 0;
+  const devDisabled = running || !planned;
   box.append(el("div",{class:"card"},
     el("h3",{},`${p.name||p.id} · 主分支 ${p.default_branch}`),
     p.repo_ok ? "" : el("div",{class:"problems"},el("li",{},"仓库路径不存在了，请重新添加项目")),
@@ -274,40 +282,40 @@ function renderDetail(){
   req.dataset.project = current;
   req.value = keepReq ?? (localStorage.getItem("aidt.req."+current) || "");
   req.oninput = () => localStorage.setItem("aidt.req."+current, req.value);
-  box.append(el("div",{class:"card"}, el("h3",{},"① 写需求，让 Manager 和 Architect 规划"), req,
+  box.append(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 写需求，让 Manager 和 Architect 规划"), req,
     el("div",{class:"row",style:"margin-top:10px"},
-      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>{ if(confirm("保存这次规划生成的任务？")) start("plan",{project:p.id,request:req.value,save:true}); }},"规划并保存任务")),
+      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,save:true})},"规划并保存任务")),
     el("div",{class:"hint"},"规划会调用 Manager 和 Architect 模型，并把任务写入看板。")));
 
-  box.append(el("div",{class:"card"}, el("h3",{},"② 开发"),
+  box.append(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"② 开发", planned?"":lockBadge()),
     el("div",{class:"row"},
-      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>{ if(confirm("开始正式开发？两个 Developer 会并行工作，main 分支不会被改动。")) start("run",{project:p.id,mode:"opencode"}); }},"开始正式开发"),
-      el("button",{class:"btn",disabled:running?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"),
-      el("button",{class:"btn",onclick:()=>start("recover")},"恢复中断任务"),
-      el("button",{class:"btn",disabled:running?"":null,onclick:()=>{ if(confirm("把阻塞的任务重新排队？")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务")),
-    el("div",{class:"hint"},"OpenCode 在独立 worktree 写代码，测试、审核后合并到集成分支；main 不会被改动。"),
+      el("button",{class:"btn primary",disabled:devDisabled?"":null,onclick:()=>start("run",{project:p.id,mode:"opencode"})},"开始正式开发"),
+      el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"),
+      el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("recover")},"恢复中断任务"),
+      el("button",{class:"btn",disabled:(devDisabled||!c.BLOCKED)?"":null,onclick:()=>{ if(confirm("把阻塞的任务重新排队？")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务")),
+    el("div",{class:"hint"}, planned ? "OpenCode 在独立 worktree 写代码，测试、审核后合并到集成分支；main 不会被改动。" : "先完成第①步：写出需求并点击“规划并保存任务”，这里才会启用。"),
     running ? el("div",{class:"hint"},"这个项目正在执行操作，结束或停止后才能开始新的。") : ""));
 
-  box.append(acceptanceCard(p, running));
+  box.append(acceptanceCard(p, running, planned));
 
   const integ = p.integration, acc = p.acceptance || {};
-  box.append(el("div",{class:"card"}, el("h3",{},"④ 检查集成分支，自己合并到 main"),
+  box.append(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"④ 检查集成分支，自己合并到 main", planned?"":lockBadge()),
     integ && integ.commits.length ? [
       acc.status!=="APPROVED" && acc.status!=="NO_PLAN" ? el("div",{class:"problems"},el("li",{},"还没通过人工验收，建议验收通过后再合并。")) : "",
       el("div",{class:"commits"}, integ.commits.map(x=>el("div",{},x))),
       el("label",{},"确认没问题后，在终端执行（ai-dev-team 永远不会自己合并到 main）"),
       el("div",{class:"copy"},integ.merge_cmd),
       el("div",{class:"row",style:"margin-top:8px"},el("button",{class:"btn",onclick:()=>{navigator.clipboard?.writeText(integ.merge_cmd); toast("已复制");}},"复制命令"))
-    ] : el("div",{class:"empty"},"还没有完成合并的任务。")));
+    ] : el("div",{class:"empty"}, planned ? "还没有完成合并的任务。" : "先完成第①步：规划并保存任务，然后开始开发。")));
 }
 
 const ACC = {NO_PLAN:"还没有保存的规划", IN_PROGRESS:"任务还没全部完成", NEEDS_MANAGER_CHECK:"可以开始 Manager 验收",
   GAPS:"Manager 发现缺口", AWAITING_HUMAN:"等你人工验收", APPROVED:"你已验收通过", REJECTED:"你已打回", ERROR:"读取验收状态出错"};
 const CRIT = {met:["通过","#2e7d32"], unmet:["未通过","#c62828"], needs_human:["需你判断","#b26a00"]};
 const BY = {program:"程序判定", manager:"Manager 判断", guardrail:"规则兜底"};
-function acceptanceCard(p, running){
+function acceptanceCard(p, running, planned){
   const acc = p.acceptance || {status:"NO_PLAN"};
-  const card = el("div",{class:"card"}, el("h3",{},"③ 整体验收"),
+  const card = el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"③ 整体验收", planned?"":lockBadge()),
     el("div",{class:"mini"}, el("span",{},ACC[acc.status]||acc.status), acc.stale? el("span",{style:"color:#b26a00"},"集成分支有新改动，需要重新验收"):""));
   if(acc.contract){
     const files=(acc.contract.artifacts||[]).join(" · ");
@@ -315,7 +323,7 @@ function acceptanceCard(p, running){
     card.append(el("div",{class:"hint"},"需求契约已锁定（路径和函数名不可改）："
       +[files,symbols].filter(Boolean).join("；")));
   }
-  if(acc.status==="NO_PLAN"){ card.append(el("div",{class:"hint"},"用“规划并保存任务”后，这里会列出完成标准和检查方式。")); return card; }
+  if(acc.status==="NO_PLAN"){ card.append(el("div",{class:"hint"}, planned ? "用“规划并保存任务”后，这里会列出完成标准和检查方式。" : "先完成第①步：规划并保存任务，这里才会显示验收标准。")); return card; }
   if(acc.status==="IN_PROGRESS"){ card.append(el("div",{class:"hint"},`还有 ${acc.pending.length} 个任务没完成：${acc.pending.join(", ")}`)); return card; }
   card.append(el("div",{class:"hint"},"先由程序在集成分支跑检查命令和全部测试，Manager 再逐条对照完成标准；没证据的不会算通过，看不出来的交给你。"));
   card.append(el("div",{class:"row",style:"margin:8px 0"},
