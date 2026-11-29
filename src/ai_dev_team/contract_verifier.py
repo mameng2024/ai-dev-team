@@ -56,6 +56,8 @@ def _safe_relative(path: str) -> bool:
 
 _PLAN_NEW = re.compile(
     r"(?i)\b(?:implement|create|build|reimplement|rewrite|add)\b|新建|创建|实现|重写|新增")
+_PLAN_CREATE = re.compile(r"(?i)\b(?:create|new file|from scratch)\b|新建|创建")
+_PLAN_FILE = re.compile(r"(?i)\.py\b|\bfile\b|\bmodule\b|文件|模块")
 _PLAN_PRESERVE = re.compile(
     r"(?i)\b(?:preserve|keep|retain|existing|unchanged)\b|不要修改|不修改|不能修改|不改动|保留|保持|原样")
 
@@ -84,10 +86,8 @@ def audit_plan(workspace: Path, contract: RequirementContract,
         try:
             existing = set(function_names(target.read_text(encoding="utf-8")))
         except (OSError, SyntaxError, UnicodeDecodeError):
-            continue
+            existing = set()
         wanted = existing & set(contract.symbols.get(artifact, []))
-        if not wanted:
-            continue
         for task in tasks:
             files = (getattr(task, "owned_files", None)
                      or getattr(task, "files", None)
@@ -95,7 +95,13 @@ def audit_plan(workspace: Path, contract: RequirementContract,
             if artifact not in files:
                 continue
             text = "\n".join([task.title, task.description, *task.acceptance_criteria])
-            if not _PLAN_NEW.search(text) or _PLAN_PRESERVE.search(text):
+            if (_PLAN_CREATE.search(text) and _PLAN_FILE.search(text)
+                    and not _PLAN_PRESERVE.search(text)):
+                problems.append(
+                    f"{artifact} already exists; the task must extend it and preserve "
+                    "existing code, not create it")
+                continue
+            if not wanted or not _PLAN_NEW.search(text) or _PLAN_PRESERVE.search(text):
                 continue
             names = ", ".join(sorted(wanted))
             problems.append(

@@ -85,15 +85,33 @@ def test_planner_architect_sees_existing_functions(tmp_path):
     (tmp_path / "textstats").mkdir()
     (tmp_path / "textstats" / "readability.py").write_text(
         "def sentence_count(text):\n    return 1\n")
-    request = "在 `textstats/readability.py` 增加 avg_word_length(text)\n不要改动现有函数。"
+    (tmp_path / "textstats" / "report.py").write_text("")
+    request = ("在 `textstats/readability.py` 增加 avg_word_length(text)\n"
+               "检查 `textstats/report.py` 是否已经存在\n不要改动现有函数。")
     graph = TaskGraph(tasks=[T("A", files=["textstats/readability.py"],
-                               crit=("avg_word_length exists",))])
+                               crit=("avg_word_length exists",)),
+                              T("B", files=["textstats/report.py"])])
     llm = FakeLLM([graph])
     state = Planner(llm, max_attempts=1, project_root=tmp_path).run(request)
     assert not state["problems"]
     architect_prompt = llm.calls[1][1]
-    assert "Existing functions" in architect_prompt
+    assert "Existing files and functions" in architect_prompt
     assert "textstats/readability.py: sentence_count" in architect_prompt
+    assert "textstats/report.py: exists with no functions" in architect_prompt
+
+
+def test_planner_rejects_creating_an_existing_file(tmp_path):
+    (tmp_path / "textstats").mkdir()
+    (tmp_path / "textstats" / "report.py").write_text("")
+    request = "新建 `textstats/report.py`：提供 to_json(text)\n不要改动现有函数。"
+    bad = TaskGraph(tasks=[PlannedTask(
+        key="A", title="Create report module",
+        description="Create textstats/report.py with to_json",
+        acceptance_criteria=["to_json works"], files=["textstats/report.py"])])
+    llm = FakeLLM([bad])
+    state = Planner(llm, max_attempts=1, project_root=tmp_path).run(request)
+    problems = " | ".join(state["problems"])
+    assert "already exists" in problems and "not create it" in problems
 
 
 def test_planner_rejects_reimplementing_an_existing_function(tmp_path):

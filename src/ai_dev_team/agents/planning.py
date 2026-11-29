@@ -189,12 +189,14 @@ def existing_code_context(root: Path | None, contract: RequirementContract) -> s
             continue
         if names:
             rows.append(f"- {artifact}: {', '.join(names)}")
+        else:
+            rows.append(f"- {artifact}: exists with no functions")
     if not rows:
         return ""
     return (
-        "Existing functions in files named by the request. Preserve them exactly; a task "
-        "may add missing functions, but must not reimplement or modify these unless the "
-        "request explicitly allows it:\n" + "\n".join(rows)
+        "Existing files and functions named by the request. Preserve them exactly; a task "
+        "may add missing functions, but must not recreate files or reimplement/modify these "
+        "unless the request explicitly allows it:\n" + "\n".join(rows)
     )
 
 
