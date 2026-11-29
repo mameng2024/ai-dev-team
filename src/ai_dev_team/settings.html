@@ -28,6 +28,16 @@
   button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
   button:disabled { opacity:.5; cursor:default; }
   .badge { font-size:11px; font-weight:600; padding:2px 8px; border-radius:99px; background:#eef1fd; color:var(--accent); }
+  .livechip { font-size:11px; padding:3px 9px; border-radius:99px; background:#f1f5ff; color:#2b4bb5;
+              border:1px solid #dfe6fb; white-space:nowrap; }
+  .livechip::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%;
+                      background:var(--ok); margin-right:6px; vertical-align:1px; }
+  .tablewrap { overflow-x:auto; }
+  .tablewrap th, .tablewrap td { white-space:nowrap; }
+  details.adv { margin-top:22px; }
+  details.adv > summary { cursor:pointer; color:var(--mute); font-size:13px; }
+  details.adv > summary:hover { color:var(--ink); }
+  details.adv .card { margin-top:10px; }
   .badge.REVIEWER { background:#fdeeee; color:var(--err); } .badge.MANAGER { background:#eef8f1; color:var(--ok); }
   .title { display:flex; align-items:center; gap:8px; margin-bottom:4px; }
   .title b { font-size:15px; }
@@ -59,20 +69,24 @@
 </header>
 <main>
   <div class="card" id="checkbox"><div class="title"><b>检查结果</b><span id="saveState" class="hint">修改会自动保存</span></div><ul id="checks"></ul></div>
+  <div class="card" id="liveCard" style="display:none"><div class="title"><b>当前运行</b><span class="hint">实时</span></div><div class="row" id="liveModels"></div></div>
 
   <h2>Agent 模型</h2>
+  <div class="hint" style="margin:-4px 0 10px">运行时优先使用每个 Agent 的主模型。Manager / Architect / Reviewer 失败后按备用模型顺序降级；Developer 使用自己卡片里的主模型。</div>
   <div class="grid" id="agents"></div>
 
-  <h2>Developer 按复杂度切换模型</h2>
-  <div class="card" id="routing"></div>
+  <details class="adv">
+    <summary>Developer 复杂度路由（兼容旧配置，通常不用）</summary>
+    <div class="card" id="routing"></div>
+  </details>
 
   <h2>OpenCode（Developer 执行器）</h2>
   <div class="card" id="opencode"></div>
 
   <h2>厂商与 API Key</h2>
   <div class="card">
-    <table><thead><tr><th>厂商（模型前缀）</th><th>Key 变量名</th><th>API Base</th><th>Key 状态</th><th></th></tr></thead>
-      <tbody id="providers"></tbody></table>
+    <div class="tablewrap"><table><thead><tr><th>厂商（模型前缀）</th><th>Key 变量名</th><th>API Base</th><th>Key 状态</th><th></th></tr></thead>
+      <tbody id="providers"></tbody></table></div>
     <div class="row"><input id="newProvider" placeholder="厂商名，例如 openrouter、openai、moonshot" autocomplete="off" style="width:260px">
       <button id="addProvider">+ 添加厂商</button>
       <span class="hint">Key 只保存在本机 ~/.ai-dev-team/secrets.env（权限 600），页面不会回显；环境变量优先。</span></div>
@@ -103,6 +117,22 @@ function el(tag, attrs={}, ...kids){ const e=document.createElement(tag);
   for (const k of kids.flat()) e.append(k?.nodeType ? k : document.createTextNode(k ?? "")); return e; }
 const ROLE_CN = {MANAGER:"Manager · 拆需求/排优先级", ARCHITECT:"Architect · 设计/拆任务",
                  DEVELOPER:"Developer · 写代码（经 OpenCode）", REVIEWER:"Reviewer · 独立审核，有否决权"};
+function modelLabel(m){ const s=(m||"").replace(/^openrouter\//,""); return s.split("/").pop()||s; }
+async function loadLive(){
+  const card=document.getElementById("liveCard"), box=document.getElementById("liveModels");
+  if(!card || !box) return;
+  try{
+    const f=await api("/api/flow"), seen=new Set(), items=[];
+    const add=(role,m)=>{ if(!m) return; const key=role+":"+m; if(seen.has(key)) return; seen.add(key);
+      items.push(el("span",{class:"livechip",title:role+" · "+m},role+" · "+modelLabel(m))); };
+    const names={manager:"Manager",architect:"Architect",developer:"Developer",reviewer:"Reviewer"};
+    for(const [r,info] of Object.entries(f.roles||{})){
+      if(info.thinking) add(names[r]||r, info.model);
+      if(r==="developer") for(const a of info.active||[]) add("Developer", a.model);
+    }
+    box.replaceChildren(...items); card.style.display=items.length?"":"none";
+  } catch(e){ card.style.display="none"; }
+}
 
 function allModels(){ const s=new Set();
   for (const a of Object.values(cfg.agents||{})) { s.add(a.model); (a.fallbacks||[]).forEach(f=>s.add(f)); }
@@ -227,7 +257,7 @@ function renderAgents(){
       el("div",{class:"title"},el("b",{},id),el("span",{class:"badge "+a.role},a.role)),
       el("div",{class:"hint"},ROLE_CN[a.role]||"", a.executor==="opencode"?"；模型通过 OpenCode --model 传入":""),
       el("div",{class:"row"},el("label",{},"厂商"),prov,el("label",{},"推理强度"),reas),
-      el("div",{class:"row"},el("label",{},"主模型"),model,
+      el("div",{class:"row"},el("label",{},"主模型（优先）"),model,
         el("button",{onclick:()=>testModel(a.model,a.reasoning,out)},"测试")),
       el("div",{class:"row"},el("label",{},"备用模型"),fb),
       el("div",{class:"row"},el("button",{onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out);}},"依次测试全部"),out)
@@ -246,7 +276,7 @@ function renderRouting(){
     box.append(el("div",{class:"row"},el("label",{},k==="simple"?"简单任务":"复杂任务"),inp,
       el("button",{onclick:()=>testModel(cfg.developer_routing[k],"medium",out)},"测试"),out));
   }
-  box.append(el("div",{class:"hint"},"Architect 给任务标的复杂度决定用哪个；没标时用 Developer 自己的主模型。"));
+  box.append(el("div",{class:"hint"},"主模型始终优先。只有 Developer 的主模型留空时，才会使用这里的复杂度模型；通常不需要填。"));
 }
 
 function renderOpenCode(){
@@ -355,6 +385,7 @@ document.getElementById("addProvider").onclick=addProvider;
 document.getElementById("newProvider").addEventListener("keydown",e=>{ if(e.key==="Enter") addProvider(); });
 window.addEventListener("beforeunload",e=>{ if(dirty){ e.preventDefault(); e.returnValue=""; } });
 load().catch(e=>document.body.innerHTML="<p style='padding:24px'>无法加载："+e.message+"<br>请用命令行打印的完整链接打开。</p>");
+loadLive(); setInterval(loadLive, 5000);
 </script>
 </body>
 </html>

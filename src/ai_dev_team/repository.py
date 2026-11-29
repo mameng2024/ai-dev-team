@@ -7,6 +7,7 @@ both win the same transition. LLMs never write here directly; the scheduler does
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 import uuid
@@ -17,20 +18,46 @@ from .domain import Claim, ReviewResult, TaskSpec, TaskStatus
 
 S = TaskStatus
 
+
+def _pid_alive(pid: int | None) -> bool:
+    """Best-effort check that the process which took a lease still exists.
+
+    A stale pid can in theory be reused by an unrelated process; then the lease is
+    simply recovered later, at expiry. On Windows ``os.kill`` would terminate the
+    process, so OpenProcess is used there instead.
+    """
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED
+        if handle:
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return True
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
 # Rule 1: legal transitions only.
 ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
-    S.PENDING: {S.READY, S.BLOCKED},
-    S.READY: {S.ASSIGNED, S.BLOCKED},
+    S.PENDING: {S.READY, S.BLOCKED, S.CANCELLED},
+    S.READY: {S.ASSIGNED, S.BLOCKED, S.CANCELLED},
     S.ASSIGNED: {S.RUNNING, S.READY, S.FAILED},
     S.RUNNING: {S.TESTING, S.READY, S.REWORK, S.FAILED},
-    S.TESTING: {S.REVIEWING, S.REWORK, S.FAILED},
-    S.REVIEWING: {S.MERGE_QUEUED, S.REWORK, S.BLOCKED},
-    S.REWORK: {S.READY, S.BLOCKED},
-    S.MERGE_QUEUED: {S.MERGED, S.REWORK, S.BLOCKED},
+    S.TESTING: {S.REVIEWING, S.REWORK, S.FAILED, S.CANCELLED},
+    S.REVIEWING: {S.MERGE_QUEUED, S.REWORK, S.BLOCKED, S.CANCELLED},
+    S.REWORK: {S.READY, S.BLOCKED, S.CANCELLED},
+    S.MERGE_QUEUED: {S.MERGED, S.REWORK, S.BLOCKED, S.CANCELLED},
     S.MERGED: {S.COMPLETED},
-    S.BLOCKED: {S.READY, S.PENDING},
-    S.FAILED: {S.READY, S.BLOCKED},
+    S.BLOCKED: {S.READY, S.PENDING, S.CANCELLED},
+    S.FAILED: {S.READY, S.BLOCKED, S.CANCELLED},
     S.COMPLETED: set(),
+    S.CANCELLED: set(),
 }
 
 
@@ -223,8 +250,13 @@ class TaskRepository:
         if row is None or row["verdict"] != "PASS":
             raise TransitionError(f"{task_id}: only a PASS review may enter the merge queue")
 
-    def promote_ready(self, project_id: str | None = None) -> list[str]:
-        """Move PENDING tasks whose dependencies are all COMPLETED to READY."""
+    def promote_ready(self, project_id: str | None = None,
+                      task_ids: Iterable[str] | None = None) -> list[str]:
+        """Move PENDING tasks whose dependencies are all COMPLETED to READY.
+
+        task_ids scopes this to one plan/run; old tasks from earlier plans must not
+        start just because the project is reopened.
+        """
         promoted: list[str] = []
         with self.db.transaction() as conn:
             q = """SELECT t.id FROM tasks t WHERE t.status='PENDING'
@@ -235,6 +267,13 @@ class TaskRepository:
             if project_id:
                 q += " AND t.project_id=?"
                 params = (project_id,)
+            if task_ids is not None:
+                ids = tuple(dict.fromkeys(task_ids))
+                if ids:
+                    q += f" AND t.id IN ({','.join('?' * len(ids))})"
+                    params += ids
+                else:
+                    q += " AND 1=0"
             for r in conn.execute(q, params).fetchall():
                 self._transition(conn, r["id"], S.READY, reason="dependencies satisfied")
                 promoted.append(r["id"])
@@ -242,8 +281,13 @@ class TaskRepository:
 
     # --------------------------------------------------------- claim & leases
     def claim_next(self, worker_id: str, model_id: str | None, lease_seconds: int,
-                   project_id: str | None = None) -> Claim | None:
-        """Atomically lease the highest-priority READY task to ``worker_id`` (rule 2)."""
+                   project_id: str | None = None,
+                   task_ids: Iterable[str] | None = None) -> Claim | None:
+        """Atomically lease the highest-priority READY task to ``worker_id`` (rule 2).
+
+        task_ids scopes the claim to the current plan/run, so reopening a project
+        never resumes old READY tasks whose work is already merged.
+        """
         now = time.time()
         with self.db.transaction() as conn:
             busy = conn.execute(
@@ -256,6 +300,13 @@ class TaskRepository:
             if project_id:
                 q += " AND project_id=?"
                 params = (project_id,)
+            if task_ids is not None:
+                ids = tuple(dict.fromkeys(task_ids))
+                if ids:
+                    q += f" AND id IN ({','.join('?' * len(ids))})"
+                    params += ids
+                else:
+                    q += " AND 1=0"
             q += " ORDER BY priority DESC, created_at, id LIMIT 1"
             row = conn.execute(q, params).fetchone()
             if row is None:
@@ -264,8 +315,8 @@ class TaskRepository:
             self._transition(
                 conn, row["id"], S.ASSIGNED, reason=f"claimed by {worker_id}",
                 extra_sql=", assigned_worker=?, assigned_model=?, lease_owner=?, "
-                          "lease_expires_at=?",
-                extra_params=(worker_id, model_id, worker_id, expires),
+                          "lease_expires_at=?, lease_pid=?",
+                extra_params=(worker_id, model_id, worker_id, expires, os.getpid()),
             )
             execution_id = str(uuid.uuid4())
             conn.execute(
@@ -322,7 +373,8 @@ class TaskRepository:
                  "SUCCEEDED" if success else "FAILED", claim.execution_id),
             )
             conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
-            release = ", lease_owner=NULL, lease_expires_at=NULL, commit_sha=?, last_error=?"
+            release = (", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                       "commit_sha=?, last_error=?")
             if success:
                 self._transition(conn, claim.task.id, S.TESTING, expected=S.RUNNING,
                                  reason="execution succeeded", extra_sql=release,
@@ -365,34 +417,53 @@ class TaskRepository:
                 self._transition(
                     conn, r["id"], S.PENDING if deps else S.READY, reason="retried by user",
                     extra_sql=", retry_count=0, lease_owner=NULL, lease_expires_at=NULL, "
-                              "assigned_worker=NULL")
+                              "lease_pid=NULL, assigned_worker=NULL")
                 done.append(r["id"])
         return done
 
     def recover_expired_leases(self, now: float | None = None) -> list[str]:
-        """Return tasks whose worker vanished (crash / restart) to READY.
+        """Return tasks whose worker vanished (crash / restart / stop) to READY.
 
-        A lost lease is not counted as a rework attempt; the abandoned execution is kept.
+        A lease is stale when it expired **or** when the process that took it is
+        gone (``lease_pid``), so a restart never waits out the lease timeout before
+        a task looks claimable again. A lost lease is not counted as a rework
+        attempt; the abandoned execution is kept.
         """
         now = now or time.time()
-        recovered: list[str] = []
         with self.db.transaction() as conn:
             rows = conn.execute(
-                """SELECT id, status, lease_owner FROM tasks
-                   WHERE status IN ('ASSIGNED','RUNNING')
-                   AND (lease_expires_at IS NULL OR lease_expires_at < ?)""", (now,)
+                """SELECT id, lease_owner, lease_pid, lease_expires_at FROM tasks
+                   WHERE status IN ('ASSIGNED','RUNNING')"""
             ).fetchall()
-            for r in rows:
-                conn.execute(
-                    """UPDATE executions SET status='ABANDONED', finished_at=datetime('now')
-                       WHERE task_id=? AND status='ACTIVE'""", (r["id"],))
-                if r["lease_owner"]:
-                    conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (r["lease_owner"],))
-                self._transition(
-                    conn, r["id"], S.READY, reason=f"lease expired ({r['lease_owner']})",
-                    extra_sql=", lease_owner=NULL, lease_expires_at=NULL, assigned_worker=NULL",
-                )
-                recovered.append(r["id"])
+            stale = [r for r in rows
+                     if r["lease_expires_at"] is None or r["lease_expires_at"] < now
+                     or (r["lease_pid"] is not None and not _pid_alive(r["lease_pid"]))]
+            return self._recover_rows(conn, stale, "lease expired / worker gone")
+
+    def release_process_leases(self, pid: int | None = None) -> list[str]:
+        """Hand back every lease held by one process (it is stopping or exiting)."""
+        pid = os.getpid() if pid is None else pid
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                """SELECT id, lease_owner FROM tasks
+                   WHERE status IN ('ASSIGNED','RUNNING') AND lease_pid=?""", (pid,)
+            ).fetchall()
+            return self._recover_rows(conn, rows, f"worker process {pid} stopped")
+
+    def _recover_rows(self, conn, rows, reason: str) -> list[str]:
+        recovered: list[str] = []
+        for r in rows:
+            conn.execute(
+                """UPDATE executions SET status='ABANDONED', finished_at=datetime('now')
+                   WHERE task_id=? AND status='ACTIVE'""", (r["id"],))
+            if r["lease_owner"]:
+                conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (r["lease_owner"],))
+            self._transition(
+                conn, r["id"], S.READY, reason=f"{reason} ({r['lease_owner']})",
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "assigned_worker=NULL",
+            )
+            recovered.append(r["id"])
         return recovered
 
     # ------------------------------------------------------------ review/merge
@@ -422,22 +493,28 @@ class TaskRepository:
                 self._event(conn, "MANAGER_REPLAN", task_id=tid, cause="reviewer blocked")
                 return S.BLOCKED
             self._transition(conn, tid, S.REWORK, expected=S.REVIEWING, reason="review REWORK")
-            return self._requeue_rework(conn, tid, result.required_fixes)
+            return self._requeue_rework(conn, tid, result.required_fixes, source="审核打回")
 
-    def fail_tests(self, task_id: str, failures: list[str]) -> TaskStatus:
-        """Test gate failed: TESTING -> REWORK -> READY (with failures as fixes) or BLOCKED."""
+    def fail_tests(self, task_id: str, failures: list[str], *, source: str = "测试未通过",
+                   reason: str = "tests failed") -> TaskStatus:
+        """Test gate failed: TESTING -> REWORK -> READY (with failures as fixes) or BLOCKED.
+
+        ``source`` labels the rework note on the board; the empty-diff and conflict
+        gates reuse this path but are not test failures.
+        """
         with self.db.transaction() as conn:
-            self._transition(conn, task_id, S.REWORK, expected=S.TESTING, reason="tests failed")
-            return self._requeue_rework(conn, task_id, failures)
+            self._transition(conn, task_id, S.REWORK, expected=S.TESTING, reason=reason)
+            return self._requeue_rework(conn, task_id, failures, source=source)
 
     def merge_failed(self, task_id: str, fixes: list[str]) -> TaskStatus:
         """Merge conflict or post-merge regression: MERGE_QUEUED -> REWORK -> READY/BLOCKED."""
         with self.db.transaction() as conn:
             self._transition(conn, task_id, S.REWORK, expected=S.MERGE_QUEUED,
                              reason="merge conflict / regression")
-            return self._requeue_rework(conn, task_id, fixes)
+            return self._requeue_rework(conn, task_id, fixes, source="合并冲突")
 
-    def _requeue_rework(self, conn, tid: str, fixes: list[str]) -> TaskStatus:
+    def _requeue_rework(self, conn, tid: str, fixes: list[str],
+                        source: str = "返工") -> TaskStatus:
         row = conn.execute("SELECT retry_count, max_retries, rework_notes_json FROM tasks "
                            "WHERE id=?", (tid,)).fetchone()
         if row["retry_count"] >= row["max_retries"]:
@@ -446,7 +523,7 @@ class TaskRepository:
             return S.BLOCKED
         attempt = row["retry_count"] + 1
         notes = json.loads(row["rework_notes_json"] or "[]") + [
-            f"[attempt {attempt}] {f}" for f in fixes]
+            f"[attempt {attempt}][{source}] {f}" for f in fixes]
         self._transition(
             conn, tid, S.READY, reason=f"rework {attempt}",
             extra_sql=", retry_count=retry_count+1, rework_notes_json=?",
@@ -490,36 +567,130 @@ class TaskRepository:
             conn.execute("UPDATE tasks SET worktree_path=?, branch_name=? WHERE id=?",
                          (path, branch, task_id))
 
-    def dashboard(self, project_id: str | None = None, event_limit: int = 60) -> dict:
-        """Read-only snapshot for the local dashboard."""
-        where, params = ("WHERE t.project_id=?", (project_id,)) if project_id else ("", ())
+    def dashboard(self, project_id: str | None = None, event_limit: int = 60,
+                  task_ids: Iterable[str] | None = None,
+                  since: str | None = None, until: str | None = None) -> dict:
+        """Read-only snapshot for the local dashboard.
+
+        task_ids limits the board to one run's task batch; since/until
+        (UTC "YYYY-MM-DD HH:MM:SS") limit events and usage to that run's window.
+        Passing an empty task_ids is the fresh-start state: zero tasks, zero counts.
+        """
+        task_where: list[str] = []
+        task_params: list = []
+        selected_ids: list[str] = []
+        if project_id:
+            task_where.append("t.project_id=?")
+            task_params.append(project_id)
+        if task_ids is not None:
+            selected_ids = list(dict.fromkeys(task_ids))
+            if selected_ids:
+                task_where.append(f"t.id IN ({','.join('?' * len(selected_ids))})")
+                task_params.extend(selected_ids)
+            else:
+                task_where.append("0")
+        where = ("WHERE " + " AND ".join(task_where)) if task_where else ""
         with self.db.connect() as conn:
             tasks = [dict(r) for r in conn.execute(f"""
                 SELECT t.id, t.project_id, t.title, t.status, t.priority, t.assigned_worker,
                        t.assigned_model, t.retry_count, t.max_retries, t.branch_name,
-                       t.last_error, t.updated_at, t.lease_expires_at,
+                       t.rework_notes_json, t.last_error, t.updated_at, t.lease_expires_at,
                        (SELECT verdict || ' ' || score FROM reviews r WHERE r.task_id=t.id
                         ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS last_review,
                        (SELECT group_concat(depends_on_task_id, ', ') FROM task_dependencies d
                         WHERE d.task_id=t.id) AS depends_on
-                FROM tasks t {where} ORDER BY t.priority DESC, t.created_at""", params)]
-            ev_where = "WHERE e.project_id=? OR e.task_id IN (SELECT id FROM tasks " \
-                       "WHERE project_id=?)" if project_id else ""
-            ev_params = (project_id, project_id) if project_id else ()
+                FROM tasks t {where} ORDER BY t.priority DESC, t.created_at""", task_params)]
+            for task in tasks:
+                raw = task.pop("rework_notes_json", "[]")
+                try:
+                    task["rework_notes"] = json.loads(raw or "[]")
+                except (TypeError, ValueError):
+                    task["rework_notes"] = []
+            ev_where: list[str] = []
+            ev_params: list = []
+            if project_id:
+                ev_where.append("(e.project_id=? OR e.task_id IN (SELECT id FROM tasks "
+                                "WHERE project_id=?))")
+                ev_params.extend((project_id, project_id))
+            if since:
+                ev_where.append("e.created_at >= ?")
+                ev_params.append(since)
+            if until:
+                ev_where.append("e.created_at <= ?")
+                ev_params.append(until)
+            ev_sql = ("WHERE " + " AND ".join(ev_where)) if ev_where else ""
             events = [dict(r) for r in conn.execute(
-                f"SELECT * FROM events e {ev_where} ORDER BY e.id DESC LIMIT ?",
+                f"SELECT * FROM events e {ev_sql} ORDER BY e.id DESC LIMIT ?",
                 (*ev_params, event_limit))]
-            usage = [dict(r) for r in conn.execute("""
+            usage_where: list[str] = []
+            usage_params: list = []
+            if since:
+                usage_where.append("created_at >= ?")
+                usage_params.append(since)
+            if until:
+                usage_where.append("created_at <= ?")
+                usage_params.append(until)
+            usage_sql = ("WHERE " + " AND ".join(usage_where)) if usage_where else ""
+            usage = [dict(r) for r in conn.execute(f"""
                 SELECT model_id, status, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens,
                        SUM(output_tokens) AS output_tokens
-                FROM model_usage GROUP BY model_id, status ORDER BY calls DESC""")]
+                FROM model_usage {usage_sql} GROUP BY model_id, status
+                ORDER BY calls DESC""", usage_params)]
+            active_where = ["status='RUNNING'"]
+            active_params: list = []
+            if project_id:
+                active_where.append("project_id=?")
+                active_params.append(project_id)
+            if since:
+                active_where.append("created_at >= ?")
+                active_params.append(since)
+            if until:
+                active_where.append("created_at <= ?")
+                active_params.append(until)
+            if selected_ids:
+                active_where.append(
+                    f"(task_id IS NULL OR task_id IN ({','.join('?' * len(selected_ids))}))")
+                active_params.extend(selected_ids)
+            active_rows = [dict(r) for r in conn.execute(f"""
+                SELECT id, role, kind, model, task_id,
+                       CAST((julianday('now') - julianday(created_at)) * 86400 AS INTEGER) AS age_s
+                FROM model_calls WHERE {' AND '.join(active_where)}
+                ORDER BY id DESC LIMIT 30""", active_params)]
+            active: list[dict] = []
+            for row in active_rows:
+                age = max(0, row.pop("age_s") or 0)
+                if age > self.STALE_RUNNING_S.get(row["kind"], 900):
+                    continue
+                row["elapsed_s"] = age
+                active.append(row)
             projects = [dict(r) for r in conn.execute(
                 "SELECT id, name, repo_path, default_branch FROM projects ORDER BY created_at")]
+        by_task: dict[str, dict] = {}
+        for call in active:
+            if call.get("task_id"):
+                by_task.setdefault(call["task_id"], call)
+        for task in tasks:
+            live = by_task.get(task["id"])
+            task["active_model"] = live["model"] if live else None
+            task["active_role"] = live["role"] if live else None
         counts: dict[str, int] = {}
         for t in tasks:
             counts[t["status"]] = counts.get(t["status"], 0) + 1
         return {"projects": projects, "tasks": tasks, "counts": counts, "events": events,
-                "usage": usage}
+                "usage": usage, "active": active}
+
+    def task_ids_touched(self, project_id: str | None, start: float, end: float) -> list[str]:
+        """Task ids whose state changed in a run window (UTC timestamps in SQLite)."""
+        fmt = "%Y-%m-%d %H:%M:%S"
+        lo = time.strftime(fmt, time.gmtime(min(start, end)))
+        hi = time.strftime(fmt, time.gmtime(max(start, end) + 1))
+        sql = "SELECT id FROM tasks WHERE updated_at >= ? AND updated_at <= ?"
+        params: list = [lo, hi]
+        if project_id:
+            sql += " AND project_id=?"
+            params.append(project_id)
+        with self.db.connect() as conn:
+            return [r["id"] for r in conn.execute(sql, params)]
 
     def reviews(self, task_id: str) -> list[dict]:
         with self.db.connect() as conn:
@@ -554,6 +725,22 @@ class TaskRepository:
                   task_ids: list[str]) -> str:
         plan_id = str(uuid.uuid4())
         with self.db.transaction() as conn:
+            # A new plan supersedes the previous one.  Close its unfinished tasks so
+            # a restart/re-issue starts from zero and old READY/BLOCKED work is never
+            # claimed again.  Completed history stays intact.
+            keep = set(task_ids)
+            superseded = (S.PENDING, S.READY, S.REWORK, S.BLOCKED, S.FAILED,
+                          S.TESTING, S.REVIEWING, S.MERGE_QUEUED)
+            placeholders = ",".join("?" * len(superseded))
+            params: list = [project_id, *(s.value for s in superseded)]
+            q = (f"SELECT id FROM tasks WHERE project_id=? AND status IN ({placeholders})")
+            if keep:
+                q += f" AND id NOT IN ({','.join('?' * len(keep))})"
+                params.extend(keep)
+            for row in conn.execute(q, params).fetchall():
+                self._transition(conn, row["id"], S.CANCELLED,
+                                 reason="superseded by a new plan")
+
             conn.execute(
                 "INSERT INTO plans(id,project_id,request,plan_json,task_ids_json) "
                 "VALUES(?,?,?,?,?)",
@@ -563,11 +750,16 @@ class TaskRepository:
                         tasks=len(task_ids))
         return plan_id
 
-    def latest_plan(self, project_id: str) -> dict | None:
+    def latest_plan(self, project_id: str, before: float | None = None) -> dict | None:
+        """Newest saved plan, optionally only plans created before a run started."""
+        sql = "SELECT * FROM plans WHERE project_id=?"
+        params: list = [project_id]
+        if before is not None:
+            sql += " AND created_at <= ?"
+            params.append(time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(before)))
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT 1"
         with self.db.connect() as conn:
-            r = conn.execute(
-                "SELECT * FROM plans WHERE project_id=? ORDER BY created_at DESC, rowid DESC "
-                "LIMIT 1", (project_id,)).fetchone()
+            r = conn.execute(sql, params).fetchone()
         if r is None:
             return None
         d = dict(r)
@@ -676,7 +868,8 @@ class TaskRepository:
             return int(cur.lastrowid)
 
     def model_calls(self, project_id: str | None = None, task_id: str | None = None,
-                    limit: int = 100) -> list[dict]:
+                    limit: int = 100, since: str | None = None,
+                    until: str | None = None) -> list[dict]:
         """Newest first, without the full texts (a short preview of each). A RUNNING call
         whose process died long ago is reported as STALE."""
         conds, params = [], []
@@ -686,6 +879,12 @@ class TaskRepository:
         if task_id:
             conds.append("task_id=?")
             params.append(task_id)
+        if since:
+            conds.append("created_at >= ?")
+            params.append(since)
+        if until:
+            conds.append("created_at <= ?")
+            params.append(until)
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
         with self.db.connect() as conn:
             rows = [dict(r) for r in conn.execute(

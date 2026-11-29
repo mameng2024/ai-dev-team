@@ -19,6 +19,31 @@
   .chips { display:flex; gap:8px; flex-wrap:wrap; }
   .chip { border-radius:10px; padding:8px 12px; background:#fff; border:1px solid var(--line); min-width:96px; }
   .chip b { display:block; font-size:20px; }
+  .runbar { margin-bottom:12px; }
+  .run { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 14px;
+         background:#fff; border:1px solid var(--line); border-radius:12px; }
+  .run.empty { color:var(--mute); }
+  .run .when { color:var(--mute); font-size:12px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--mute); flex:none; }
+  .dot.running { background:var(--accent); } .dot.succeeded { background:#1f8a4c; }
+  .dot.failed,.dot.stopped { background:#c62828; }
+  .history { margin-top:8px; }
+  .history summary { cursor:pointer; color:var(--mute); font-size:12px; }
+  .runlist { display:grid; gap:4px; margin-top:8px; }
+  .runrow { display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:8px;
+            cursor:pointer; font-size:12px; }
+  .runrow:hover { background:#fafaf8; } .runrow.on { background:#eef1fd; }
+  .livebar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:8px; }
+  .modelchip { background:#f1f5ff; color:#2b4bb5; border:1px solid #dfe6fb; border-radius:99px;
+               padding:3px 9px; font-size:12px; white-space:nowrap; }
+  .modelchip::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%;
+                       background:#1f8a4c; margin-right:6px; vertical-align:1px; }
+  .taskmodel { max-width:190px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .taskdot { display:inline-block; width:6px; height:6px; border-radius:50%; background:#1f8a4c;
+             margin-right:5px; vertical-align:1px; }
+  .more { margin-top:26px; border-top:1px solid var(--line); padding-top:10px; }
+  .more > summary { cursor:pointer; color:var(--mute); font-size:13px; }
+  .more > summary:hover { color:var(--ink); }
   table { width:100%; border-collapse:collapse; font-size:13px; }
   td, th { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--mute); font-weight:500; font-size:12px; white-space:nowrap; }
@@ -27,11 +52,17 @@
   .ASSIGNED,.RUNNING{background:#fff4e0;color:#b26a00} .TESTING,.REVIEWING{background:#f3eefd;color:#6b3fd1}
   .REWORK{background:#fdeeee;color:#c62828} .MERGE_QUEUED,.MERGED{background:#e9f6fb;color:#0b7285}
   .COMPLETED{background:#eaf7ef;color:#1f8a4c} .BLOCKED,.FAILED{background:#c62828;color:#fff}
+  .CANCELLED{background:#f0f0ee;color:#8a8a8e}
   .mono { font-family:ui-monospace,Menlo,monospace; font-size:12px; }
   .err { color:#c62828; font-size:12px; max-width:320px; white-space:pre-wrap; }
+  .rework { color:#b26a00; font-size:12px; max-width:420px; white-space:pre-wrap; margin-top:3px; }
+  .review-pass { color:#1f8a4c; font-weight:600; }
+  .review-rework { color:#c62828; font-weight:600; }
+  .review-warn { color:#b26a00; }
   .grid2 { display:grid; grid-template-columns:2fr 1fr; gap:12px; }
   @media (max-width:900px){ .grid2{grid-template-columns:1fr;} }
-  select { font:inherit; border:1px solid var(--line); border-radius:8px; padding:4px 8px; background:#fff; }
+  select { font:inherit; color:var(--ink); border:1px solid var(--line); border-radius:8px;
+           padding:4px 8px; background:#fff; max-width:180px; }
   body.embed header h1, body.embed nav { display:none; }
   tr.click { cursor:pointer; } tr.click:hover td { background:#fafaf8; } tr.sel td { background:#eef1fd; }
   .btn { font:inherit; font-size:12px; border:1px solid var(--line); background:#fff; border-radius:8px; padding:3px 10px; cursor:pointer; }
@@ -56,20 +87,24 @@
   <span class="mute" id="stamp"></span>
 </header>
 <main>
+  <div class="runbar" id="runbar"></div>
   <div class="chips" id="counts"></div>
-  <h2>任务</h2>
+  <h2>最近一次运行的任务 <span class="mute" id="runHint"></span></h2>
   <div class="card"><table><thead><tr>
-    <th>状态</th><th>任务</th><th>依赖</th><th>Worker / 模型</th><th>返工</th><th>最近审核</th><th>分支</th><th>更新</th>
+    <th>状态</th><th>任务</th><th>依赖</th><th>执行</th><th title="悬停查看完整返工原因">返工</th><th>最近审核 / 测试</th><th>更新</th>
   </tr></thead><tbody id="tasks"></tbody></table></div>
-  <div class="grid2">
-    <div><h2>最近事件</h2><div class="card"><table><tbody id="events"></tbody></table></div></div>
-    <div><h2>模型用量</h2><div class="card"><table><thead><tr><th>模型</th><th>调用</th><th>输入</th><th>输出</th></tr></thead>
-      <tbody id="usage"></tbody></table></div></div>
-  </div>
-  <h2>模型调用记录（输入 / 输出） <span class="mute" id="callFilter"></span></h2>
-  <div class="card"><table><thead><tr>
-    <th>时间</th><th>角色</th><th>模型</th><th>任务</th><th>状态</th><th>tokens 入 / 出</th><th>耗时</th><th>输出开头</th>
-  </tr></thead><tbody id="calls"></tbody></table></div>
+  <details class="more">
+    <summary>运行详情：事件、模型用量与调用记录</summary>
+    <div class="grid2">
+      <div><h2>最近事件</h2><div class="card"><table><tbody id="events"></tbody></table></div></div>
+      <div><h2>模型用量</h2><div class="card"><table><thead><tr><th>模型</th><th>调用</th><th>输入</th><th>输出</th></tr></thead>
+        <tbody id="usage"></tbody></table></div></div>
+    </div>
+    <h2>模型调用记录（输入 / 输出） <span class="mute" id="callFilter"></span></h2>
+    <div class="card"><table><thead><tr>
+      <th>时间</th><th>角色</th><th>模型</th><th>任务</th><th>状态</th><th>tokens 入 / 出</th><th>耗时</th><th>输出开头</th>
+    </tr></thead><tbody id="calls"></tbody></table></div>
+  </details>
 </main>
 <div id="callBox"><div class="panel">
   <div class="phead"><b id="callTitle"></b><span class="spacer"></span>
@@ -84,61 +119,136 @@
 const TOKEN = new URLSearchParams(location.search).get("token");
 if (new URLSearchParams(location.search).get("embed")) document.body.classList.add("embed");
 document.getElementById("navSettings").href = "/settings?token=" + encodeURIComponent(TOKEN);
-const ORDER = ["RUNNING","ASSIGNED","TESTING","REVIEWING","REWORK","MERGE_QUEUED","READY","PENDING","BLOCKED","FAILED","MERGED","COMPLETED"];
+const ORDER = ["RUNNING","ASSIGNED","TESTING","REVIEWING","REWORK","MERGE_QUEUED","READY","PENDING","BLOCKED","FAILED","MERGED","COMPLETED","CANCELLED"];
 const CN = {PENDING:"等待依赖",READY:"就绪",ASSIGNED:"已分配",RUNNING:"开发中",TESTING:"测试中",REVIEWING:"审核中",
-  REWORK:"返工",MERGE_QUEUED:"待合并",MERGED:"已合并",COMPLETED:"完成",BLOCKED:"阻塞",FAILED:"失败"};
+  REWORK:"返工",MERGE_QUEUED:"待合并",MERGED:"已合并",COMPLETED:"完成",BLOCKED:"阻塞",FAILED:"失败",
+  CANCELLED:"已关闭"};
 function el(tag, attrs={}, ...kids){ const e=document.createElement(tag);
   for (const [k,v] of Object.entries(attrs)) { if(k==="class") e.className=v; else if(v!=null) e.setAttribute(k,v); }
   for (const k of kids.flat()) e.append(k?.nodeType ? k : document.createTextNode(k ?? "")); return e; }
 function ago(ts){ if(!ts) return ""; const d=new Date(ts.replace(" ","T")+"Z"); const s=(Date.now()-d)/1000;
-  return s<60?`${Math.max(0,s|0)} 秒前`:s<3600?`${s/60|0} 分钟前`:s<86400?`${s/3600|0} 小时前`:d.toLocaleString(); }
+  if(s<60) return `${Math.max(0,s|0)} 秒前`;
+  if(s<3600) return `${s/60|0} 分钟前`;
+  if(s<86400) return `${s/3600|0} 小时前`;
+  const mm=String(d.getMonth()+1).padStart(2,"0"), dd=String(d.getDate()).padStart(2,"0");
+  return d.getFullYear()===new Date().getFullYear()?`${mm}/${dd}`:`${d.getFullYear()}/${mm}/${dd}`; }
 let projectsLoaded=false;
 async function load(){
   const p=document.getElementById("project").value;
-  const r=await fetch("/api/dashboard"+(p?`?project=${encodeURIComponent(p)}`:""),{headers:{"X-Token":TOKEN}});
+  const picked=new URLSearchParams(location.search).get("run")||"";
+  const qs=new URLSearchParams(); if(p) qs.set("project",p); if(picked) qs.set("run",picked);
+  const r=await fetch("/api/dashboard?"+qs,{headers:{"X-Token":TOKEN}});
   if(!r.ok){ document.body.innerHTML="<p style='padding:24px'>无法加载，请用命令行打印的完整链接打开。</p>"; return; }
   const d=await r.json();
   if(!projectsLoaded){ const sel=document.getElementById("project");
-    d.projects.forEach(x=>sel.append(el("option",{value:x.id},`${x.name||x.id}`))); projectsLoaded=true; }
+    d.projects.forEach(x=>sel.append(el("option",{value:x.id},x.name||x.id))); projectsLoaded=true; }
+  const counts=d.counts||{};
   const c=document.getElementById("counts"); c.innerHTML="";
-  const total=d.tasks.length; c.append(el("div",{class:"chip"},el("b",{},String(total)),"全部任务"));
-  ORDER.filter(s=>d.counts[s]).forEach(s=>c.append(el("div",{class:"chip"},el("b",{},String(d.counts[s])),el("span",{class:"st "+s},CN[s]))));
+  const total=(d.tasks||[]).length;
+  const picks=[["全部任务",total,""],["就绪",counts.READY||0,"READY"],
+               ["等待依赖",counts.PENDING||0,"PENDING"],["阻塞",counts.BLOCKED||0,"BLOCKED"],
+               ["完成",counts.COMPLETED||0,"COMPLETED"]];
+  for(const pair of picks) c.append(el("div",{class:"chip"},el("b",{},String(pair[1])),
+    pair[2]?el("span",{class:"st "+pair[2]},pair[0]):pair[0]));
   if(d.note) c.append(el("div",{class:"chip mute"},d.note));
+  renderRuns(d);
   const tb=document.getElementById("tasks"); tb.innerHTML="";
-  const tasks=[...d.tasks].sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
-  if(!tasks.length) tb.append(el("tr",{},el("td",{colspan:8,class:"mute"},"还没有任务。用 ai-dev-team plan 生成。")));
+  const tasks=[...(d.tasks||[])].sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
+  document.getElementById("runHint").textContent=d.run?"":"（本次启动还没有运行）";
+  if(!tasks.length) tb.append(el("tr",{},el("td",{colspan:7,class:"mute"},
+    d.run?"这次运行还没有产生任务，等待调度器领取。":"本次启动还没有运行。点「项目与运行」开始一次规划或开发，计数会从 0 开始。")));
   for(const t of tasks){
+    const notes=t.rework_notes||[]; const lastNote=notes.length?notes[notes.length-1]:"";
+    const rv=(t.last_review||"").trim();
+    const rvCls=!rv?(t.retry_count?"review-warn":"mute")
+      :rv.startsWith("PASS")?"review-pass"
+      :(rv.startsWith("REWORK")||rv.startsWith("BLOCKED"))?"review-rework":"review-warn";
+    const rvText=rv|| (t.retry_count?"无审核记录（看返工原因）":"未审核");
     const row=el("tr",{class:"click"+(t.id===taskFilter?" sel":""),title:"点击只看这个任务的模型调用"},
       el("td",{},el("span",{class:"st "+t.status},CN[t.status]||t.status)),
-      el("td",{},el("div",{class:"mono"},t.id),el("div",{},t.title), t.last_error?el("div",{class:"err"},t.last_error.slice(0,300)):""),
+      el("td",{},el("div",{class:"mono"},t.id),el("div",{},t.title),
+         t.branch_name?el("div",{class:"mono mute"},t.branch_name):"",
+         lastNote?el("div",{class:"rework",title:notes.join("\n")},"最近返工："+lastNote):"",
+         t.last_error?el("div",{class:"err"},t.last_error.slice(0,300)):""),
       el("td",{class:"mono"},t.depends_on||""),
-      el("td",{},el("div",{},t.assigned_worker||""),el("div",{class:"mono mute"},t.assigned_model||"")),
-      el("td",{},`${t.retry_count}/${t.max_retries}`),
-      el("td",{},t.last_review||""),
-      el("td",{class:"mono mute"},t.branch_name||""),
+      el("td",{},el("div",{},t.assigned_worker||""),
+        (()=>{ const m=t.active_model||t.assigned_model; if(!m) return "";
+          const who=t.active_model&&t.active_role&&t.active_role!==t.assigned_worker
+            ?(ROLE[t.active_role]||t.active_role)+" · ":"";
+          const line=el("div",{class:"mono mute taskmodel",title:m},who+modelLabel(m));
+          if(t.active_model) line.prepend(el("span",{class:"taskdot"}));
+          return line; })()),
+      el("td",{title:notes.join("\n")},t.retry_count+"/"+t.max_retries),
+      el("td",{},el("span",{class:rvCls},rvText)),
       el("td",{class:"mute"},ago(t.updated_at)));
     row.onclick=()=>{ taskFilter = taskFilter===t.id ? "" : t.id; load(); };
     tb.append(row);
   }
   const ev=document.getElementById("events"); ev.innerHTML="";
   for(const e of d.events){ let pl=""; try{ const o=JSON.parse(e.payload_json||"{}");
-      pl=Object.entries(o).map(([k,v])=>`${k}=${typeof v==="object"?JSON.stringify(v):v}`).join(" "); }catch{}
+      pl=Object.entries(o).map(pair=>pair[0]+"="+(typeof pair[1]==="object"?JSON.stringify(pair[1]):pair[1])).join(" "); }catch(err){}
     ev.append(el("tr",{},el("td",{class:"mute",style:"white-space:nowrap"},ago(e.created_at)),
       el("td",{},el("b",{},e.event_type)," ",el("span",{class:"mono"},e.task_id||""),el("div",{class:"mute mono"},pl.slice(0,200))))); }
   const us=document.getElementById("usage"); us.innerHTML="";
-  for(const u of d.usage) us.append(el("tr",{},el("td",{class:"mono"},u.model_id+(u.status!=="OK"?` (${u.status})`:"")),
+  for(const u of d.usage) us.append(el("tr",{},el("td",{class:"mono"},u.model_id+(u.status!=="OK"?" ("+u.status+")":"")),
     el("td",{},String(u.calls)),el("td",{},String(u.input_tokens||0)),el("td",{},String(u.output_tokens||0))));
   if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:4,class:"mute"},"暂无调用")));
-  await loadCalls(p);
-  document.getElementById("stamp").textContent="每 5 秒刷新 · "+new Date().toLocaleTimeString();
+  await loadCalls(p,d.window);
+  document.getElementById("stamp").textContent="每 5 秒刷新 · "+new Date().toLocaleTimeString("zh-CN",{hour12:false});
+}
+const RUNST={running:"进行中",succeeded:"完成",failed:"失败",stopped:"已停止"};
+function runTime(ts){ return ts?new Date(ts*1000).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}):"—"; }
+function modelLabel(m){ const s=(m||"").replace(/^openrouter\//,""); return s.split("/").pop()||s; }
+function renderLive(d, box){
+  const calls=d.active||[]; if(!calls.length) return;
+  const seen=new Set(), row=el("div",{class:"livebar"},el("span",{class:"mute"},"当前运行模型"));
+  for(const a of calls){
+    const key=(a.role||"")+":"+(a.model||""); if(seen.has(key)) continue; seen.add(key);
+    const who=ROLE[a.role]||a.role||"模型";
+    row.append(el("span",{class:"modelchip",title:(a.role||"")+" · "+(a.model||"")},
+      who+" · "+modelLabel(a.model)));
+    if(seen.size>=6) break;
+  }
+  box.append(row);
+}
+function runStatusClass(s){ return s==="running"?"RUNNING":s==="succeeded"?"COMPLETED":"BLOCKED"; }
+function selectRun(id){ const u=new URL(location.href); u.searchParams.set("run",id); location.href=u.toString(); }
+function renderRuns(d){
+  const box=document.getElementById("runbar"); const wasOpen=document.querySelector(".history")?.open;
+  box.innerHTML=""; const runs=d.runs||[];
+  if(!d.run){ box.append(el("div",{class:"run empty"},"本次启动还没有运行 · 所有计数从 0 开始")); return; }
+  const r=d.run; const live=["ASSIGNED","RUNNING","TESTING","REVIEWING","REWORK","MERGE_QUEUED"];
+  const running=(d.tasks||[]).filter(t=>live.includes(t.status)).length;
+  const failed=(d.tasks||[]).filter(t=>t.status==="FAILED").length;
+  box.append(el("div",{class:"run"},
+    el("span",{class:"dot "+(r.status||"")}),
+    el("div",{},el("b",{},r.id===runs[0].id?"最近一次运行":"历史运行"),
+      el("span",{class:"when"}," · "+(r.label||r.kind)+" · "+runTime(r.started))),
+    el("span",{class:"st "+runStatusClass(r.status)},RUNST[r.status]||r.status||""),
+    running?el("span",{class:"mute"},"进行中 "+running):"",
+    failed?el("span",{class:"mute"},"失败 "+failed):""));
+  if(runs.length>1){
+    const det=el("details",{class:"history"},el("summary",{},"运行记录（"+runs.length+" 次，点击切换）"));
+    det.open=!!wasOpen || r.id!==runs[0].id;
+    const list=el("div",{class:"runlist"});
+    for(const x of runs){
+      const row=el("div",{class:"runrow"+(x.id===r.id?" on":""),title:"查看这次运行"},
+        el("span",{class:"dot "+(x.status||"")}), el("span",{class:"mono mute"},runTime(x.started)),
+        el("span",{},x.label||x.kind||""), el("span",{class:"mute"},RUNST[x.status]||x.status||""));
+      row.onclick=()=>selectRun(x.id); list.append(row);
+    }
+    det.append(list); box.append(det);
+  }
+  renderLive(d, box);
 }
 let taskFilter="";
 const ROLE={manager:"Manager",architect:"Architect",reviewer:"Reviewer"};
 const KIND={llm:"",opencode:"OpenCode"};
 const CALLST={OK:"成功",INVALID:"格式不对",ERROR:"出错",FAILED:"失败",TIMEOUT:"超时",RUNNING:"进行中",STALE:"已中断"};
 function secs(ms){ return ms==null?"":ms<1000?`${ms} ms`:`${(ms/1000).toFixed(1)} 秒`; }
-async function loadCalls(p){
+async function loadCalls(p,win){
   const qs=new URLSearchParams(); if(p) qs.set("project",p); if(taskFilter) qs.set("task",taskFilter);
+  if(win){ qs.set("since",win.since); qs.set("until",win.until); }
   const r=await fetch("/api/calls?"+qs,{headers:{"X-Token":TOKEN}}); if(!r.ok) return;
   const {calls}=await r.json(); const tb=document.getElementById("calls"); tb.innerHTML="";
   const f=document.getElementById("callFilter"); f.innerHTML="";
@@ -172,7 +282,8 @@ document.getElementById("callBox").onclick=e=>{ if(e.target.id==="callBox") e.ta
 document.addEventListener("keydown",e=>{ if(e.key==="Escape") document.getElementById("callBox").classList.remove("on"); });
 document.getElementById("copyIn").onclick=()=>navigator.clipboard.writeText(openText.in);
 document.getElementById("copyOut").onclick=()=>navigator.clipboard.writeText(openText.out);
-document.getElementById("project").onchange=()=>{ taskFilter=""; load(); };
+document.getElementById("project").onchange=()=>{ taskFilter=""; const u=new URL(location.href);
+  u.searchParams.delete("run"); history.replaceState(null,"",u); load(); };
 load(); setInterval(load,5000);
 </script>
 </body>

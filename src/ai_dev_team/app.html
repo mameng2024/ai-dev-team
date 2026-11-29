@@ -65,7 +65,12 @@
   .copy { font:12px ui-monospace,Menlo,monospace; background:#f3f3f1; border-radius:8px; padding:8px; word-break:break-all; }
   .empty { color:var(--mute); font-size:13px; }
   .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#1d1d1f; color:#fff; padding:10px 16px; border-radius:10px; display:none; z-index:9; max-width:70%; }
-  .bye { margin:auto; text-align:center; color:var(--mute); }
+  .quit-mask { position:fixed; inset:0; z-index:20; display:flex; align-items:center; justify-content:center; background:rgba(20,20,22,.28); }
+  .quit-mask[hidden] { display:none; }
+  .quit-dialog { width:min(430px,calc(100% - 40px)); background:#fff; border:1px solid var(--line); border-radius:14px; padding:20px 22px; box-shadow:0 20px 70px rgba(0,0,0,.22); }
+  .quit-dialog h2 { margin:0 0 8px; font-size:16px; }
+  .quit-dialog p { margin:0 0 18px; color:var(--mute); line-height:1.65; }
+  .quit-dialog .row { justify-content:flex-end; }
 
   /* ---------- 团队协作: live team view */
   .flowhead { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
@@ -169,13 +174,24 @@
 <div class="view" id="boardView"><iframe id="boardFrame" title="看板"></iframe></div>
 <div class="view" id="settingsView"><iframe id="settingsFrame" title="模型设置"></iframe></div>
 <div class="toast" id="toast"></div>
+<div class="quit-mask" id="quitMask" hidden>
+  <div class="quit-dialog" role="dialog" aria-modal="true" aria-labelledby="quitTitle">
+    <h2 id="quitTitle">还有操作正在运行</h2>
+    <p id="quitText"></p>
+    <div class="row">
+      <button class="btn" id="quitCancel">取消</button>
+      <button class="btn danger" id="quitConfirm">仍然退出</button>
+    </div>
+  </div>
+</div>
 
 <script>
 const TOKEN = new URLSearchParams(location.search).get("token");
 const H = {"X-Token": TOKEN, "Content-Type": "application/json"};
 const $ = id => document.getElementById(id);
 const STATUS = {READY:"就绪",PENDING:"等待依赖",ASSIGNED:"已分配",RUNNING:"开发中",TESTING:"测试中",REVIEWING:"审核中",
-  REWORK:"返工",MERGE_QUEUED:"待合并",MERGED:"已合并",COMPLETED:"完成",BLOCKED:"阻塞",FAILED:"失败"};
+  REWORK:"返工",MERGE_QUEUED:"待合并",MERGED:"已合并",COMPLETED:"完成",BLOCKED:"阻塞",FAILED:"失败",
+  CANCELLED:"已关闭"};
 const JOBST = {running:"进行中",succeeded:"完成",failed:"失败",stopped:"已停止"};
 const finishedSeen = new Set();
 let ov = {projects:[], problems:[]}, current = localStorage.getItem("aidt.project") || "", jobId = null, since = 0, jobsCache = [];
@@ -260,22 +276,16 @@ function renderDetail(){
   req.oninput = () => localStorage.setItem("aidt.req."+current, req.value);
   box.append(el("div",{class:"card"}, el("h3",{},"① 写需求，让 Manager 和 Architect 规划"), req,
     el("div",{class:"row",style:"margin-top:10px"},
-      el("button",{class:"btn",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,save:false})},"预览规划（不保存）"),
       el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>{ if(confirm("保存这次规划生成的任务？")) start("plan",{project:p.id,request:req.value,save:true}); }},"规划并保存任务")),
-    el("div",{class:"hint"},"规划会调用 Manager 和 Architect 模型；预览只看结果，不写入任务。")));
+    el("div",{class:"hint"},"规划会调用 Manager 和 Architect 模型，并把任务写入看板。")));
 
   box.append(el("div",{class:"card"}, el("h3",{},"② 开发"),
-    el("div",{class:"steps"},
-      el("div",{class:"step"},el("b",{},"试运行"),el("p",{},"只演练调度，不改任何代码"),
-        el("button",{class:"btn",disabled:running?"":null,onclick:()=>start("run",{project:p.id,mode:"dry"})},"开始")),
-      el("div",{class:"step"},el("b",{},"正式开发"),el("p",{},"OpenCode 在独立 worktree 写代码，测试、审核后合并到集成分支"),
-        el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>{ if(confirm("开始正式开发？两个 Developer 会并行工作，main 分支不会被改动。")) start("run",{project:p.id,mode:"opencode"}); }},"开始")),
-      el("div",{class:"step"},el("b",{},"合并队列"),el("p",{},"手动处理待合并的任务"),
-        el("button",{class:"btn",disabled:running?"":null,onclick:()=>start("merge",{project:p.id})},"处理")),
-      el("div",{class:"step"},el("b",{},"恢复"),el("p",{},"崩溃或停止后，把超时任务放回就绪"),
-        el("button",{class:"btn",onclick:()=>start("recover")},"恢复")),
-      el("div",{class:"step"},el("b",{},"重试阻塞任务"),el("p",{},"重试用完的任务重新排队，再点正式开发"),
-        el("button",{class:"btn",disabled:running?"":null,onclick:()=>{ if(confirm("把阻塞的任务重新排队？")) start("retry_blocked",{project:p.id}); }},"重试"))),
+    el("div",{class:"row"},
+      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>{ if(confirm("开始正式开发？两个 Developer 会并行工作，main 分支不会被改动。")) start("run",{project:p.id,mode:"opencode"}); }},"开始正式开发"),
+      el("button",{class:"btn",disabled:running?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"),
+      el("button",{class:"btn",onclick:()=>start("recover")},"恢复中断任务"),
+      el("button",{class:"btn",disabled:running?"":null,onclick:()=>{ if(confirm("把阻塞的任务重新排队？")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务")),
+    el("div",{class:"hint"},"OpenCode 在独立 worktree 写代码，测试、审核后合并到集成分支；main 不会被改动。"),
     running ? el("div",{class:"hint"},"这个项目正在执行操作，结束或停止后才能开始新的。") : ""));
 
   box.append(acceptanceCard(p, running));
@@ -385,14 +395,43 @@ async function pollLog(){
 }
 
 // ---------- quit
+function askQuit(running, labels=[]){
+  return new Promise(resolve => {
+    const mask=$("quitMask"), ok=$("quitConfirm"), cancel=$("quitCancel");
+    const detail = labels.length ? `（${labels.join("、")}）` : "";
+    $("quitText").textContent = `还有 ${running} 个操作正在运行${detail}。内部的经理、架构师、开发或审核角色可能仍在工作，退出会立即停止它们。确定关闭吗？`;
+    mask.hidden = false;
+    cancel.focus();
+    const finish = (v) => {
+      mask.hidden = true;
+      ok.onclick = null; cancel.onclick = null;
+      document.removeEventListener("keydown", onKey);
+      resolve(v);
+    };
+    const onKey = (e) => { if(e.key === "Escape") finish(false); };
+    ok.onclick = () => finish(true);
+    cancel.onclick = () => finish(false);
+    document.addEventListener("keydown", onKey);
+  });
+}
+
 $("quit").onclick = async () => {
-  try { await api("/api/shutdown",{}); }
-  catch(e){
-    if(e.status===409){ if(!confirm(`还有 ${e.data.running} 个操作在进行，退出会停止它们。确定退出？`)) return;
-      await api("/api/shutdown",{force:true}); }
-    else { toast(e.message); return; }
+  const runningJobs = (jobsCache || []).filter(j => j.status === "running");
+  if(runningJobs.length){
+    if(!await askQuit(runningJobs.length, runningJobs.map(j => j.label).filter(Boolean))) return;
+    try { await api("/api/shutdown", {force:true}); }
+    catch(e){ toast(e.message); return; }
+  } else {
+    try { await api("/api/shutdown", {}); }
+    catch(e){
+      if(e.status === 409){
+        if(!await askQuit(e.data.running)) return;
+        try { await api("/api/shutdown", {force:true}); }
+        catch(e2){ toast(e2.message); return; }
+      } else { toast(e.message); return; }
+    }
   }
-  document.body.innerHTML = "<div class='bye'><h2>AI Dev Team 已退出</h2><p>可以关闭这个标签页。下次双击 App 再打开。</p></div>";
+  document.body.replaceChildren();
 };
 
 

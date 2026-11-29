@@ -239,7 +239,10 @@ def run(project_id: str,
         review: bool | None = typer.Option(
             None, "--review/--no-review",
             help="Test gate + independent Reviewer + merge queue after each task "
-                 "(default: on with --opencode, off with --dry-run).")):
+                 "(default: on with --opencode, off with --dry-run)."),
+        all_tasks: bool = typer.Option(
+            False, "--all-tasks",
+            help="Run every READY task in the project, not only the latest plan.")):
     """Dispatch READY tasks to developer-a / developer-b (max 2 concurrent)."""
     from .executors import DryRunExecutor
     from .scheduler import DurableScheduler, WorkerSpec
@@ -292,20 +295,35 @@ def run(project_id: str,
             for tid, st in resume_stuck(repo, project_id, pipeline, merger).items():
                 print(f"resumed {tid} -> {st}")
             on_testing = review_then_merge(pipeline, merger)
+    latest = None if all_tasks else repo.latest_plan(project_id)
+    scope_ids = latest["task_ids"] if latest else None
+    if scope_ids is not None:
+        print(f"Scoped to latest plan {latest['id'][:8]}: {len(scope_ids)} task(s)")
     sched = DurableScheduler(
         repo, executor, devs, workspace_fn, on_testing=on_testing,
         routing=reg.developer_routing,
         max_concurrency=min(reg.defaults.max_concurrency, len(devs)),
         lease_seconds=reg.defaults.lease_seconds,
-        timeout_seconds=settings.command_timeout_seconds, project_id=project_id)
-    report = asyncio.run(sched.run_until_idle())
+        timeout_seconds=settings.command_timeout_seconds, project_id=project_id,
+        task_ids=scope_ids)
+    try:
+        report = asyncio.run(sched.run_until_idle())
+    finally:
+        # Stopped/interrupted: hand our leases back at once instead of waiting out
+        # the lease timeout (a killed process is covered by the pid liveness check).
+        stopped = repo.release_process_leases()
+        if stopped:
+            print(f"Leases released on stop: {', '.join(stopped)}")
     if report.recovered:
         print(f"Recovered after restart: {', '.join(report.recovered)}")
     for tid, worker in report.claimed:
         print(f"{worker:<12} {tid:<28} -> {report.outcomes.get(tid, '?')}")
     print(f"Peak concurrency: {report.peak_concurrency}")
     counts: dict[str, int] = {}
+    active = set(scope_ids) if scope_ids is not None else None
     for t in repo.list_tasks(project_id):
+        if active is not None and t["id"] not in active:
+            continue
         counts[t["status"]] = counts.get(t["status"], 0) + 1
     print("Status: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
     if counts.get("BLOCKED"):

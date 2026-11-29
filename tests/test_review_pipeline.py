@@ -87,6 +87,7 @@ def test_failing_tests_go_to_rework_with_output(repo, ws, tmp_path):
     assert pipeline(repo, ws, tmp_path).process("T1") == S.READY
     notes = repo.rework_notes("T1")
     assert "failed" in notes[0] and "test_add" in notes[0]
+    assert "[测试未通过]" in notes[0]                # source tag: distinguishable from review REWORK
     assert repo.reviews("T1") == []                    # reviewer never called
 
 
@@ -98,7 +99,9 @@ def test_empty_diff_is_rework(repo, ws, tmp_path, monkeypatch):
     git(ws, "checkout", "-q", "task/T1")
     make_task(repo)
     assert pipeline(repo, ws, tmp_path).process("T1") == S.READY
-    assert "No code changes" in repo.rework_notes("T1")[0]
+    note = repo.rework_notes("T1")[0]
+    assert "No code changes" in note
+    assert "[空改动]" in note                  # not mislabeled as 测试未通过
 
 
 def test_pass_in_separate_process_enters_merge_queue(repo, ws, tmp_path, monkeypatch):
@@ -117,9 +120,9 @@ def test_reviewer_rework_then_fix_then_pass(repo, ws, tmp_path, monkeypatch):
         tmp_path, verdict="REWORK", score=50, required_fixes=["add type hints"])))
     p = pipeline(repo, ws, tmp_path)
     assert p.process("T1") == S.READY
-    assert repo.rework_notes("T1") == ["[attempt 1] add type hints"]
+    assert repo.rework_notes("T1") == ["[attempt 1][审核打回] add type hints"]
     c = repo.claim_next("developer-b", "m", 60)
-    assert c.rework_notes == ["[attempt 1] add type hints"]
+    assert c.rework_notes == ["[attempt 1][审核打回] add type hints"]
     repo.mark_running(c)
     repo.finish_execution(c, success=True, exit_code=0)
     monkeypatch.setenv("AI_DEV_TEAM_REVIEW_FAKE", str(verdict_file(tmp_path)))

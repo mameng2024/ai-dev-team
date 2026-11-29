@@ -70,7 +70,8 @@ def test_rework_carries_fixes_and_is_bounded(repo):
         to_reviewing(repo, "t1")
         assert repo.apply_review(review("t1", "REWORK", [f"fix {attempt}"])) == S.READY
     claim = to_reviewing(repo, "t1")
-    assert claim.rework_notes == ["[attempt 1] fix 0", "[attempt 2] fix 1", "[attempt 3] fix 2"]
+    assert claim.rework_notes == ["[attempt 1][审核打回] fix 0", "[attempt 2][审核打回] fix 1",
+                                  "[attempt 3][审核打回] fix 2"]
     assert claim.attempt == 4
     assert repo.apply_review(review("t1", "REWORK", ["fix 3"])) == S.BLOCKED
     assert any(e["event_type"] == "MANAGER_REPLAN" for e in repo.events("t1"))

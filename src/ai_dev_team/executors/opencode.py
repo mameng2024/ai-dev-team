@@ -69,6 +69,10 @@ def build_prompt(task: TaskSpec, rework_notes: list[str] | None) -> str:
         "You are a software development worker. Implement only this task.\n"
         f"Task ID: {task.id}\nTitle: {task.title}\n\n{task.description}\n\n"
         f"Acceptance criteria:\n{criteria}\n\n{fixes}"
+        "You MUST use the edit/write tools to change the files in this workspace. "
+        "The orchestrator checks git diff after you finish: a reply that only describes "
+        "or plans changes is rejected as an empty diff. Do not stop until the code and "
+        "tests are written.\n\n"
         "Rules: work only inside the current directory. Respect the existing architecture. "
         "Add or update tests that prove each acceptance criterion; never delete or weaken "
         "existing tests. Do not read secrets. Do not commit, merge, push, rebase or switch "
@@ -102,6 +106,10 @@ class OpenCodeExecutor:
             cmd += ["--model", self.model_map.get(model, model)]
         if caps.has("--standalone"):
             cmd.append("--standalone")
+        # The CLI may default to a read-only/plan agent.  Be explicit: the Developer
+        # must run the build agent that can edit files.
+        if caps.has("--agent"):
+            cmd += ["--agent", "build"]
         if self.auto_approve and caps.has("--auto"):
             cmd.append("--auto")
         if caps.has("--archived"):
@@ -118,7 +126,10 @@ class OpenCodeExecutor:
         started = datetime.now(UTC)
         prompt = build_prompt(task, rework_notes)
         cmd = await asyncio.to_thread(self.command, model, prompt, workspace)
-        env = {**os.environ, **self.extra_env}
+        # cwd= alone does not update the inherited PWD.  OpenCode can resolve its
+        # project root from PWD, which would make it edit the main checkout instead
+        # of this task's worktree.  Pin PWD to the worktree explicitly.
+        env = {**os.environ, **self.extra_env, "PWD": str(workspace)}
         proc = await asyncio.create_subprocess_exec(
             *cmd, cwd=str(workspace), env=env, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,

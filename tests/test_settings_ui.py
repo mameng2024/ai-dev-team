@@ -185,7 +185,8 @@ def test_model_test_button_zhipu(monkeypatch):
     assert seen["api_base"] == "https://open.bigmodel.cn/api/paas/v4"
 
 
-def test_developer_routing_by_complexity(repo):
+def test_developer_main_model_comes_first(repo):
+    """The Agent card's 主模型 is the model a normal run starts with."""
     from ai_dev_team.executors import DryRunExecutor
     s = DurableScheduler(repo, DryRunExecutor(0), [WorkerSpec("developer-a", "flash")],
                          lambda c: Path("."), routing={"simple": "s-model", "complex": "c-model"})
@@ -194,9 +195,12 @@ def test_developer_routing_by_complexity(repo):
     def t(caps):
         return TaskSpec(id="x", project_id="p", title="t", description="d",
                         acceptance_criteria=["c"], required_capabilities=caps)
-    assert s.model_for(t(["complex"]), w) == "c-model"
-    assert s.model_for(t(["simple"]), w) == "s-model"
+    assert s.model_for(t(["complex"]), w) == "flash"
+    assert s.model_for(t(["simple"]), w) == "flash"
     assert s.model_for(t([]), w) == "flash"
+    # Compatibility for an old worker entry that has no main model.
+    assert s.model_for(t(["complex"]), WorkerSpec("developer-old", None)) == "c-model"
+    assert s.model_for(t(["simple"]), WorkerSpec("developer-old", None)) == "s-model"
 
 
 def test_dashboard_api(tmp_path, repo):
@@ -207,9 +211,23 @@ def test_dashboard_api(tmp_path, repo):
                               acceptance_criteria=["c"], dependencies=["p1:T1"]))
     repo.promote_ready()
     repo.record_usage("deepseek/deepseek-v4-pro", 100, 20, "OK", "p1:T1")
+    repo.start_call(role="developer-a", kind="opencode",
+                    model="openrouter/nvidia/nemotron-3.5-super-vl:free",
+                    task_id="p1:T1", project_id="p1")
     cfg = tmp_path / "agents.yaml"
     shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, TOKEN, repo.db.path))
+
+    class FakeJobs:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def list(self):
+            return self.rows
+
+    fake = FakeJobs([{"id": "run1", "kind": "run", "project": "p1",
+                      "label": "正式开发", "status": "running",
+                      "started": 0.0, "finished": None}])
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, TOKEN, repo.db.path, jobs=fake))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_port}"
     try:
@@ -220,6 +238,14 @@ def test_dashboard_api(tmp_path, repo):
         assert {t["id"]: t["depends_on"] for t in d["tasks"]}["p1:T2"] == "p1:T1"
         assert d["usage"][0]["input_tokens"] == 100
         assert any(e["event_type"] == "TASK_CREATED" for e in d["events"])
+        assert d["run"]["id"] == "run1" and d["runs"][0]["id"] == "run1"
+        assert d["active"][0]["model"] == "openrouter/nvidia/nemotron-3.5-super-vl:free"
+        assert {t["id"]: t["active_model"] for t in d["tasks"]}["p1:T1"] == (
+            "openrouter/nvidia/nemotron-3.5-super-vl:free")
+        fake.rows = []  # a fresh app has no in-memory runs: the board must show zero
+        zero = json.loads(call(base, "/api/dashboard?project=p1")[1])
+        assert zero["counts"] == {} and zero["tasks"] == [] and zero["runs"] == []
+        assert zero["active"] == []
     finally:
         srv.shutdown()
 

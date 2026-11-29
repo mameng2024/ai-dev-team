@@ -125,3 +125,53 @@ def test_unified_page_end_to_end(tmp_path, monkeypatch):
     assert st == 200
     t.join(5)
     assert not t.is_alive()
+
+
+def test_shutdown_closes_desktop_window(tmp_path):
+    """The desktop app must close its native window, not leave a dead page behind."""
+    cfg = tmp_path / "agents.yaml"
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
+    called = threading.Event()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0),
+                              make_handler(cfg, TOKEN, None, on_shutdown=called.set))
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        st, _ = call(base, "/api/shutdown", {})
+        assert st == 200
+        assert called.wait(5)
+        t.join(5)
+        assert not t.is_alive()
+    finally:
+        srv.server_close()
+
+
+def test_server_start_recovers_dead_workers_tasks(tmp_path, monkeypatch):
+    """App restart must show 开发中 tasks back to 就绪 at once, not after lease expiry."""
+    cfg = tmp_path / "agents.yaml"
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
+    db = tmp_path / "db.sqlite3"
+    from ai_dev_team.db import Database
+    from ai_dev_team.domain import TaskSpec
+    from ai_dev_team.domain import TaskStatus as S
+    from ai_dev_team.repository import TaskRepository
+    from ai_dev_team.settings_server import start_server
+
+    database = Database(db)
+    database.initialize()
+    repo = TaskRepository(database)
+    repo.create_project("p1", "demo", str(tmp_path))
+    repo.register_agent("developer-a", "DEVELOPER")
+    repo.create_tasks([TaskSpec(id="p1:T1", project_id="p1", title="t", description="d",
+                                acceptance_criteria=["ok"])])
+    repo.promote_ready()
+    claim = repo.claim_next("developer-a", "m", 3600)   # worker dies holding the lease
+    repo.mark_running(claim)
+
+    monkeypatch.setattr("ai_dev_team.repository._pid_alive", lambda pid: False)
+    server, _url, _jobs = start_server(cfg, port=0, db_path=db)
+    try:
+        assert repo.status_of("p1:T1") == S.READY       # recovered on startup
+    finally:
+        server.server_close()                            # never served: no shutdown() wait

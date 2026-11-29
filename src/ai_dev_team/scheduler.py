@@ -68,7 +68,8 @@ class DurableScheduler:
                  max_concurrency: int = 2, lease_seconds: int = 900,
                  heartbeat_seconds: float | None = None, timeout_seconds: int = 1800,
                  poll_seconds: float = 0.2, on_testing: OnTesting | None = None,
-                 project_id: str | None = None, routing: dict[str, str] | None = None):
+                 project_id: str | None = None, routing: dict[str, str] | None = None,
+                 task_ids: list[str] | None = None):
         if not workers:
             raise ValueError("at least one developer worker is required")
         self.repo = repo
@@ -83,6 +84,9 @@ class DurableScheduler:
         self.on_testing = on_testing
         self.project_id = project_id
         self.routing = routing or {}
+        # Only run the task batch from the latest plan.  Without this, reopening a
+        # project re-claims every old READY task, whose code is often already merged.
+        self.task_ids = list(dict.fromkeys(task_ids)) if task_ids is not None else None
         self._active = 0      # executions currently holding a semaphore slot
         self._inflight = 0    # claims not yet fully handled (incl. post-execution pipeline)
         self.report = RunReport()
@@ -96,10 +100,10 @@ class DurableScheduler:
     async def _worker_loop(self, worker: WorkerSpec, max_idle_polls: int) -> None:
         idle = 0
         while idle < max_idle_polls:
-            self.repo.promote_ready(self.project_id)
+            self.repo.promote_ready(self.project_id, task_ids=self.task_ids)
             claim = await asyncio.to_thread(
                 self.repo.claim_next, worker.id, worker.model, self.lease_seconds,
-                self.project_id)
+                self.project_id, self.task_ids)
             if claim is None:
                 if self._has_inflight():
                     idle = 0
@@ -116,12 +120,18 @@ class DurableScheduler:
                 self._inflight -= 1
 
     def model_for(self, task: TaskSpec, worker: WorkerSpec) -> str:
-        """developer_routing[complexity] when the Architect tagged the task, else the
-        worker's own model."""
+        """The agent's own main model first; routing only fills a missing model.
+
+        The settings page calls this field "主模型", so it must be the model a
+        normal run actually starts with. Complexity routing is retained for old
+        configs where a worker has no model of its own.
+        """
+        if worker.model:
+            return worker.model
         for level in ("complex", "simple"):
             if level in task.required_capabilities and self.routing.get(level):
                 return self.routing[level]
-        return worker.model or ""
+        return ""
 
     def _has_inflight(self) -> bool:
         # Another worker is still executing: its result may unlock dependent tasks.

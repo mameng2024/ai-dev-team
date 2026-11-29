@@ -121,6 +121,22 @@ def _init_db() -> None:
         print(f"init skipped: {exc}", file=sys.stderr)
 
 
+def _close_window() -> None:
+    """Close the native window after the page asks the server to shut down.
+
+    Browser mode has no pywebview window; there is nothing to close then.
+    """
+    try:
+        import webview  # pywebview
+    except ImportError:
+        return
+    for window in list(getattr(webview, "windows", ())):
+        try:
+            window.destroy()
+        except Exception as exc:  # noqa: BLE001 - the process is quitting anyway
+            print(f"close window failed: {exc}", file=sys.stderr)
+
+
 def _open_window(url: str) -> bool:
     """Show the page in a native window; False when no webview backend works."""
     try:
@@ -173,7 +189,8 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = Settings.load()
     server, url, jobs = start_server(settings.config_path, port=8765,
-                                     db_path=settings.database_path)
+                                     db_path=settings.database_path,
+                                     on_shutdown=_close_window)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 

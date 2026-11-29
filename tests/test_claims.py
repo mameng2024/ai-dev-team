@@ -1,3 +1,4 @@
+import os
 import threading
 import time
 
@@ -47,6 +48,29 @@ def test_concurrent_claims_never_double_assign(repo, tmp_path):
     assert len(ids) == len(set(ids))
 
 
+def test_claim_and_promote_scope_to_plan(repo):
+    repo.create_tasks([TaskSpec(id=f"t{i}", project_id="p1", title=f"t{i}", description="x",
+                                acceptance_criteria=["ok"]) for i in range(3)])
+    assert repo.promote_ready("p1", task_ids=["t1"]) == ["t1"]
+    assert repo.status_of("t0") == S.PENDING
+    assert repo.status_of("t2") == S.PENDING
+    claim = repo.claim_next("developer-a", "m", 60, "p1", ["t1"])
+    assert claim is not None and claim.task.id == "t1"
+    assert repo.claim_next("developer-b", "m", 60, "p1", ["t1"]) is None
+    assert repo.claim_next("developer-b", "m", 60, "p1", []) is None
+
+
+def test_new_plan_cancels_previous_unfinished_tasks(repo):
+    repo.create_tasks([TaskSpec(id=f"t{i}", project_id="p1", title=f"t{i}", description="x",
+                                acceptance_criteria=["ok"]) for i in range(2)])
+    repo.save_plan("p1", "new request", {"tasks": []}, ["t1"])
+    assert repo.status_of("t0") == S.CANCELLED
+    assert repo.status_of("t1") == S.PENDING
+    assert repo.promote_ready("p1", task_ids=["t1"]) == ["t1"]
+    assert repo.claim_next("developer-a", "m", 60, "p1", ["t0"]) is None
+    assert repo.claim_next("developer-a", "m", 60, "p1", ["t1"]).task.id == "t1"
+
+
 def test_worker_holds_one_task_at_a_time(repo):
     make(repo, 3)
     assert repo.claim_next("developer-a", "m", 60) is not None
@@ -84,3 +108,35 @@ def test_restart_recovery_on_existing_db(repo):
     fresh.db.initialize()                             # idempotent migration
     assert fresh.recover_expired_leases() == [c.task.id]
     assert {t["status"] for t in fresh.list_tasks()} == {"READY"}
+
+
+def test_dead_worker_lease_recovered_before_expiry(repo, monkeypatch):
+    """A killed run must not leave a task 开发中 until the lease times out."""
+    make(repo, 1)
+    c = repo.claim_next("developer-a", "m", 3600)          # lease valid for an hour
+    repo.mark_running(c)
+    assert repo.recover_expired_leases(now=time.time()) == []   # worker still alive
+    monkeypatch.setattr("ai_dev_team.repository._pid_alive", lambda pid: False)
+    assert repo.recover_expired_leases() == [c.task.id]     # worker gone: back to READY now
+    assert repo.status_of("t0") == S.READY
+    assert repo.get_task("t0")["retry_count"] == 0           # not a rework attempt
+    with pytest.raises(TransitionError):                     # zombie worker returns
+        repo.finish_execution(c, success=True, exit_code=0)
+
+
+def test_release_process_leases_hands_back_own_claims(repo):
+    """Graceful stop: the run process returns its own claims at once."""
+    make(repo, 2)
+    c1 = repo.claim_next("developer-a", "m", 3600)
+    repo.claim_next("developer-b", "m", 3600)
+    assert sorted(repo.release_process_leases()) == ["t0", "t1"]
+    assert {t["status"] for t in repo.list_tasks()} == {"READY"}
+    with pytest.raises(TransitionError):
+        repo.finish_execution(c1, success=True, exit_code=0)
+
+
+def test_release_process_leases_spares_other_workers(repo):
+    make(repo, 1)
+    repo.claim_next("developer-a", "m", 3600)
+    assert repo.release_process_leases(pid=os.getpid() + 12345) == []  # another process
+    assert repo.status_of("t0") == S.ASSIGNED

@@ -60,10 +60,14 @@ class ReviewPipeline:
         markers = diff.conflict_markers
         if markers:
             return self.repo.fail_tests(task_id, [
-                "Unresolved merge conflict markers remain in: " + ", ".join(markers)])
+                "Unresolved merge conflict markers remain in: " + ", ".join(markers)],
+                source="合并冲突", reason="conflict markers left")
         if diff.empty:
             return self.repo.fail_tests(task_id, [
-                "No code changes were found in the workspace; implement the task."])
+                ("No code changes were found in the workspace; implement the task."
+                 "（没有任何代码改动才被打回。常见原因：模型被限流/报错后会话直接结束，"
+                 "或误以为任务已完成——请真正动手写代码）")],
+                source="空改动", reason="empty diff")
         self.repo.start_review(task_id)
         return self._review(task_id, report=report, diff=diff)
 
@@ -112,8 +116,10 @@ class ReviewPipeline:
         if start is None:
             return None
         try:
+            task = self.repo.get_task(task_id)
             return start(role="reviewer", kind="llm", model=self._reviewer_model(),
-                         task_id=task_id, input_text=self.LIVE_NOTE)
+                         task_id=task_id, project_id=task.get("project_id"),
+                         input_text=self.LIVE_NOTE)
         except Exception as exc:  # noqa: BLE001 - the live view must never block a review
             log.warning("%s: could not record review start: %s", task_id, exc)
             return None

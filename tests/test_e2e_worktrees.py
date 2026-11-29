@@ -12,7 +12,7 @@ import pytest
 
 from ai_dev_team.domain import TaskSpec
 from ai_dev_team.domain import TaskStatus as S
-from ai_dev_team.executors.opencode import OpenCodeExecutor, probe
+from ai_dev_team.executors.opencode import OpenCodeExecutor, build_prompt, probe
 from ai_dev_team.merger import MergeQueue
 from ai_dev_team.pipeline import ReviewPipeline, review_then_merge
 from ai_dev_team.reviewer import Reviewer
@@ -110,10 +110,18 @@ def test_probe_and_command_flags(tmp_path):
     cmd = ex.command("a/b", "PROMPT", tmp_path)
     assert cmd[:4] == [str(FAKE), "run", "--model", "a/b-oc"]
     assert "--standalone" in cmd and "--auto" in cmd and "--dir" not in cmd
+    assert cmd[cmd.index("--agent") + 1] == "build"
     assert cmd[-1] == "PROMPT"
     assert "--auto" not in OpenCodeExecutor(str(FAKE), caps=caps, auto_approve=False) \
         .command("a/b", "P", tmp_path)
     assert probe(str(tmp_path / "missing")).error
+
+
+def test_prompt_requires_real_edits():
+    task = TaskSpec(id="T1", project_id="p", title="Add x", description="Write x.py")
+    prompt = build_prompt(task, None)
+    assert "MUST use the edit/write tools" in prompt
+    assert "empty diff" in prompt
 
 
 def test_full_run_two_parallel_then_dependent(env):
@@ -166,6 +174,8 @@ def test_merge_conflict_goes_back_with_markers_and_is_resolved(env):
     run_all(env)
     assert repo.status_of("p1:T1") == S.COMPLETED
     assert repo.status_of("p1:T2") == S.COMPLETED
+    log = oc_log(env)
+    assert log and all(e["pwd"] == e["cwd"] for e in log)
     notes = repo.rework_notes("p1:T2")
     assert any("Merge conflict" in n and "shared.py" in n for n in notes)
     attempts = [e for e in oc_log(env) if e["task"] == "p1:T2"]

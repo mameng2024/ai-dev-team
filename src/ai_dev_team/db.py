@@ -8,6 +8,7 @@ SCHEMA_VERSION = 5
 MIGRATIONS_V2 = [
     ("tasks", "lease_owner", "TEXT"),
     ("tasks", "lease_expires_at", "REAL"),
+    ("tasks", "lease_pid", "INTEGER"),
     ("tasks", "rework_notes_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("tasks", "last_error", "TEXT"),
     ("executions", "status", "TEXT NOT NULL DEFAULT 'ACTIVE'"),
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     commit_sha TEXT,
     lease_owner TEXT,
     lease_expires_at REAL,
+    lease_pid INTEGER,
     rework_notes_json TEXT NOT NULL DEFAULT '[]',
     last_error TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,

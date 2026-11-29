@@ -249,6 +249,45 @@ def overview(config_path: Path, db_path: Path | None) -> dict:
             "platform": sys.platform}
 
 
+RUN_KINDS = ("plan", "run")
+
+
+def _utc(ts: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts))
+
+
+def run_dashboard(repo, jobs, project_id: str | None = None,
+                  run_id: str | None = None) -> dict:
+    """A board scoped to the latest plan/run started in this app session.
+
+    The job list lives in memory, so a fresh app shows zeros until the first run;
+    older runs stay available through the history picker.
+    """
+    runs = [dict(j) for j in jobs.list()
+            if j.get("kind") in RUN_KINDS and (not project_id or j.get("project") == project_id)]
+    runs.sort(key=lambda j: j.get("started") or 0, reverse=True)
+    selected = next((j for j in runs if j.get("id") == run_id), runs[0] if runs else None)
+    if selected is None:
+        snap = repo.dashboard(project_id)
+        snap.update({"tasks": [], "counts": {}, "events": [], "usage": [],
+                     "active": [], "runs": [], "run": None, "window": None})
+        return snap
+    run_project = selected.get("project") or project_id
+    end = selected.get("finished") or time.time()
+    ids = set(repo.task_ids_touched(run_project, selected.get("started") or 0, end))
+    if selected.get("kind") == "run" and run_project:
+        plan = repo.latest_plan(run_project, before=selected.get("started") or 0)
+        if plan:
+            ids.update(plan["task_ids"])
+    since, until = _utc(selected.get("started") or 0), _utc(end + 1)
+    snap = repo.dashboard(run_project, task_ids=sorted(ids), since=since, until=until)
+    run = {**selected, "started_iso": since, "finished_iso": None if not selected.get("finished")
+           else _utc(selected["finished"])}
+    snap.update({"runs": runs[:12], "run": run,
+                 "window": {"since": since, "until": until}})
+    return snap
+
+
 def _acceptance(repo, project: dict, repo_ok: bool) -> dict:
     from .acceptance import state
     from .worktrees import GitError, WorktreeManager
@@ -315,7 +354,7 @@ def pick_folder() -> str | None:
 
 
 def make_handler(config_path: Path, token: str, db_path: Path | None = None,
-                 jobs=None):
+                 jobs=None, on_shutdown=None):
     from .jobs import JobError, JobManager
 
     files = resources.files("ai_dev_team")
@@ -391,12 +430,15 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
             if route == "/api/dashboard":
                 if db_path is None or not Path(db_path).exists():
                     return self._send(200, {"projects": [], "tasks": [], "counts": {},
-                                            "events": [], "usage": [],
+                                            "events": [], "usage": [], "active": [],
+                                            "runs": [], "run": None,
                                             "note": "database not initialised (ai-dev-team init)"})
                 from .db import Database
                 from .repository import TaskRepository
                 project = (q.get("project") or [None])[0] or None
-                return self._send(200, TaskRepository(Database(Path(db_path))).dashboard(project))
+                run_id = (q.get("run") or [None])[0] or None
+                return self._send(200, run_dashboard(
+                    TaskRepository(Database(Path(db_path))), jobs, project, run_id))
             if route == "/api/calls" or route.startswith("/api/calls/"):
                 return self._calls(route, q)
             if route == "/api/flow":
@@ -432,7 +474,9 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 if route == "/api/calls":
                     return self._send(200, {"calls": repo.model_calls(
                         (q.get("project") or [None])[0] or None,
-                        (q.get("task") or [None])[0] or None)})
+                        (q.get("task") or [None])[0] or None,
+                        since=(q.get("since") or [None])[0] or None,
+                        until=(q.get("until") or [None])[0] or None)})
                 tail = route.rsplit("/", 1)[-1]
                 call = repo.model_call(int(tail)) if tail.isdigit() else None
             except sqlite3.OperationalError:  # database from before v0.7: no call log yet
@@ -458,9 +502,21 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     if jobs.running() and not body.get("force"):
                         return self._send(409, {"error": "还有操作在进行",
                                                 "running": len(jobs.running())})
-                    jobs.stop_all()
-                    threading.Thread(target=self.server.shutdown, daemon=True).start()
-                    return self._send(200, {"ok": True})
+                    # Reply first: stopping jobs can take seconds, and the page
+                    # must not wait for it. The caller of serve_forever() (desktop
+                    # main / serve) stops the jobs after the server exits.
+                    self._send(200, {"ok": True})
+
+                    def shutdown() -> None:
+                        if on_shutdown is not None:
+                            try:
+                                on_shutdown()
+                            except Exception as exc:  # noqa: BLE001 - closing the window is best-effort
+                                print(f"shutdown callback failed: {exc}", file=sys.stderr)
+                        self.server.shutdown()
+
+                    threading.Thread(target=shutdown, daemon=True).start()
+                    return
                 if route == "/api/validate":
                     errors, warnings = check(body["config"])
                     return self._send(200, {"errors": errors, "warnings": warnings})
@@ -490,7 +546,8 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
     return Handler
 
 
-def start_server(config_path: Path, port: int = 8765, db_path: Path | None = None):
+def start_server(config_path: Path, port: int = 8765, db_path: Path | None = None,
+                 on_shutdown=None):
     """Bind the local page and return (server, url, jobs) without blocking.
 
     The caller runs ``server.serve_forever()`` (in a thread for the desktop app) and
@@ -498,9 +555,19 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
     """
     from .jobs import JobManager
 
+    if db_path is not None and Path(db_path).exists():
+        # Startup: reclaim tasks whose worker process is gone (app quit/crash/stopped
+        # run) so they show READY at once instead of "开发中" until the lease expires.
+        from .db import Database
+        from .repository import TaskRepository
+        try:
+            TaskRepository(Database(Path(db_path))).recover_expired_leases()
+        except Exception as exc:  # noqa: BLE001 - a recovery problem must not block the page
+            print(f"lease recovery skipped: {exc}", file=sys.stderr)
+
     token = pysecrets.token_urlsafe(24)
     jobs = JobManager()
-    handler = make_handler(config_path, token, db_path, jobs)
+    handler = make_handler(config_path, token, db_path, jobs, on_shutdown=on_shutdown)
     server = None
     for candidate in [port, *range(port + 1, port + 11)] if port else [0]:
         try:
