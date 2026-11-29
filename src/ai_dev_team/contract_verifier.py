@@ -169,7 +169,8 @@ class ContractVerifier:
             extra = sorted({f for f in diff_files if f not in allowed})
             checks.append(ContractCheck(
                 name="changed-files-scope", kind="scope", passed=not extra,
-                detail=("outside owned files: " + ", ".join(extra)) if extra else "",
+                detail=("outside owned files: " + ", ".join(extra) +
+                        "; delete them or add them to the task's owned files") if extra else "",
             ))
         passed = all(c.passed for c in checks)
         return ContractReport(task_id=task.id, passed=passed, checks=checks)

@@ -131,6 +131,17 @@ def test_prompt_requires_real_edits():
     assert "empty diff" in prompt
 
 
+def test_prompt_restricts_changes_to_owned_files():
+    task = TaskSpec(id="T1", project_id="p", title="Add readability", description="d",
+                    owned_files=["textstats/readability.py"])
+    prompt = build_prompt(task, None)
+    assert "Allowed files for this task" in prompt
+    assert "textstats/readability.py" in prompt
+    assert "Modify ONLY those files" in prompt
+    assert "Do not create a second test file with another name" in prompt
+    assert "Add or update tests that prove" not in prompt
+
+
 def test_full_run_two_parallel_then_dependent(env):
     repo = env["repo"]
     plan(env, {

@@ -177,7 +177,9 @@ def test_verifier_rejects_changes_outside_owned_files(tmp_path):
     report = ContractVerifier().verify_task(ws, spec, contract,
                                             diff_files=["calc.py", "extra.py"])
     assert not report.passed
-    assert any(c.kind == "scope" and not c.passed for c in report.checks)
+    scope = next(c for c in report.checks if c.kind == "scope" and not c.passed)
+    assert "extra.py" in scope.detail
+    assert "add them to the task's owned files" in scope.detail
 
 
 def test_reviewer_sees_contract_and_cannot_pass_a_failed_check():

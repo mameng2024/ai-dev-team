@@ -65,17 +65,30 @@ def build_prompt(task: TaskSpec, rework_notes: list[str] | None) -> str:
         fixes = ("Required fixes from earlier attempts (tests, Reviewer or merge). The latest "
                  "attempt is last; all must be resolved:\n"
                  + "\n".join(f"- {n}" for n in rework_notes) + "\n\n")
+    owned = list(task.owned_files) or list(task.contract_refs)
+    if owned:
+        scope = (
+            "Allowed files for this task (the contract rejects every other path):\n"
+            + "\n".join(f"- {path}" for path in owned)
+            + "\n\nModify ONLY those files. Do not create a second test file with another name. "
+            "Update tests only when a test file is listed above; otherwise run the existing "
+            "tests and leave new tests to the task that owns them.\n\n"
+        )
+        tests_rule = "Never delete or weaken existing tests. "
+    else:
+        scope = ""
+        tests_rule = ("Add or update tests that prove each acceptance criterion; never delete "
+                      "or weaken existing tests. ")
     return (
         "You are a software development worker. Implement only this task.\n"
         f"Task ID: {task.id}\nTitle: {task.title}\n\n{task.description}\n\n"
-        f"Acceptance criteria:\n{criteria}\n\n{fixes}"
+        f"Acceptance criteria:\n{criteria}\n\n{fixes}{scope}"
         "You MUST use the edit/write tools to change the files in this workspace. "
         "The orchestrator checks git diff after you finish: a reply that only describes "
         "or plans changes is rejected as an empty diff. Do not stop until the code and "
-        "tests are written.\n\n"
+        "any allowed tests are written.\n\n"
         "Rules: work only inside the current directory. Respect the existing architecture. "
-        "Add or update tests that prove each acceptance criterion; never delete or weaken "
-        "existing tests. Do not read secrets. Do not commit, merge, push, rebase or switch "
+        f"{tests_rule}Do not read secrets. Do not commit, merge, push, rebase or switch "
         "branches (the orchestrator does that). Run the relevant tests before finishing. "
         "End with a short summary of changed files, tests and remaining risks."
     )
