@@ -48,7 +48,7 @@ ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
     S.PENDING: {S.READY, S.BLOCKED, S.CANCELLED},
     S.READY: {S.ASSIGNED, S.BLOCKED, S.CANCELLED},
     S.ASSIGNED: {S.RUNNING, S.READY, S.FAILED, S.BLOCKED},
-    S.RUNNING: {S.TESTING, S.READY, S.REWORK, S.FAILED, S.BLOCKED},
+    S.RUNNING: {S.TESTING, S.READY, S.REWORK, S.FAILED, S.BLOCKED, S.COMPLETED},
     S.TESTING: {S.REVIEWING, S.REWORK, S.FAILED, S.CANCELLED},
     S.REVIEWING: {S.MERGE_QUEUED, S.REWORK, S.BLOCKED, S.CANCELLED},
     S.REWORK: {S.READY, S.BLOCKED, S.CANCELLED},
@@ -540,6 +540,71 @@ class TaskRepository:
             )
             self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id,
                         cause="task already implemented")
+            return S.BLOCKED
+
+    def complete_verification(self, claim: Claim, *, contract_report: dict | None = None,
+                              test_report: dict | None = None) -> TaskStatus:
+        """Finish a verification-only task without a Developer or a merge.
+
+        There is no code change to review or merge. The deterministic contract check
+        and the project's test commands are the evidence; both are stored as artifacts.
+        """
+        with self.db.transaction() as conn:
+            self._check_owner(conn, claim)
+            conn.execute(
+                """UPDATE executions SET status='SUCCEEDED', exit_code=0,
+                   finished_at=datetime('now') WHERE id=?""", (claim.execution_id,))
+            conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
+
+            def artifact(kind: str, metadata: dict) -> None:
+                conn.execute(
+                    """INSERT INTO artifacts(id,task_id,artifact_type,metadata_json)
+                       VALUES(?,?,?,?)""",
+                    (str(uuid.uuid4()), claim.task.id, kind,
+                     json.dumps(metadata, ensure_ascii=False)))
+
+            if contract_report is not None:
+                artifact("CONTRACT_REPORT", contract_report)
+            if test_report is not None:
+                artifact("TEST_REPORT", test_report)
+            self._transition(
+                conn, claim.task.id, S.COMPLETED, expected=S.RUNNING,
+                reason="verification passed",
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "assigned_worker=NULL, commit_sha=NULL, last_error=NULL",
+            )
+            self._event(conn, "VERIFICATION_PASSED", task_id=claim.task.id)
+            return S.COMPLETED
+
+    def fail_verification(self, claim: Claim, reason: str, *,
+                          contract_report: dict | None = None,
+                          test_report: dict | None = None) -> TaskStatus:
+        """A verification task found a real failure; the Manager must decide what to do."""
+        reason = reason[:2000]
+        with self.db.transaction() as conn:
+            self._check_owner(conn, claim)
+            conn.execute(
+                """UPDATE executions SET status='FAILED', exit_code=1,
+                   finished_at=datetime('now') WHERE id=?""", (claim.execution_id,))
+            conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
+            for kind, report in (("CONTRACT_REPORT", contract_report),
+                                 ("TEST_REPORT", test_report)):
+                if report is None:
+                    continue
+                conn.execute(
+                    """INSERT INTO artifacts(id,task_id,artifact_type,metadata_json)
+                       VALUES(?,?,?,?)""",
+                    (str(uuid.uuid4()), claim.task.id, kind,
+                     json.dumps(report, ensure_ascii=False)))
+            self._transition(
+                conn, claim.task.id, S.BLOCKED, expected=S.RUNNING,
+                reason=f"verification failed: {reason}",
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "assigned_worker=NULL, last_error=?",
+                extra_params=(reason,),
+            )
+            self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id,
+                        cause="verification failed")
             return S.BLOCKED
 
     def fail_tests(self, task_id: str, failures: list[str], *, source: str = "测试未通过",

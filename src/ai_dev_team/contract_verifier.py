@@ -59,6 +59,14 @@ _PLAN_NEW = re.compile(
 _PLAN_CREATE = re.compile(r"(?i)\b(?:create|new file|from scratch)\b|新建|创建")
 _PLAN_FILE = re.compile(r"(?i)\.py\b|\bfile\b|\bmodule\b|文件|模块")
 _PLAN_MODIFY = re.compile(r"(?i)\b(?:modify|change|refactor|update|rewrite)\b|修改|重构|更新")
+_PLAN_FIX = re.compile(r"(?i)\b(?:fix|repair|debug|resolve)\b|修复|修正|调试|解决")
+_VERIFY_TASK = re.compile(
+    r"(?i)\b(?:verify|validate|check|confirm|ensure|inspect|review|audit)\b|"
+    r"\b(?:run|execute)\b[^.\n]{0,40}\b(?:tests?|test suite|checks?)\b|"
+    r"验证|检查|确认|核对|验收|运行.{0,20}测试")
+_EDIT_TASK = re.compile(
+    r"(?i)\b(?:implement|create|build|add|write|fix|repair|modify|change|refactor|"
+    r"update|rewrite|remove|delete)\b|实现|新建|创建|新增|编写|修复|修改|重构|更新|删除")
 _PLAN_PRESERVE = re.compile(
     r"(?i)\b(?:preserve|keep|retain|existing|unchanged)\b|不要修改|不修改|不能修改|不改动|保留|保持|原样")
 
@@ -124,11 +132,15 @@ def audit_plan(workspace: Path, contract: RequirementContract,
 
     # A task can avoid the wording check by saying "verify" or nothing at all. If all
     # of its required functions are already present, it has no implementation work left.
+    # Verification and repair tasks are exceptions: checking or fixing existing code is
+    # real work even when every symbol imports.
     for task in tasks:
         files = task_files(task)
-        if not files or test_task(task, files):
+        if not files or test_task(task, files) or is_verification_task(task):
             continue
         text = task_text(task)
+        if _PLAN_FIX.search(text):
+            continue
         if _PLAN_MODIFY.search(text) and not _PLAN_CREATE.search(text):
             continue  # an explicitly requested modification is real work
         required = {name for path in files for name in contract.symbols.get(path, [])}
@@ -154,11 +166,28 @@ def audit_plan(workspace: Path, contract: RequirementContract,
             problems.append(
                 f"{key}: every required function already exists in {', '.join(files)} "
                 f"({names}); remove this task or add a missing function")
+
     return problems
 
 
 def _is_test_artifact(path: str) -> bool:
     return path.startswith("tests/") or Path(path).name.startswith("test_")
+
+
+def task_text(task: TaskSpec) -> str:
+    return "\n".join([task.title, task.description, *task.acceptance_criteria])
+
+
+def is_verification_task(task: TaskSpec) -> bool:
+    """A task that checks existing work instead of editing the repository.
+
+    The title decides first: acceptance criteria often say "do not modify existing
+    functions", which must not turn a verification task into an implementation task.
+    """
+    if _VERIFY_TASK.search(task.title) and not _EDIT_TASK.search(task.title):
+        return True
+    text = task_text(task)
+    return bool(_VERIFY_TASK.search(text)) and not bool(_EDIT_TASK.search(text))
 
 
 def obsolete_reason(task: TaskSpec, workspace: Path) -> str | None:
@@ -172,7 +201,11 @@ def obsolete_reason(task: TaskSpec, workspace: Path) -> str | None:
     files = list(task.owned_files) or list(task.contract_refs)
     if not required or not files:
         return None
-    text = "\n".join([task.title, task.description, *task.acceptance_criteria])
+    text = task_text(task)
+    if is_verification_task(task):
+        return None  # checking existing code is real work; it is not a duplicate task
+    if not _PLAN_NEW.search(text):
+        return None  # fixes, reviews and other non-additive work still have a purpose
     if any(_is_test_artifact(path) for path in files) and re.search(r"(?i)test|测试", text):
         return None  # the task may still need to write tests for existing code
     present: set[str] = set()

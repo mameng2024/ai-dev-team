@@ -55,12 +55,14 @@ existing module (such as `textstats.py` blocking `textstats/`), the plan is reje
 instead of silently writing `textstats.py`. Planning and the Developer prompt also list
 functions that already exist in the requested files, so a task adds missing functions
 instead of reimplementing working ones. Before any plan is saved, a deterministic
-repository audit rejects tasks that ask to implement or create an existing function,
-and rejects a task whose required functions all already exist. A plan with no real work
-left is refined before it is saved, instead of producing BLOCKED tasks later.
-Immediately before a Developer starts, the scheduler rechecks the task against its
-worktree; if every required function already exists, it blocks the stale task instead
-of spending a model call and failing the same contract check again.
+repository audit rejects tasks that ask to implement or create an existing function.
+Verification-only tasks (`Verify`, `Check`, `Run tests`) are separate from Developer
+tasks: the scheduler runs the contract check and the project's test commands directly,
+records the reports, and completes the task without an empty diff, a model call, or a
+merge. Immediately before a Developer starts, the scheduler rechecks additive tasks
+against their worktree; if every required function already exists, it blocks the stale
+task instead of spending a model call and failing the same contract check again. Fixes
+and other non-additive tasks are never blocked by that check.
 
 After the test gate, the Reviewer's deterministic preflight checks that every owned file
 exists, every required Python symbol is importable and callable, and the diff touches no

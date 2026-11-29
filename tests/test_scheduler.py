@@ -4,6 +4,8 @@ from pathlib import Path
 from ai_dev_team.domain import ReviewResult, TaskSpec
 from ai_dev_team.executors import DryRunExecutor
 from ai_dev_team.scheduler import DurableScheduler, Scheduler, WorkerSpec
+from ai_dev_team.tester import TestReport
+from ai_dev_team.verification import VerificationResult
 
 WORKERS = [WorkerSpec("developer-a", "deepseek/deepseek-flash"),
            WorkerSpec("developer-b", "deepseek/deepseek-flash")]
@@ -82,6 +84,57 @@ def test_task_with_all_required_functions_already_present_is_blocked(repo, tmp_p
     assert report.outcomes["x"] == "BLOCKED"
     assert repo.status_of("x").value == "BLOCKED"
     assert repo.latest_execution("x")["status"] == "ABANDONED"
+
+
+class FakeVerifier:
+    def __init__(self, passed: bool):
+        self.passed = passed
+
+    def run(self, workspace, task, contract):
+        return VerificationResult(
+            self.passed,
+            tests=TestReport(passed=self.passed, commands=[]),
+            reason="" if self.passed else "contract failed",
+        )
+
+
+def test_verification_task_completes_without_a_developer(repo, tmp_path):
+    (tmp_path / "textstats").mkdir()
+    (tmp_path / "textstats" / "readability.py").write_text(
+        "def sentence_count(text):\n    return 1\n")
+    repo.create_tasks([TaskSpec(
+        id="x", project_id="p1", title="Verify readability",
+        description="Verify sentence_count meets the contract",
+        acceptance_criteria=["works", "Do not modify existing functions"],
+        owned_files=["textstats/readability.py"],
+        required_symbols=["sentence_count"])])
+    ex = DryRunExecutor()
+    sched = DurableScheduler(repo, ex, WORKERS, lambda c: tmp_path, poll_seconds=0.01,
+                             verifier=FakeVerifier(True))
+    report = asyncio.run(sched.run_until_idle())
+    assert ex.calls == []
+    assert report.outcomes["x"] == "COMPLETED"
+    assert repo.status_of("x").value == "COMPLETED"
+    assert repo.latest_execution("x")["status"] == "SUCCEEDED"
+    assert repo.latest_artifact("x", "TEST_REPORT") is not None
+
+
+def test_failed_verification_blocks_for_a_replan(repo, tmp_path):
+    (tmp_path / "textstats").mkdir()
+    (tmp_path / "textstats" / "readability.py").write_text(
+        "def sentence_count(text):\n    return 1\n")
+    repo.create_tasks([TaskSpec(
+        id="x", project_id="p1", title="Verify readability",
+        description="Verify sentence_count meets the contract",
+        acceptance_criteria=["works"], owned_files=["textstats/readability.py"],
+        required_symbols=["sentence_count"])])
+    ex = DryRunExecutor()
+    sched = DurableScheduler(repo, ex, WORKERS, lambda c: tmp_path, poll_seconds=0.01,
+                             verifier=FakeVerifier(False))
+    report = asyncio.run(sched.run_until_idle())
+    assert ex.calls == []
+    assert report.outcomes["x"] == "BLOCKED"
+    assert repo.get_task("x")["last_error"] == "contract failed"
 
 
 def test_task_with_a_missing_required_function_still_runs(repo, tmp_path):

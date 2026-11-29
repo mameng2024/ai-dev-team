@@ -18,10 +18,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .contract_verifier import obsolete_reason
+from .contract import RequirementContract
+from .contract_verifier import is_verification_task, obsolete_reason
 from .domain import Claim, TaskSpec, TaskStatus
 from .executors import CodeExecutor
 from .repository import TaskRepository, TransitionError
+from .verification import VerificationResult, VerificationRunner
 
 __all__ = ["DurableScheduler", "RunReport", "Scheduler", "WorkerSpec"]
 
@@ -70,7 +72,8 @@ class DurableScheduler:
                  heartbeat_seconds: float | None = None, timeout_seconds: int = 1800,
                  poll_seconds: float = 0.2, on_testing: OnTesting | None = None,
                  project_id: str | None = None, routing: dict[str, str] | None = None,
-                 task_ids: list[str] | None = None):
+                 task_ids: list[str] | None = None,
+                 verifier: VerificationRunner | None = None):
         if not workers:
             raise ValueError("at least one developer worker is required")
         self.repo = repo
@@ -88,6 +91,7 @@ class DurableScheduler:
         # Only run the task batch from the latest plan.  Without this, reopening a
         # project re-claims every old READY task, whose code is often already merged.
         self.task_ids = list(dict.fromkeys(task_ids)) if task_ids is not None else None
+        self.verifier = verifier or VerificationRunner()
         self._active = 0      # executions currently holding a semaphore slot
         self._inflight = 0    # claims not yet fully handled (incl. post-execution pipeline)
         self.report = RunReport()
@@ -147,24 +151,35 @@ class DurableScheduler:
             try:
                 self.repo.mark_running(claim)
                 workspace = self.workspace_fn(claim)
-                # Never block a rework: the worktree may already contain the symbols
-                # from an earlier attempt, but the task still has fixes to make.
-                obsolete = obsolete_reason(claim.task, workspace) if claim.attempt == 1 else None
-                if obsolete:
-                    log.info("%s: task is already done: %s", claim.task.id, obsolete)
-                    status = self.repo.block_claimed(claim, obsolete)
+                if is_verification_task(claim.task):
+                    contract = self._contract_for(claim.task)
+                    if claim.task.contract_refs and contract is None:
+                        status = self.repo.fail_verification(
+                            claim, "contract data is missing or invalid")
+                    else:
+                        result = await asyncio.to_thread(
+                            self.verifier.run, workspace, claim.task, contract)
+                        status = self._finish_verification(claim, result)
                 else:
-                    call_id = self._start_call(claim, worker)
-                    result = await self.executor.execute(
-                        claim.task, workspace, self.model_for(claim.task, worker), worker.id,
-                        timeout=self.timeout_seconds, rework_notes=claim.rework_notes)
-                    ok = result.exit_code == 0 and not result.timed_out
-                    self._record_call(claim, worker, result, ok, call_id)
-                    call_id = None
-                    status = self.repo.finish_execution(
-                        claim, success=ok, exit_code=result.exit_code, timed_out=result.timed_out,
-                        commit_sha=result.commit_sha,
-                        error=None if ok else (result.stderr[-2000:] or "execution failed"))
+                    # Never block a rework: the worktree may already contain the symbols
+                    # from an earlier attempt, but the task still has fixes to make.
+                    obsolete = (obsolete_reason(claim.task, workspace)
+                                if claim.attempt == 1 else None)
+                    if obsolete:
+                        log.info("%s: task is already done: %s", claim.task.id, obsolete)
+                        status = self.repo.block_claimed(claim, obsolete)
+                    else:
+                        call_id = self._start_call(claim, worker)
+                        result = await self.executor.execute(
+                            claim.task, workspace, self.model_for(claim.task, worker), worker.id,
+                            timeout=self.timeout_seconds, rework_notes=claim.rework_notes)
+                        ok = result.exit_code == 0 and not result.timed_out
+                        self._record_call(claim, worker, result, ok, call_id)
+                        call_id = None
+                        status = self.repo.finish_execution(
+                            claim, success=ok, exit_code=result.exit_code,
+                            timed_out=result.timed_out, commit_sha=result.commit_sha,
+                            error=None if ok else (result.stderr[-2000:] or "execution failed"))
             except TransitionError as exc:
                 log.warning("lease lost for %s: %s", claim.task.id, exc)
                 status = TaskStatus(self.repo.status_of(claim.task.id))
@@ -186,6 +201,26 @@ class DurableScheduler:
         if status == TaskStatus.TESTING and self.on_testing:
             await self.on_testing(claim.task.id)
             self.report.outcomes[claim.task.id] = self.repo.status_of(claim.task.id).value
+
+    def _finish_verification(self, claim: Claim,
+                             result: VerificationResult) -> TaskStatus:
+        contract_report = result.contract.model_dump() if result.contract else None
+        test_report = result.tests.model_dump() if result.tests else None
+        if result.passed:
+            return self.repo.complete_verification(
+                claim, contract_report=contract_report, test_report=test_report)
+        return self.repo.fail_verification(
+            claim, result.reason, contract_report=contract_report, test_report=test_report)
+
+    def _contract_for(self, task: TaskSpec) -> RequirementContract | None:
+        data = self.repo.contract_for_task(task.id)
+        if not data:
+            return None
+        try:
+            return RequirementContract.model_validate(data)
+        except ValueError:
+            log.warning("ignoring invalid contract for %s", task.id)
+            return None
 
     def _start_call(self, claim: Claim, worker: WorkerSpec) -> int | None:
         """Mark this Developer as working (a RUNNING row) for the board's live view."""
