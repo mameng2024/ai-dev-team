@@ -71,6 +71,10 @@ compares every existing Python function with the diff base and rejects edits to 
 failed preflight sends the task to REWORK without calling the Reviewer model. The same
 contract is re-checked on the integration branch during final acceptance. A task with an
 explicit contract cannot be marked COMPLETED unless its latest contract report passed.
+The same gate rejects tests that import a bare root module shadowing a requested package
+(for example `from report import to_` when the contract requires
+`textstats.report.to_json`); tests must exercise the contract module, not a same-named
+file at the repository root.
 
 ## Roles
 
