@@ -152,6 +152,7 @@ def plan(project_id: str, request: str,
 def _plan(project_id: str, request: str, save: bool, ctx: str = "") -> None:
     from .agents.planning import Planner, to_task_specs
     from .llm import LiteLLMClient
+    from .worktrees import WorktreeManager
 
     settings, repo = _repo()
     project = repo.get_project(project_id)
@@ -160,7 +161,9 @@ def _plan(project_id: str, request: str, save: bool, ctx: str = "") -> None:
     reg = settings.registry()
     llm = LiteLLMClient(reg, usage_sink=repo.record_usage, trace_sink=repo.record_call,
                         start_sink=repo.start_call, project_id=project_id)
-    state = Planner(llm, project_root=Path(project["repo_path"])).run(request, ctx)
+    worktrees = WorktreeManager(Path(project["repo_path"]), project_id,
+                                project.get("default_branch") or "main")
+    state = Planner(llm, project_root=worktrees.planning_root()).run(request, ctx)
     if state.get("problems"):
         print("[red]Architect could not produce a valid DAG:[/red]")
         for p in state["problems"]:

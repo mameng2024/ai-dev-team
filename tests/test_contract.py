@@ -148,6 +148,23 @@ def test_verifier_enforces_no_edit_existing_functions(tmp_path):
     assert any(c.kind == "constraint" and "add" in c.detail for c in report.checks)
 
 
+def test_verifier_explains_package_shadow_import_failure(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "textstats.py").write_text("def word_count(text):\n    return len(text.split())\n")
+    (ws / "textstats").mkdir()
+    (ws / "textstats" / "readability.py").write_text(
+        "def sentence_count(text):\n    return 1\n")
+    contract = extract_contract("新建 `textstats/readability.py`：提供 sentence_count(text)")
+    task = TaskSpec(id="T1", project_id="p", title="t", description="sentence_count",
+                    owned_files=["textstats/readability.py"],
+                    required_symbols=["sentence_count"],
+                    contract_refs=["textstats/readability.py"])
+    report = ContractVerifier().verify_task(ws, task, contract)
+    assert not report.passed
+    assert any("module file shadows the package" in c.detail for c in report.checks)
+
+
 def test_verifier_rejects_changes_outside_owned_files(tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()

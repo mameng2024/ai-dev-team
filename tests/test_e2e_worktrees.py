@@ -58,6 +58,13 @@ def env(tmp_path, monkeypatch, repo):
             "main_sha": sh(project, "rev-parse", "main")}
 
 
+def test_planning_root_uses_existing_integration(env):
+    wt, project = env["wt"], env["project"]
+    assert wt.planning_root() == project
+    integ = wt.ensure_integration()
+    assert wt.planning_root() == integ
+
+
 def plan(env, data):
     p = env["tmp"] / "plan.json"
     p.write_text(json.dumps(data))

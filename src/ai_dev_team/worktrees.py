@@ -119,6 +119,17 @@ class WorktreeManager:
         return self._ensure(self.integration_path, self.integration_branch,
                             self.default_branch)
 
+    def planning_root(self) -> Path:
+        """The tree new tasks will actually start from.
+
+        Once the integration worktree exists, plans must be validated against it, not
+        against the project checkout: a migration committed on main is invisible to a
+        stale integration branch and would otherwise surface only as a rework later.
+        """
+        if self._healthy(self.integration_path, self.integration_branch):
+            return self.integration_path
+        return self.repo
+
     def ensure_task(self, task_id: str) -> Path:
         self.ensure_integration()
         return self._ensure(self.path_for(task_id), self.branch_for(task_id),

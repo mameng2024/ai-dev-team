@@ -107,8 +107,11 @@ class ContractVerifier:
             return ContractCheck(name=label, kind="symbol", passed=False, detail=str(exc))
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-8:]
-            return ContractCheck(name=label, kind="symbol", passed=False,
-                                 detail="import failed: " + " | ".join(tail))
+            detail = "import failed: " + " | ".join(tail)
+            if "is not a package" in detail:
+                detail += (" (a module file shadows the package; merge the project branch "
+                           "into the integration branch before retrying)")
+            return ContractCheck(name=label, kind="symbol", passed=False, detail=detail)
         try:
             missing = json.loads(proc.stdout.strip().splitlines()[-1])["missing"]
         except (ValueError, KeyError, IndexError):
