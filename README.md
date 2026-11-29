@@ -39,7 +39,9 @@ Publish all three: push a tag like `v0.7.0`.
 LangGraph only runs the planning loop (Manager → Architect → validation, back to the
 Architect when the task graph is rejected). After that, SQLite is the shared state: the
 scheduler marks tasks READY, idle Developers claim them, the test gate and the Reviewer
-decide PASS / REWORK / BLOCKED. When every task is done, final acceptance runs: the
+decide PASS / REWORK / BLOCKED. The Reviewer first runs deterministic preflight rules
+(including the contract check), then the Reviewer model sees only work that passed them.
+When every task is done, final acceptance runs: the
 program checks first, then the Manager, then you. You merge into main yourself.
 
 ## Requirement contract
@@ -52,13 +54,13 @@ rejected and sent back to the Architect. If a requested package path conflicts w
 existing module (such as `textstats.py` blocking `textstats/`), the plan is rejected
 instead of silently writing `textstats.py`.
 
-After the test gate, a deterministic verifier (not a model) checks that every owned file
+After the test gate, the Reviewer's deterministic preflight checks that every owned file
 exists, every required Python symbol is importable and callable, and the diff touches no
 files outside the task. If the request says not to change existing functions, it also
-compares every existing Python function with the diff base and rejects edits to it. A failed contract report sends the task to REWORK before the
-Reviewer is called. The same contract is re-checked on the integration branch during
-final acceptance. A task with an explicit contract cannot be marked COMPLETED unless its
-latest contract report passed; the board shows the contract status per task.
+compares every existing Python function with the diff base and rejects edits to it. A
+failed preflight sends the task to REWORK without calling the Reviewer model. The same
+contract is re-checked on the integration branch during final acceptance. A task with an
+explicit contract cannot be marked COMPLETED unless its latest contract report passed.
 
 ## Roles
 
@@ -67,7 +69,7 @@ latest contract report passed; the board shows the contract status per task.
 | Manager | Nemotron 3 Ultra `:free` | turns a request into a plan |
 | Architect | Nemotron 3 Ultra `:free` | builds a dependency-checked task DAG |
 | Developer A/B | Nemotron 3.5 Super `:free` through OpenCode | write code, one worktree per task |
-| Reviewer | Gemma 4 31B `:free`, separate process | reads the diff and the test report, has a veto |
+| Reviewer | Gemma 4 31B `:free`, separate process | deterministic preflight first, then reads the diff and test report; has a veto |
 | Scheduler | (code, no model) | leases, retries, state machine, merge queue |
 
 The default is `config/agents.yaml` = the `openrouter-free` preset: one `OPENROUTER_API_KEY`,
@@ -186,10 +188,11 @@ ai-dev-team integration minitot                           # what is ready for yo
    as its working directory. Two Developers run in parallel at most. On timeout, the whole
    process group is killed.
 3. Test gate: runs `swift test` in that worktree. API keys are removed from the test environment.
-4. Reviewer, in a separate process, reads only the task, the acceptance criteria, earlier
-   fixes, the diff and the test report. Hard rules can turn its PASS into REWORK. REWORK
-   sends the task back with concrete fixes. After 3 reworks the task is BLOCKED and the
-   Manager is asked to re-plan.
+4. Reviewer preflight runs deterministic hard rules first, including the contract check.
+   Only work that passes reaches the Reviewer model, which runs in a separate process and
+   reads only the task, acceptance criteria, earlier fixes, the diff and the test report.
+   Hard rules can turn its PASS into REWORK. REWORK sends the task back with concrete
+   fixes. After 3 reworks the task is BLOCKED and the Manager is asked to re-plan.
 5. Merge queue, one task at a time, into `aidt/minitot/integration` with `--no-ff`. If the
    merge conflicts, the task goes back to the Developer with the conflict markers in its
    worktree. Then `swift test` runs on integration. If it fails, the merge is undone and the

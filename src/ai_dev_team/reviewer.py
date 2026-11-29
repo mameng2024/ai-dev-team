@@ -7,9 +7,11 @@ Independence rules
   the test report. Never the Developer's stdout, reasoning or session id.
 
 Veto power
-The model's verdict is then passed through deterministic guardrails that can only make it
-stricter, never looser: failing tests, an empty diff, deleted tests, critical/major
-findings or a low score all block a PASS.
+The Reviewer has two layers. Before the model is called, a deterministic preflight
+(including the requirement-contract check) must pass; otherwise the task is sent straight
+to REWORK. The model's verdict is then passed through deterministic guardrails that can
+only make it stricter, never looser: failing tests, an empty diff, deleted tests,
+critical/major findings or a low score all block a PASS.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from .contract import RequirementContract
+from .contract_verifier import ContractReport, ContractVerifier
 from .domain import ReviewFinding, ReviewResult, TaskSpec
 from .gitdiff import DiffBundle
 from .tester import TestReport
@@ -179,13 +182,27 @@ def apply_guardrails(task_id: str, v: ModelVerdict, inp: ReviewInput, model: str
 
 
 class Reviewer:
-    """Runs the review in a separate process and applies the guardrails."""
+    """Runs deterministic preflight checks, then the review in a separate process.
+
+    The preflight is the Reviewer's own hard-rule stage: it runs before any model
+    call, so a contract failure never reaches the LLM. The model only sees work
+    that already passed those checks.
+    """
 
     def __init__(self, config_path: Path, timeout_s: int = 900,
-                 python: str = sys.executable):
+                 python: str = sys.executable, verifier: ContractVerifier | None = None):
         self.config_path = config_path
         self.timeout_s = timeout_s
         self.python = python
+        self.verifier = verifier or ContractVerifier()
+
+    def preflight(self, workspace: Path, task: TaskSpec,
+                  contract: RequirementContract, *,
+                  diff_files: list[str] | None = None,
+                  base_ref: str | None = None) -> ContractReport:
+        """Deterministic checks that must pass before the Reviewer model is called."""
+        return self.verifier.verify_task(
+            workspace, task, contract, diff_files=diff_files, base_ref=base_ref)
 
     def review(self, inp: ReviewInput, diff_empty: bool) -> tuple[ReviewResult, ReviewOutput]:
         env = dict(os.environ)

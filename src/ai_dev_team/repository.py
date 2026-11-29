@@ -534,6 +534,18 @@ class TaskRepository:
             self._transition(conn, task_id, S.REWORK, expected=S.TESTING, reason=reason)
             return self._requeue_rework(conn, task_id, failures, source=source)
 
+    def fail_review(self, task_id: str, failures: list[str], *,
+                    source: str = "Reviewer · 契约检查",
+                    reason: str = "reviewer preflight failed") -> TaskStatus:
+        """Reviewer preflight failed: REVIEWING -> REWORK -> READY or BLOCKED.
+
+        The Reviewer owns this gate, but it is deterministic: the model is never
+        called when the preflight fails.
+        """
+        with self.db.transaction() as conn:
+            self._transition(conn, task_id, S.REWORK, expected=S.REVIEWING, reason=reason)
+            return self._requeue_rework(conn, task_id, failures, source=source)
+
     def merge_failed(self, task_id: str, fixes: list[str]) -> TaskStatus:
         """Merge conflict or post-merge regression: MERGE_QUEUED -> REWORK -> READY/BLOCKED."""
         with self.db.transaction() as conn:

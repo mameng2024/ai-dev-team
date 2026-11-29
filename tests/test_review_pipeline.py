@@ -136,7 +136,7 @@ def test_contract_failure_goes_to_rework_without_review(repo, ws, tmp_path):
     (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
     assert pipeline(repo, ws, tmp_path).process("T1") == S.READY
     notes = repo.rework_notes("T1")
-    assert notes and "[需求契约]" in notes[0] and "missing.py" in notes[0]
+    assert notes and "[Reviewer · 契约检查]" in notes[0] and "missing.py" in notes[0]
     assert repo.reviews("T1") == []
 
 
@@ -147,6 +147,27 @@ def test_contract_pass_reaches_merge_queue(repo, ws, tmp_path, monkeypatch):
     assert pipeline(repo, ws, tmp_path).process("T1") == S.MERGE_QUEUED
     report = repo.latest_artifact("T1", "CONTRACT_REPORT")
     assert report and report["metadata"]["passed"]
+
+
+def test_reviewer_preflight_runs_before_llm(repo, ws, tmp_path, monkeypatch):
+    make_contract_task(repo)
+    (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    monkeypatch.setenv("AI_DEV_TEAM_REVIEW_FAKE", str(verdict_file(tmp_path)))
+    calls = []
+    real_preflight, real_review = Reviewer.preflight, Reviewer.review
+
+    def preflight(self, *args, **kwargs):
+        calls.append("preflight")
+        return real_preflight(self, *args, **kwargs)
+
+    def review(self, *args, **kwargs):
+        calls.append("llm")
+        return real_review(self, *args, **kwargs)
+
+    monkeypatch.setattr(Reviewer, "preflight", preflight)
+    monkeypatch.setattr(Reviewer, "review", review)
+    assert pipeline(repo, ws, tmp_path).process("T1") == S.MERGE_QUEUED
+    assert calls == ["preflight", "llm"]
 
 
 def test_reviewer_rework_then_fix_then_pass(repo, ws, tmp_path, monkeypatch):
