@@ -285,6 +285,11 @@ def run_dashboard(repo, jobs, project_id: str | None = None,
            else _utc(selected["finished"])}
     snap.update({"runs": runs[:12], "run": run,
                  "window": {"since": since, "until": until}})
+    plan = repo.latest_plan(
+        run_project, before=None if selected.get("kind") == "plan" else selected.get("started"))
+    if plan:
+        snap["contract"] = plan.get("contract") or None
+        snap["plan_id"] = plan["id"]
     return snap
 
 

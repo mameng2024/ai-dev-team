@@ -154,18 +154,28 @@ def _plan(project_id: str, request: str, save: bool, ctx: str = "") -> None:
     from .llm import LiteLLMClient
 
     settings, repo = _repo()
-    if repo.get_project(project_id) is None:
+    project = repo.get_project(project_id)
+    if project is None:
         raise typer.BadParameter(f"unknown project {project_id}; run project-add first")
     reg = settings.registry()
     llm = LiteLLMClient(reg, usage_sink=repo.record_usage, trace_sink=repo.record_call,
                         start_sink=repo.start_call, project_id=project_id)
-    state = Planner(llm).run(request, ctx)
+    state = Planner(llm, project_root=Path(project["repo_path"])).run(request, ctx)
     if state.get("problems"):
         print("[red]Architect could not produce a valid DAG:[/red]")
         for p in state["problems"]:
             print(f"  - {p}")
         raise typer.Exit(1)
     plan_obj = state["plan"]
+    contract = state.get("contract")
+    if contract and contract.has_hard_contract():
+        print("[bold]Requirement contract[/bold] (immutable):")
+        for art in contract.artifacts:
+            print(f"  - file: {art}")
+        for art, names in contract.symbols.items():
+            print(f"  - symbols in {art}: {', '.join(names)}")
+        for cmd in contract.commands:
+            print("  - command: " + shlex.join(cmd))
     print("[bold]Plan[/bold]: " + plan_obj.summary)
     checks = plan_obj.checks()
     if checks:
@@ -174,7 +184,8 @@ def _plan(project_id: str, request: str, save: bool, ctx: str = "") -> None:
             how = shlex.join(c.command) if c.kind == "command" else (c.how_to_verify or "by you")
             print(f"  - [{'program' if c.kind == 'command' else 'you'}] {c.criterion}: {how}")
     taken = {r["id"] for r in repo.list_tasks(project_id)}
-    specs = to_task_specs(state["graph"], project_id, reg.defaults.max_retries, taken)
+    specs = to_task_specs(state["graph"], project_id, reg.defaults.max_retries, taken,
+                          contract=contract)
     if taken and any(s.id.split(":", 1)[1] not in {t.key for t in state["graph"].tasks}
                      for s in specs):
         print("[yellow]项目里已有之前的任务，新任务编号顺延（旧任务不受影响）。[/yellow]")
@@ -186,7 +197,8 @@ def _plan(project_id: str, request: str, save: bool, ctx: str = "") -> None:
     print(t)
     if save:
         repo.create_tasks(specs)
-        repo.save_plan(project_id, request, plan_obj.model_dump(), [s.id for s in specs])
+        repo.save_plan(project_id, request, plan_obj.model_dump(), [s.id for s in specs],
+                       contract=contract.model_dump() if contract else None)
         promoted = repo.promote_ready(project_id)
         print(f"[green]Saved {len(specs)} tasks[/green]; {len(promoted)} READY now.")
 

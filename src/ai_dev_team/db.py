@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Columns added after v0.1.0, applied to existing databases by `initialize()`.
 MIGRATIONS_V2 = [
@@ -14,6 +14,11 @@ MIGRATIONS_V2 = [
     ("executions", "status", "TEXT NOT NULL DEFAULT 'ACTIVE'"),
     # v5: a model call is written when it starts (status RUNNING) and updated when it ends.
     ("model_calls", "finished_at", "TEXT"),
+    # v6: explicit requirements survive planning and gate completion.
+    ("plans", "contract_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("tasks", "owned_files_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("tasks", "required_symbols_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("tasks", "contract_refs_json", "TEXT NOT NULL DEFAULT '[]'"),
 ]
 
 SCHEMA = """
@@ -44,6 +49,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     description TEXT NOT NULL,
     acceptance_criteria_json TEXT NOT NULL DEFAULT '[]',
     required_capabilities_json TEXT NOT NULL DEFAULT '[]',
+    owned_files_json TEXT NOT NULL DEFAULT '[]',
+    required_symbols_json TEXT NOT NULL DEFAULT '[]',
+    contract_refs_json TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT 'PENDING',
     priority INTEGER NOT NULL DEFAULT 5,
     assigned_worker TEXT REFERENCES agents(id),
@@ -147,6 +155,7 @@ CREATE TABLE IF NOT EXISTS plans (
     request TEXT NOT NULL,
     plan_json TEXT NOT NULL,
     task_ids_json TEXT NOT NULL DEFAULT '[]',
+    contract_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

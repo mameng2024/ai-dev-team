@@ -44,6 +44,9 @@ class TaskSpec(BaseModel):
     acceptance_criteria: list[str] = Field(default_factory=list)
     dependencies: list[str] = Field(default_factory=list)
     required_capabilities: list[str] = Field(default_factory=list)
+    owned_files: list[str] = Field(default_factory=list)
+    required_symbols: list[str] = Field(default_factory=list)
+    contract_refs: list[str] = Field(default_factory=list)
     priority: int = 5
     max_retries: int = 3
 

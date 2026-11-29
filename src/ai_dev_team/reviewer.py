@@ -21,6 +21,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .contract import RequirementContract
 from .domain import ReviewFinding, ReviewResult, TaskSpec
 from .gitdiff import DiffBundle
 from .tester import TestReport
@@ -30,6 +31,9 @@ PASS_MIN_SCORE = 70
 
 class ReviewInput(BaseModel):
     task: TaskSpec
+    original_request: str = ""
+    contract: RequirementContract | None = None
+    contract_report: dict | None = None
     previous_fixes: list[str] = Field(default_factory=list)
     diff_files: list[str]
     diff_patch: str
@@ -60,7 +64,8 @@ class ReviewOutput(BaseModel):
 
 
 def build_input(task: TaskSpec, previous_fixes: list[str], diff: DiffBundle,
-                tests: TestReport) -> ReviewInput:
+                tests: TestReport, contract: RequirementContract | None = None,
+                contract_report: dict | None = None) -> ReviewInput:
     warnings = []
     if diff.deleted_tests:
         warnings.append(f"test files deleted: {diff.deleted_tests}")
@@ -70,8 +75,13 @@ def build_input(task: TaskSpec, previous_fixes: list[str], diff: DiffBundle,
         warnings.append("diff truncated; request smaller tasks if you cannot judge")
     if tests.detected:
         warnings.append("test commands were auto-detected (project has no .ai-dev-team.yaml)")
+    if contract_report and not contract_report.get("passed"):
+        warnings.append("deterministic contract checks failed: " + "; ".join(
+            c.get("name", "") for c in contract_report.get("checks", []) if not c.get("passed")))
     files = [f"{f.status} {f.path} (+{f.added}/-{f.removed})" for f in diff.files]
-    return ReviewInput(task=task, previous_fixes=previous_fixes, diff_files=files,
+    return ReviewInput(task=task, original_request=contract.request if contract else "",
+                       contract=contract, contract_report=contract_report,
+                       previous_fixes=previous_fixes, diff_files=files,
                        diff_patch=diff.patch, diff_truncated=diff.truncated,
                        test_summary=tests.summary(), tests_passed=tests.passed,
                        warnings=warnings)
@@ -81,12 +91,32 @@ def render_prompt(inp: ReviewInput) -> str:
     crit = "\n".join(f"{i + 1}. {c}" for i, c in enumerate(inp.task.acceptance_criteria))
     prev = "\n".join(f"- {f}" for f in inp.previous_fixes) or "(first attempt)"
     warn = "\n".join(f"- {w}" for w in inp.warnings) or "(none)"
+    contract_lines: list[str] = []
+    if inp.contract:
+        contract_lines.append("Original request: " + inp.contract.request.strip())
+        if inp.contract.artifacts:
+            contract_lines.append("Exact files: " + ", ".join(inp.contract.artifacts))
+        for art, names in inp.contract.symbols.items():
+            contract_lines.append(f"Exact symbols in {art}: " + ", ".join(names))
+        for cmd in inp.contract.commands:
+            contract_lines.append("Exact command: " + " ".join(cmd))
+        if inp.contract.constraints:
+            contract_lines.append("Constraints: " + "; ".join(inp.contract.constraints))
+    if inp.contract_report:
+        for check in inp.contract_report.get("checks", []):
+            state = "PASS" if check.get("passed") else "FAIL"
+            contract_lines.append(f"Contract check [{state}] {check.get('name', '')}"
+                                  + (f": {check.get('detail')}" if check.get("detail") else ""))
+    contract_text = "\n".join(contract_lines) or "(no explicit contract)"
     return f"""# Task {inp.task.id}: {inp.task.title}
 
 {inp.task.description}
 
 ## Acceptance criteria
 {crit}
+
+## Immutable requirement contract
+{contract_text}
 
 ## Fixes required in earlier reviews (verify each is resolved)
 {prev}
@@ -127,6 +157,8 @@ def apply_guardrails(task_id: str, v: ModelVerdict, inp: ReviewInput, model: str
             reasons.append("test files were deleted")
         if any(f.severity in ("critical", "major") for f in findings):
             reasons.append("critical/major findings present")
+        if inp.contract_report and not inp.contract_report.get("passed"):
+            reasons.append("deterministic contract checks failed")
         if v.score < PASS_MIN_SCORE:
             reasons.append(f"score {v.score} < {PASS_MIN_SCORE}")
         if reasons:

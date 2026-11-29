@@ -111,6 +111,7 @@ class CriterionResult(BaseModel):
 
 class AcceptanceReport(BaseModel):
     verdict: Literal["READY_FOR_HUMAN", "GAPS"]
+    contract_report: dict | None = None
     criteria: list[CriterionResult]
     tests_passed: bool
     test_summary: str
@@ -256,6 +257,15 @@ class ManagerAcceptance:
         sha = git(integ, "rev-parse", "HEAD").stdout.strip()
         tests: TestReport = self.tester.run_checks(integ)
         outcomes = run_command_checks(integ, plan.checks(), self.check_timeout_s)
+        contract_report = None
+        contract_data = rec.get("contract") or {}
+        if contract_data.get("artifacts") or contract_data.get("symbols") \
+                or contract_data.get("commands"):
+            from .contract import RequirementContract
+            from .contract_verifier import ContractVerifier
+            contract = RequirementContract.model_validate(contract_data)
+            report = ContractVerifier().verify_plan(integ, contract)
+            contract_report = report.model_dump()
         shots = collect_screenshots(integ)
         changes = self._changes()
 
@@ -279,9 +289,16 @@ class ManagerAcceptance:
         if not tests.passed:
             follow_ups.append("The test suite fails on the integration branch: "
                               + " | ".join(tests.failures())[:1500])
-        gaps = (not tests.passed) or any(c.status == "unmet" for c in criteria)
+        contract_failed = bool(contract_report and not contract_report.get("passed"))
+        if contract_failed:
+            failed = [c["name"] for c in contract_report.get("checks", [])
+                      if not c.get("passed")]
+            follow_ups.append("Requirement contract check failed: " + " | ".join(failed))
+        gaps = (not tests.passed) or contract_failed \
+            or any(c.status == "unmet" for c in criteria)
         report = AcceptanceReport(
             verdict="GAPS" if gaps else "READY_FOR_HUMAN", criteria=criteria,
+            contract_report=contract_report,
             tests_passed=tests.passed, test_summary=tests.summary()[-4000:], checks=outcomes,
             summary=(judgement.summary if judgement else
                      "Manager model unavailable; only the program checks were judged."),
@@ -342,6 +359,7 @@ def state(repo: TaskRepository, project_id: str, wt: WorktreeManager | None = No
         status = "AWAITING_HUMAN" if manager["verdict"] == "READY_FOR_HUMAN" else "GAPS"
     return {"status": status, "plan_id": rec["id"], "request": rec["request"],
             "plan_summary": rec["plan"].get("summary", ""), "pending": pending,
+            "contract": rec.get("contract") or None,
             "stale": stale, "manager": manager, "human": human}
 
 

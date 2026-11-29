@@ -186,7 +186,15 @@ def test_flow_planning_handoff_and_project_filter(repo):
 def test_old_database_is_migrated(tmp_path):
     path = tmp_path / "old.sqlite3"
     conn = sqlite3.connect(path)
-    conn.executescript("""CREATE TABLE model_calls (id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conn.executescript("""CREATE TABLE tasks (id TEXT PRIMARY KEY, project_id TEXT,
+        title TEXT, description TEXT, acceptance_criteria_json TEXT,
+        required_capabilities_json TEXT, status TEXT, priority INTEGER,
+        assigned_worker TEXT, assigned_model TEXT, retry_count INTEGER,
+        max_retries INTEGER, worktree_path TEXT, branch_name TEXT, commit_sha TEXT,
+        created_at TEXT, updated_at TEXT);
+        CREATE TABLE plans (id TEXT PRIMARY KEY, project_id TEXT, request TEXT,
+        plan_json TEXT, task_ids_json TEXT, created_at TEXT);
+        CREATE TABLE model_calls (id INTEGER PRIMARY KEY AUTOINCREMENT,
         project_id TEXT, task_id TEXT, role TEXT NOT NULL, kind TEXT NOT NULL, model TEXT,
         status TEXT NOT NULL, input_text TEXT NOT NULL DEFAULT '',
         output_text TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -200,8 +208,12 @@ def test_old_database_is_migrated(tmp_path):
     with db.connect() as c:
         cols = {r[1] for r in c.execute("PRAGMA table_info(model_calls)")}
         assert "finished_at" in cols
+        task_cols = {r[1] for r in c.execute("PRAGMA table_info(tasks)")}
+        assert {"owned_files_json", "required_symbols_json", "contract_refs_json"} <= task_cols
+        plan_cols = {r[1] for r in c.execute("PRAGMA table_info(plans)")}
+        assert "contract_json" in plan_cols
         assert c.execute("SELECT version FROM schema_version").fetchone()[0] == SCHEMA_VERSION
-    assert SCHEMA_VERSION == 5
+    assert SCHEMA_VERSION == 6
 
 
 def test_flow_api(tmp_path, repo):

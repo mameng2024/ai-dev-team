@@ -42,6 +42,24 @@ scheduler marks tasks READY, idle Developers claim them, the test gate and the R
 decide PASS / REWORK / BLOCKED. When every task is done, final acceptance runs: the
 program checks first, then the Manager, then you. You merge into main yourself.
 
+## Requirement contract
+
+Before the Manager runs, explicit repo paths, function names and commands in the request
+are extracted into an immutable contract (for example `textstats/report.py` and
+`to_json`). The Manager and Architect may add detail, but they cannot rename or relocate
+those paths, rename the symbols, or drop the acceptance command. Plans that do are
+rejected and sent back to the Architect. If a requested package path conflicts with an
+existing module (such as `textstats.py` blocking `textstats/`), the plan is rejected
+instead of silently writing `textstats.py`.
+
+After the test gate, a deterministic verifier (not a model) checks that every owned file
+exists, every required Python symbol is importable and callable, and the diff touches no
+files outside the task. If the request says not to change existing functions, it also
+compares every existing Python function with the diff base and rejects edits to it. A failed contract report sends the task to REWORK before the
+Reviewer is called. The same contract is re-checked on the integration branch during
+final acceptance. A task with an explicit contract cannot be marked COMPLETED unless its
+latest contract report passed; the board shows the contract status per task.
+
 ## Roles
 
 | Agent | Default model (OpenRouter free) | Job |

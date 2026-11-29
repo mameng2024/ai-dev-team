@@ -60,6 +60,27 @@ def test_validate_graph_catches_problems():
     assert "cycle" in probs and "unknown dependency Z" in probs and "unsafe path" in probs
 
 
+def test_planner_rejects_renamed_contract_path_and_symbol(tmp_path):
+    request = "新建 `textstats/readability.py`：提供 sentence_count(text)\n不要改动现有函数。"
+    bad = TaskGraph(tasks=[T("A", files=["readability.py"],
+                             crit=("sentence_count exists",))])
+    llm = FakeLLM([bad])
+    state = Planner(llm, max_attempts=1).run(request)
+    problems = " | ".join(state["problems"])
+    assert "textstats/readability.py" in problems
+    assert "textstats/readability.py" in llm.calls[1][1]
+
+
+def test_planner_rejects_package_file_conflict(tmp_path):
+    (tmp_path / "textstats.py").write_text("old module\n")
+    request = "新建 `textstats/readability.py`：提供 sentence_count(text)"
+    good = TaskGraph(tasks=[T("A", files=["textstats/readability.py"],
+                              crit=("sentence_count exists",))])
+    llm = FakeLLM([good])
+    state = Planner(llm, max_attempts=1, project_root=tmp_path).run(request)
+    assert any("textstats.py" in p and "cannot be created" in p for p in state["problems"])
+
+
 def test_planner_retries_architect_until_valid(repo):
     bad = TaskGraph(tasks=[T("A", ["B"]), T("B", ["A"])])
     good = TaskGraph(tasks=[T("A", files=["src/app.py"]), T("B", ["A"])])

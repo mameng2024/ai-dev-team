@@ -161,12 +161,16 @@ class TaskRepository:
                 conn.execute(
                     """INSERT INTO tasks(
                         id,project_id,title,description,acceptance_criteria_json,
-                        required_capabilities_json,priority,max_retries,status
-                    ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                        required_capabilities_json,owned_files_json,required_symbols_json,
+                        contract_refs_json,priority,max_retries,status
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         t.id, t.project_id, t.title, t.description,
                         json.dumps(t.acceptance_criteria, ensure_ascii=False),
                         json.dumps(t.required_capabilities, ensure_ascii=False),
+                        json.dumps(t.owned_files, ensure_ascii=False),
+                        json.dumps(t.required_symbols, ensure_ascii=False),
+                        json.dumps(t.contract_refs, ensure_ascii=False),
                         t.priority, min(t.max_retries, 3), S.PENDING.value,
                     ),
                 )
@@ -217,6 +221,8 @@ class TaskRepository:
             raise TransitionError(f"Illegal task transition: {current} -> {new_status}")
         if new_status == S.READY:
             self._assert_deps_completed(conn, task_id)               # rule 4
+        if new_status in (S.MERGE_QUEUED, S.COMPLETED):
+            self._assert_contract_passed(conn, task_id)              # immutable request
         if new_status == S.MERGE_QUEUED:
             self._assert_latest_review_pass(conn, task_id)           # rule 5
         cur = conn.execute(
@@ -241,6 +247,25 @@ class TaskRepository:
             raise DependencyError(
                 f"{task_id} has unfinished dependencies {[r[0] for r in open_deps]}"
             )
+
+    def _assert_contract_passed(self, conn, task_id: str) -> None:
+        row = conn.execute(
+            "SELECT owned_files_json, contract_refs_json FROM tasks WHERE id=?", (task_id,)
+        ).fetchone()
+        if row is None:
+            return
+        if json.loads(row["contract_refs_json"] or "[]") == []:
+            return  # legacy task, or a plan whose request had no explicit artifacts
+        artifact = conn.execute(
+            """SELECT metadata_json FROM artifacts
+               WHERE task_id=? AND artifact_type='CONTRACT_REPORT'
+               ORDER BY created_at DESC, rowid DESC LIMIT 1""", (task_id,)
+        ).fetchone()
+        if artifact is None:
+            raise TransitionError(f"{task_id}: contract verification has not run")
+        metadata = json.loads(artifact["metadata_json"] or "{}")
+        if not metadata.get("passed"):
+            raise TransitionError(f"{task_id}: contract verification failed")
 
     def _assert_latest_review_pass(self, conn, task_id: str) -> None:
         row = conn.execute(
@@ -333,6 +358,9 @@ class TaskRepository:
                 acceptance_criteria=json.loads(row["acceptance_criteria_json"]),
                 required_capabilities=json.loads(row["required_capabilities_json"]),
                 dependencies=deps, priority=row["priority"], max_retries=row["max_retries"],
+                owned_files=json.loads(row["owned_files_json"] or "[]"),
+                required_symbols=json.loads(row["required_symbols_json"] or "[]"),
+                contract_refs=json.loads(row["contract_refs_json"] or "[]"),
             )
             return Claim(
                 execution_id=execution_id, task=task, worker_id=worker_id, model_id=model_id,
@@ -548,6 +576,9 @@ class TaskRepository:
             description=t["description"],
             acceptance_criteria=json.loads(t["acceptance_criteria_json"]),
             required_capabilities=json.loads(t["required_capabilities_json"]),
+            owned_files=json.loads(t["owned_files_json"] or "[]"),
+            required_symbols=json.loads(t["required_symbols_json"] or "[]"),
+            contract_refs=json.loads(t["contract_refs_json"] or "[]"),
             dependencies=deps, priority=t["priority"], max_retries=t["max_retries"])
 
     def rework_notes(self, task_id: str) -> list[str]:
@@ -561,6 +592,19 @@ class TaskRepository:
                    VALUES(?,?,?,?,?,?)""",
                 (str(uuid.uuid4()), task_id, artifact_type, path, commit_sha,
                  json.dumps(metadata, ensure_ascii=False)))
+
+    def latest_artifact(self, task_id: str, artifact_type: str) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM artifacts WHERE task_id=? AND artifact_type=?
+                   ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+                (task_id, artifact_type),
+            ).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            item["metadata"] = json.loads(item.pop("metadata_json") or "{}")
+            return item
 
     def set_worktree(self, task_id: str, path: str, branch: str) -> None:
         with self.db.transaction() as conn:
@@ -595,6 +639,10 @@ class TaskRepository:
                 SELECT t.id, t.project_id, t.title, t.status, t.priority, t.assigned_worker,
                        t.assigned_model, t.retry_count, t.max_retries, t.branch_name,
                        t.rework_notes_json, t.last_error, t.updated_at, t.lease_expires_at,
+                       t.owned_files_json, t.required_symbols_json, t.contract_refs_json,
+                       (SELECT metadata_json FROM artifacts a
+                        WHERE a.task_id=t.id AND a.artifact_type='CONTRACT_REPORT'
+                        ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1) AS contract_report_json,
                        (SELECT verdict || ' ' || score FROM reviews r WHERE r.task_id=t.id
                         ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS last_review,
                        (SELECT group_concat(depends_on_task_id, ', ') FROM task_dependencies d
@@ -606,6 +654,18 @@ class TaskRepository:
                     task["rework_notes"] = json.loads(raw or "[]")
                 except (TypeError, ValueError):
                     task["rework_notes"] = []
+                for key, default in (("owned_files_json", "[]"),
+                                     ("required_symbols_json", "[]"),
+                                     ("contract_refs_json", "[]")):
+                    try:
+                        task[key.replace("_json", "")] = json.loads(task.pop(key) or default)
+                    except (TypeError, ValueError):
+                        task[key.replace("_json", "")] = []
+                try:
+                    task["contract_report"] = json.loads(
+                        task.pop("contract_report_json") or "null")
+                except (TypeError, ValueError):
+                    task["contract_report"] = None
             ev_where: list[str] = []
             ev_params: list = []
             if project_id:
@@ -722,7 +782,7 @@ class TaskRepository:
     # ------------------------------------------------------------- usage/events
     # ------------------------------------------------------------- acceptance (v3)
     def save_plan(self, project_id: str, request: str, plan: dict,
-                  task_ids: list[str]) -> str:
+                  task_ids: list[str], contract: dict | None = None) -> str:
         plan_id = str(uuid.uuid4())
         with self.db.transaction() as conn:
             # A new plan supersedes the previous one.  Close its unfinished tasks so
@@ -742,10 +802,10 @@ class TaskRepository:
                                  reason="superseded by a new plan")
 
             conn.execute(
-                "INSERT INTO plans(id,project_id,request,plan_json,task_ids_json) "
-                "VALUES(?,?,?,?,?)",
+                "INSERT INTO plans(id,project_id,request,plan_json,task_ids_json,"
+                "contract_json) VALUES(?,?,?,?,?,?)",
                 (plan_id, project_id, request, json.dumps(plan, ensure_ascii=False),
-                 json.dumps(task_ids)))
+                 json.dumps(task_ids), json.dumps(contract or {}, ensure_ascii=False)))
             self._event(conn, "PLAN_SAVED", project_id=project_id, plan_id=plan_id,
                         tasks=len(task_ids))
         return plan_id
@@ -765,7 +825,16 @@ class TaskRepository:
         d = dict(r)
         d["plan"] = json.loads(d.pop("plan_json"))
         d["task_ids"] = json.loads(d.pop("task_ids_json"))
+        d["contract"] = json.loads(d.pop("contract_json", "{}") or "{}")
         return d
+
+    def contract_for_task(self, task_id: str) -> dict | None:
+        """The immutable contract of the plan that contains this task, if any."""
+        task = self.get_task(task_id)
+        plan = self.latest_plan(task["project_id"])
+        if plan and task_id in plan["task_ids"] and plan.get("contract"):
+            return plan["contract"]
+        return None
 
     def add_acceptance(self, project_id: str, plan_id: str | None, stage: str, verdict: str,
                        payload: dict, integration_sha: str | None = None) -> str:

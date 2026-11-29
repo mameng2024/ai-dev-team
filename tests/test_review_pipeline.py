@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from ai_dev_team.contract import extract_contract
 from ai_dev_team.domain import TaskSpec
 from ai_dev_team.domain import TaskStatus as S
 from ai_dev_team.gitdiff import collect_diff
@@ -54,6 +55,23 @@ def verdict_file(tmp_path, **kw):
 def make_task(repo, tid="T1"):
     repo.create_task(TaskSpec(id=tid, project_id="p1", title="fix add",
                               description="add must add", acceptance_criteria=["add(2,3)==5"]))
+    repo.promote_ready()
+    c = repo.claim_next("developer-a", "m", 60)
+    repo.mark_running(c)
+    repo.finish_execution(c, success=True, exit_code=0)
+    assert repo.status_of(tid) == S.TESTING
+
+
+def make_contract_task(repo, tid="T1", owned=("calc.py",)):
+    request = "修改 `calc.py`：提供 add(a, b)"
+    contract = extract_contract(request)
+    repo.create_task(TaskSpec(
+        id=tid, project_id="p1", title="fix add", description="add must add",
+        acceptance_criteria=["add(2,3)==5"], owned_files=list(owned),
+        required_symbols=["add"] if "calc.py" in owned else [],
+        contract_refs=list(owned)))
+    repo.save_plan("p1", request, {"summary": "s"}, [tid],
+                   contract=contract.model_dump())
     repo.promote_ready()
     c = repo.claim_next("developer-a", "m", 60)
     repo.mark_running(c)
@@ -111,6 +129,24 @@ def test_pass_in_separate_process_enters_merge_queue(repo, ws, tmp_path, monkeyp
     assert pipeline(repo, ws, tmp_path).process("T1") == S.MERGE_QUEUED
     r = repo.reviews("T1")[0]
     assert r["verdict"] == "PASS" and r["reviewer_model"] == "fake/reviewer"
+
+
+def test_contract_failure_goes_to_rework_without_review(repo, ws, tmp_path):
+    make_contract_task(repo, owned=("missing.py",))
+    (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    assert pipeline(repo, ws, tmp_path).process("T1") == S.READY
+    notes = repo.rework_notes("T1")
+    assert notes and "[需求契约]" in notes[0] and "missing.py" in notes[0]
+    assert repo.reviews("T1") == []
+
+
+def test_contract_pass_reaches_merge_queue(repo, ws, tmp_path, monkeypatch):
+    make_contract_task(repo)
+    (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    monkeypatch.setenv("AI_DEV_TEAM_REVIEW_FAKE", str(verdict_file(tmp_path)))
+    assert pipeline(repo, ws, tmp_path).process("T1") == S.MERGE_QUEUED
+    report = repo.latest_artifact("T1", "CONTRACT_REPORT")
+    assert report and report["metadata"]["passed"]
 
 
 def test_reviewer_rework_then_fix_then_pass(repo, ws, tmp_path, monkeypatch):

@@ -18,6 +18,7 @@ from ai_dev_team.acceptance import (
     unsafe_command,
 )
 from ai_dev_team.agents.planning import AcceptanceCheck, ProjectPlan
+from ai_dev_team.contract import RequirementContract
 from ai_dev_team.domain import TaskSpec
 from ai_dev_team.jobs import JobError, build_argv
 from ai_dev_team.llm import LLMError
@@ -122,8 +123,9 @@ def proj(tmp_path, repo, monkeypatch):
     return repo, wt, project
 
 
-def _save(repo, checks, extra=()):
-    return repo.save_plan("p1", "add dark mode", plan_with(checks, extra).model_dump(), ["p1:T1"])
+def _save(repo, checks, extra=(), contract=None):
+    return repo.save_plan("p1", "add dark mode", plan_with(checks, extra).model_dump(),
+                          ["p1:T1"], contract=contract)
 
 
 def _complete(repo):
@@ -197,6 +199,24 @@ def test_gaps_need_force_and_reject_builds_replan_request(proj):
     req = replan_request(st, "button is too small")
     assert "add dark mode" in req and "button is too small" in req and "never" in req
     assert decide(repo, "p1", wt, approve=True, force=True)["status"] == "APPROVED"
+
+
+def test_acceptance_runs_plan_contract_and_blocks_gaps(proj):
+    repo, wt, _ = proj
+    good = RequirementContract(request="add dark mode", artifacts=["app.py"]).model_dump()
+    _save(repo, [PASS], contract=good)
+    _complete(repo)
+    report = ManagerAcceptance(FakeLLM(ManagerJudgement()), repo, wt).run("p1")
+    assert report.contract_report and report.contract_report["passed"]
+    assert report.verdict == "READY_FOR_HUMAN"
+
+    bad = RequirementContract(request="add dark mode", artifacts=["missing.py"]).model_dump()
+    _save(repo, [PASS], contract=bad)
+    report = ManagerAcceptance(FakeLLM(ManagerJudgement()), repo, wt).run("p1")
+    assert report.contract_report and not report.contract_report["passed"]
+    assert report.verdict == "GAPS"
+    assert any("Requirement contract" in f for f in report.follow_ups)
+    assert state(repo, "p1", wt)["contract"]["artifacts"] == ["missing.py"]
 
 
 def test_model_failure_keeps_program_results(proj):

@@ -1,0 +1,207 @@
+"""Deterministic contract verification, independent of any model verdict."""
+from __future__ import annotations
+
+import ast
+import json
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from .contract import RequirementContract
+from .domain import TaskSpec
+from .tester import resolve_command, scrubbed_env
+
+_MODULE_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$")
+
+
+class ContractCheck(BaseModel):
+    name: str
+    kind: Literal["path", "symbol", "command", "scope", "constraint"]
+    passed: bool
+    detail: str = ""
+
+
+class ContractReport(BaseModel):
+    task_id: str | None = None
+    passed: bool = True
+    checks: list[ContractCheck] = Field(default_factory=list)
+
+    def failures(self) -> list[str]:
+        return [f"Contract check failed: {c.name}: {c.detail}".rstrip()
+                for c in self.checks if not c.passed]
+
+
+def _module_name(path: str) -> str | None:
+    p = Path(path)
+    if p.suffix != ".py":
+        return None
+    parts = list(p.with_suffix("").parts)
+    if parts and parts[0] in {"src", "lib"}:
+        parts = parts[1:]
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    name = ".".join(parts)
+    return name if _MODULE_RE.match(name) else None
+
+
+def _safe_relative(path: str) -> bool:
+    p = Path(path)
+    return bool(path) and not p.is_absolute() and ".." not in p.parts
+
+
+def _functions(source: str) -> dict[str, str]:
+    """Qualified top-level functions/methods, by AST, for the no-edit constraint."""
+    tree = ast.parse(source)
+    found: dict[str, str] = {}
+
+    def visit(body, prefix=""):
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                found[prefix + node.name] = ast.dump(node, include_attributes=False)
+            elif isinstance(node, ast.ClassDef):
+                visit(node.body, prefix + node.name + ".")
+
+    visit(tree.body)
+    return found
+
+
+class ContractVerifier:
+    def __init__(self, timeout_s: int = 300, python: str | None = None):
+        self.timeout_s = timeout_s
+        self.python = python or sys.executable
+
+    def _path_check(self, workspace: Path, path: str) -> ContractCheck:
+        ok = _safe_relative(path) and (workspace / path).is_file()
+        detail = "" if ok else "file is missing or outside the workspace"
+        return ContractCheck(name=f"path:{path}", kind="path", passed=ok, detail=detail)
+
+    def _symbol_check(self, workspace: Path, artifact: str,
+                      names: list[str]) -> ContractCheck:
+        module = _module_name(artifact)
+        label = f"symbols:{artifact}"
+        if module is None:
+            return ContractCheck(name=label, kind="symbol", passed=False,
+                                 detail="only Python module symbols can be imported")
+        root = Path(artifact).parts[0] if Path(artifact).parts[0] in {"src", "lib"} else "."
+        code = (
+            "import importlib, json, sys\n"
+            f"sys.path.insert(0, {str(root)!r})\n"
+            f"m = importlib.import_module({module!r})\n"
+            f"missing = [n for n in {names!r} if not callable(getattr(m, n, None))]\n"
+            "print(json.dumps({'missing': missing}))\n"
+        )
+        probe = resolve_command(["python3", "-c", code], workspace, scrubbed_env())
+        if self.python and not Path(probe[0]).is_absolute():
+            probe = [self.python, "-c", code]
+        try:
+            proc = subprocess.run(
+                probe, cwd=workspace, env=scrubbed_env(),
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return ContractCheck(name=label, kind="symbol", passed=False, detail=str(exc))
+        if proc.returncode != 0:
+            tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-8:]
+            return ContractCheck(name=label, kind="symbol", passed=False,
+                                 detail="import failed: " + " | ".join(tail))
+        try:
+            missing = json.loads(proc.stdout.strip().splitlines()[-1])["missing"]
+        except (ValueError, KeyError, IndexError):
+            return ContractCheck(name=label, kind="symbol", passed=False,
+                                 detail="could not read import probe output")
+        return ContractCheck(name=label, kind="symbol", passed=not missing,
+                             detail=("missing: " + ", ".join(missing)) if missing else "")
+
+    def _unchanged_check(self, workspace: Path, path: str,
+                         base_ref: str) -> ContractCheck:
+        label = f"unchanged-functions:{path}"
+        try:
+            old = subprocess.run(
+                ["git", "-C", str(workspace), "show", f"{base_ref}:{path}"],
+                capture_output=True, text=True, check=False, timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return ContractCheck(name=label, kind="constraint", passed=False, detail=str(exc))
+        if old.returncode != 0:
+            return ContractCheck(name=label, kind="constraint", passed=True,
+                                 detail="new file; no existing functions")
+        try:
+            before = _functions(old.stdout)
+            after = _functions((workspace / path).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError) as exc:
+            return ContractCheck(name=label, kind="constraint", passed=False,
+                                 detail=f"cannot compare functions: {exc}")
+        changed = sorted(name for name, source in before.items()
+                         if after.get(name) != source)
+        return ContractCheck(name=label, kind="constraint", passed=not changed,
+                             detail=("existing function modified: " + ", ".join(changed))
+                             if changed else "")
+
+    def verify_task(self, workspace: Path, task: TaskSpec,
+                    contract: RequirementContract,
+                    diff_files: list[str] | None = None,
+                    base_ref: str | None = None) -> ContractReport:
+        checks: list[ContractCheck] = []
+        owned = list(task.owned_files) or list(task.contract_refs)
+        for path in owned:
+            checks.append(self._path_check(workspace, path))
+        for artifact in task.contract_refs or [f for f in owned if f in contract.artifacts]:
+            names = contract.symbols.get(artifact, [])
+            if names:
+                checks.append(self._symbol_check(workspace, artifact, names))
+        if base_ref and any(
+                any(word in c for word in ("现有函数", "已有函数"))
+                or "existing function" in c.lower()
+                for c in contract.constraints):
+            for path in owned:
+                if path.endswith(".py") and (workspace / path).is_file():
+                    checks.append(self._unchanged_check(workspace, path, base_ref))
+        if diff_files and owned:
+            allowed = set(owned)
+            extra = sorted({f for f in diff_files if f not in allowed})
+            checks.append(ContractCheck(
+                name="changed-files-scope", kind="scope", passed=not extra,
+                detail=("outside owned files: " + ", ".join(extra)) if extra else "",
+            ))
+        passed = all(c.passed for c in checks)
+        return ContractReport(task_id=task.id, passed=passed, checks=checks)
+
+    def verify_plan(self, workspace: Path,
+                    contract: RequirementContract) -> ContractReport:
+        checks: list[ContractCheck] = []
+        from .acceptance import unsafe_command
+        for artifact in contract.artifacts:
+            checks.append(self._path_check(workspace, artifact))
+        for artifact, names in contract.symbols.items():
+            if names:
+                checks.append(self._symbol_check(workspace, artifact, names))
+        for argv in contract.commands:
+            label = "command:" + shlex.join(argv)
+            why = unsafe_command(argv)
+            if why:
+                checks.append(ContractCheck(name=label, kind="command", passed=False,
+                                            detail=why))
+                continue
+            cmd = resolve_command(argv, workspace)
+            try:
+                proc = subprocess.run(
+                    cmd, cwd=workspace, env=scrubbed_env(), capture_output=True,
+                    text=True, timeout=self.timeout_s, check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                checks.append(ContractCheck(name=label, kind="command", passed=False,
+                                            detail=str(exc)))
+                continue
+            tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()[-15:]
+            checks.append(ContractCheck(
+                name=label, kind="command", passed=proc.returncode == 0,
+                detail="" if proc.returncode == 0 else
+                f"exit {proc.returncode}: " + " | ".join(tail),
+            ))
+        passed = all(c.passed for c in checks)
+        return ContractReport(passed=passed, checks=checks)

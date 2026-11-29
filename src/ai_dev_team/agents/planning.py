@@ -7,10 +7,12 @@ acceptance criteria or unsafe paths are rejected before anything touches SQLite.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Literal, TypedDict
 
 from pydantic import BaseModel, Field, field_validator
 
+from ..contract import RequirementContract, extract_contract, validate_contract
 from ..domain import TaskSpec
 from ..llm import LLMClient
 from ..repository import find_cycle
@@ -102,7 +104,8 @@ def validate_graph(graph: TaskGraph, max_tasks: int = 30) -> list[str]:
 
 
 def to_task_specs(graph: TaskGraph, project_id: str, max_retries: int = 3,
-                  taken: set[str] | frozenset[str] = frozenset()) -> list[TaskSpec]:
+                  taken: set[str] | frozenset[str] = frozenset(),
+                  contract: RequirementContract | None = None) -> list[TaskSpec]:
     """Namespace keys by project so ids stay globally unique in SQLite.
 
     When the project already has tasks with the same ids (a second plan for the
@@ -124,23 +127,34 @@ def to_task_specs(graph: TaskGraph, project_id: str, max_retries: int = 3,
 
     def tid(key: str) -> str:
         return f"{project_id}:{rename.get(key, key)}"
-    return [
-        TaskSpec(
+
+    specs: list[TaskSpec] = []
+    for t in graph.tasks:
+        refs = [f for f in t.files if contract and f in contract.artifacts] if contract else []
+        required = [name for ref in refs for name in contract.symbols.get(ref, [])] if contract else []
+        description = t.description
+        if t.files:
+            description += "\n\nOwned files: " + ", ".join(t.files)
+        if required:
+            description += "\n\nRequired symbols (keep exact names): " + ", ".join(required)
+        specs.append(TaskSpec(
             id=tid(t.key), project_id=project_id, title=t.title,
-            description=t.description + (
-                "\n\nOwned files: " + ", ".join(t.files) if t.files else ""),
+            description=description,
             acceptance_criteria=t.acceptance_criteria,
             dependencies=[tid(d) for d in t.dependencies],
             required_capabilities=[t.complexity],
+            owned_files=list(t.files),
+            required_symbols=required,
+            contract_refs=refs,
             priority=t.priority, max_retries=max_retries,
-        )
-        for t in graph.tasks
-    ]
+        ))
+    return specs
 
 
 class PlanningState(TypedDict, total=False):
     request: str
     project_context: str
+    contract: RequirementContract
     plan: ProjectPlan
     graph: TaskGraph
     problems: list[str]
@@ -149,34 +163,49 @@ class PlanningState(TypedDict, total=False):
 
 class Planner:
     def __init__(self, llm: LLMClient, manager_id: str = "manager",
-                 architect_id: str = "architect", max_attempts: int = 3):
+                 architect_id: str = "architect", max_attempts: int = 3,
+                 project_root: Path | None = None):
         self.llm = llm
         self.manager_id = manager_id
         self.architect_id = architect_id
         self.max_attempts = max_attempts
+        self.project_root = project_root
 
     # Interfaces from the spec ------------------------------------------------
-    def plan_project(self, request: str, project_context: str = "") -> ProjectPlan:
+    def plan_project(self, request: str, project_context: str = "",
+                     contract: RequirementContract | None = None) -> ProjectPlan:
         user = f"User request:\n{request}\n\nProject context:\n{project_context or '(none)'}"
+        if contract and contract.has_hard_contract():
+            user += ("\n\nImmutable requirement contract (do not rename or relocate):\n"
+                     + contract.model_dump_json(indent=2))
         return self.llm.complete_json(self.manager_id, MANAGER_SYSTEM, user, ProjectPlan)
 
-    def design_tasks(self, plan: ProjectPlan, problems: list[str] | None = None) -> TaskGraph:
+    def design_tasks(self, plan: ProjectPlan, problems: list[str] | None = None,
+                     contract: RequirementContract | None = None) -> TaskGraph:
         user = "Approved plan:\n" + plan.model_dump_json(indent=2)
+        if contract and contract.has_hard_contract():
+            user += ("\n\nImmutable requirement contract (paths and symbols are exact):\n"
+                     + contract.model_dump_json(indent=2))
         if problems:
             user += "\n\nYour previous task graph was rejected:\n- " + "\n- ".join(problems)
         return self.llm.complete_json(self.architect_id, ARCHITECT_SYSTEM, user, TaskGraph)
 
     # Graph ---------------------------------------------------------------
     def _manager_node(self, s: PlanningState) -> PlanningState:
-        return {"plan": self.plan_project(s["request"], s.get("project_context", "")),
+        return {"plan": self.plan_project(s["request"], s.get("project_context", ""),
+                                          s.get("contract")),
                 "attempts": 0}
 
     def _architect_node(self, s: PlanningState) -> PlanningState:
-        graph = self.design_tasks(s["plan"], s.get("problems"))
+        graph = self.design_tasks(s["plan"], s.get("problems"), s.get("contract"))
         return {"graph": graph, "attempts": s.get("attempts", 0) + 1}
 
     def _validate_node(self, s: PlanningState) -> PlanningState:
-        return {"problems": validate_graph(s["graph"])}
+        problems = validate_graph(s["graph"])
+        contract = s.get("contract")
+        if contract:
+            problems.extend(validate_contract(s["graph"].tasks, contract, self.project_root))
+        return {"problems": problems}
 
     def _route(self, s: PlanningState) -> str:
         if s.get("problems") and s.get("attempts", 0) < self.max_attempts:
@@ -184,7 +213,8 @@ class Planner:
         return "done"
 
     def run(self, request: str, project_context: str = "") -> PlanningState:
-        state: PlanningState = {"request": request, "project_context": project_context}
+        state: PlanningState = {"request": request, "project_context": project_context,
+                                "contract": extract_contract(request)}
         try:
             from langgraph.graph import END, StateGraph
         except ImportError:  # sequential fallback with identical semantics

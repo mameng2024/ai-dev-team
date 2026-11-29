@@ -10,6 +10,8 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
+from .contract import RequirementContract
+from .contract_verifier import ContractVerifier
 from .domain import TaskStatus
 from .gitdiff import collect_diff
 from .repository import TaskRepository
@@ -68,6 +70,19 @@ class ReviewPipeline:
                  "（没有任何代码改动才被打回。常见原因：模型被限流/报错后会话直接结束，"
                  "或误以为任务已完成——请真正动手写代码）")],
                 source="空改动", reason="empty diff")
+        contract_data = self.repo.contract_for_task(task_id)
+        if contract_data:
+            contract = RequirementContract.model_validate(contract_data)
+            task = self.repo.task_spec(task_id)
+            contract_report = ContractVerifier().verify_task(
+                ws, task, contract, diff_files=[f.path for f in diff.files],
+                base_ref=self._base(task_id))
+            self.repo.add_artifact(task_id, "CONTRACT_REPORT",
+                                   contract_report.model_dump())
+            if not contract_report.passed:
+                return self.repo.fail_tests(
+                    task_id, contract_report.failures(), source="需求契约",
+                    reason="contract verification failed")
         self.repo.start_review(task_id)
         return self._review(task_id, report=report, diff=diff)
 
@@ -75,8 +90,13 @@ class ReviewPipeline:
         ws = self.workspace_fn(task_id)
         report = report or self.tester.run_checks(ws)
         diff = diff or collect_diff(ws, self._base(task_id))
+        contract_data = self.repo.contract_for_task(task_id)
+        contract = RequirementContract.model_validate(contract_data) if contract_data else None
+        contract_artifact = self.repo.latest_artifact(task_id, "CONTRACT_REPORT")
+        contract_report = contract_artifact["metadata"] if contract_artifact else None
         inp = build_input(self.repo.task_spec(task_id), self.repo.rework_notes(task_id),
-                          diff, report)
+                          diff, report, contract=contract,
+                          contract_report=contract_report)
         for attempt in range(1, self.review_attempts + 1):
             live = self._start_live(task_id)
             try:
