@@ -12,3 +12,13 @@ logs/
 .DS_Store
 dist/
 packaging/desktop/build/
+
+# local build/run caches and previews
+.arch-preview.html
+.pip-cache/
+.pyinstaller-cache/
+.uv-cache/
+.tmp/
+
+# generated locally; the repo does not track a lockfile
+uv.lock
