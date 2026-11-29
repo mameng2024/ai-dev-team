@@ -128,6 +128,15 @@ class WorktreeManager:
         """
         if self._healthy(self.integration_path, self.integration_branch):
             return self.integration_path
+        # The branch may exist while its worktree is missing or detached. Repair it from
+        # the branch instead of silently planning against main: task worktrees start from
+        # the integration branch, so main is the wrong fact source and its code can be
+        # many merges behind. When the branch does not exist yet, main is the right base.
+        if self._branch_exists(self.integration_branch):
+            try:
+                return self.ensure_integration()
+            except GitError:
+                pass
         return self.repo
 
     def ensure_task(self, task_id: str) -> Path:

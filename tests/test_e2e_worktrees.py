@@ -3,6 +3,7 @@ real reviewer subprocess (fake verdict), real merge queue."""
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -63,6 +64,15 @@ def test_planning_root_uses_existing_integration(env):
     assert wt.planning_root() == project
     integ = wt.ensure_integration()
     assert wt.planning_root() == integ
+
+
+def test_planning_root_repairs_a_missing_integration_worktree(env):
+    wt, project = env["wt"], env["project"]
+    integ = wt.ensure_integration()
+    shutil.rmtree(integ)
+    assert wt.planning_root() == integ
+    assert (integ / "app.py").is_file()
+    assert wt.planning_root() != project
 
 
 def plan(env, data):
