@@ -47,8 +47,8 @@ def _pid_alive(pid: int | None) -> bool:
 ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
     S.PENDING: {S.READY, S.BLOCKED, S.CANCELLED},
     S.READY: {S.ASSIGNED, S.BLOCKED, S.CANCELLED},
-    S.ASSIGNED: {S.RUNNING, S.READY, S.FAILED},
-    S.RUNNING: {S.TESTING, S.READY, S.REWORK, S.FAILED},
+    S.ASSIGNED: {S.RUNNING, S.READY, S.FAILED, S.BLOCKED},
+    S.RUNNING: {S.TESTING, S.READY, S.REWORK, S.FAILED, S.BLOCKED},
     S.TESTING: {S.REVIEWING, S.REWORK, S.FAILED, S.CANCELLED},
     S.REVIEWING: {S.MERGE_QUEUED, S.REWORK, S.BLOCKED, S.CANCELLED},
     S.REWORK: {S.READY, S.BLOCKED, S.CANCELLED},
@@ -522,6 +522,25 @@ class TaskRepository:
                 return S.BLOCKED
             self._transition(conn, tid, S.REWORK, expected=S.REVIEWING, reason="review REWORK")
             return self._requeue_rework(conn, tid, result.required_fixes, source="审核打回")
+
+    def block_claimed(self, claim: Claim, reason: str) -> TaskStatus:
+        """Stop a claimed task before its Developer starts because its work is already done."""
+        with self.db.transaction() as conn:
+            self._check_owner(conn, claim)
+            conn.execute(
+                """UPDATE executions SET status='ABANDONED', finished_at=datetime('now'),
+                   exit_code=0 WHERE id=?""", (claim.execution_id,))
+            conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
+            self._transition(
+                conn, claim.task.id, S.BLOCKED, expected=S.RUNNING,
+                reason=f"obsolete task: {reason}",
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "assigned_worker=NULL, last_error=?",
+                extra_params=(reason,),
+            )
+            self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id,
+                        cause="task already implemented")
+            return S.BLOCKED
 
     def fail_tests(self, task_id: str, failures: list[str], *, source: str = "测试未通过",
                    reason: str = "tests failed") -> TaskStatus:

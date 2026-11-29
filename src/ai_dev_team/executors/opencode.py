@@ -110,6 +110,8 @@ def build_prompt(task: TaskSpec, rework_notes: list[str] | None,
         "You are a software development worker. Implement only this task.\n"
         f"Task ID: {task.id}\nTitle: {task.title}\n\n{task.description}\n\n"
         f"Acceptance criteria:\n{criteria}\n\n{fixes}{existing}{scope}"
+        "Before writing, inspect every allowed file that already exists and list which "
+        "required symbols are already present. Do not rewrite those functions. "
         "You MUST use the edit/write tools to change the files in this workspace. "
         "The orchestrator checks git diff after you finish: a reply that only describes "
         "or plans changes is rejected as an empty diff. Do not stop until the code and "

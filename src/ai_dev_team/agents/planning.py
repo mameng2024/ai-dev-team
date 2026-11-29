@@ -13,7 +13,7 @@ from typing import Literal, TypedDict
 from pydantic import BaseModel, Field, field_validator
 
 from ..contract import RequirementContract, extract_contract, validate_contract
-from ..contract_verifier import function_names
+from ..contract_verifier import audit_plan, function_names
 from ..domain import TaskSpec
 from ..llm import LLMClient
 from ..repository import find_cycle
@@ -254,6 +254,8 @@ class Planner:
         contract = s.get("contract")
         if contract:
             problems.extend(validate_contract(s["graph"].tasks, contract, self.project_root))
+            if self.project_root is not None:
+                problems.extend(audit_plan(self.project_root, contract, s["graph"].tasks))
         return {"problems": problems}
 
     def _route(self, s: PlanningState) -> str:

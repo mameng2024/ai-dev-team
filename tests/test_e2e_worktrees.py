@@ -152,6 +152,7 @@ def test_prompt_lists_existing_functions_to_preserve(tmp_path):
     assert "Existing functions in the allowed files" in prompt
     assert "textstats/readability.py: sentence_count" in prompt
     assert "do not modify, rename, reformat or remove them" in prompt
+    assert "Before writing, inspect every allowed file" in prompt
 
 
 def test_full_run_two_parallel_then_dependent(env):

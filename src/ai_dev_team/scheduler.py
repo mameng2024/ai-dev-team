@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .contract_verifier import obsolete_reason
 from .domain import Claim, TaskSpec, TaskStatus
 from .executors import CodeExecutor
 from .repository import TaskRepository, TransitionError
@@ -146,17 +147,22 @@ class DurableScheduler:
             try:
                 self.repo.mark_running(claim)
                 workspace = self.workspace_fn(claim)
-                call_id = self._start_call(claim, worker)
-                result = await self.executor.execute(
-                    claim.task, workspace, self.model_for(claim.task, worker), worker.id,
-                    timeout=self.timeout_seconds, rework_notes=claim.rework_notes)
-                ok = result.exit_code == 0 and not result.timed_out
-                self._record_call(claim, worker, result, ok, call_id)
-                call_id = None
-                status = self.repo.finish_execution(
-                    claim, success=ok, exit_code=result.exit_code, timed_out=result.timed_out,
-                    commit_sha=result.commit_sha,
-                    error=None if ok else (result.stderr[-2000:] or "execution failed"))
+                obsolete = obsolete_reason(claim.task, workspace)
+                if obsolete:
+                    log.info("%s: task is already done: %s", claim.task.id, obsolete)
+                    status = self.repo.block_claimed(claim, obsolete)
+                else:
+                    call_id = self._start_call(claim, worker)
+                    result = await self.executor.execute(
+                        claim.task, workspace, self.model_for(claim.task, worker), worker.id,
+                        timeout=self.timeout_seconds, rework_notes=claim.rework_notes)
+                    ok = result.exit_code == 0 and not result.timed_out
+                    self._record_call(claim, worker, result, ok, call_id)
+                    call_id = None
+                    status = self.repo.finish_execution(
+                        claim, success=ok, exit_code=result.exit_code, timed_out=result.timed_out,
+                        commit_sha=result.commit_sha,
+                        error=None if ok else (result.stderr[-2000:] or "execution failed"))
             except TransitionError as exc:
                 log.warning("lease lost for %s: %s", claim.task.id, exc)
                 status = TaskStatus(self.repo.status_of(claim.task.id))

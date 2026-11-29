@@ -54,9 +54,90 @@ def _safe_relative(path: str) -> bool:
     return bool(path) and not p.is_absolute() and ".." not in p.parts
 
 
+_PLAN_NEW = re.compile(
+    r"(?i)\b(?:implement|create|build|reimplement|rewrite|add)\b|新建|创建|实现|重写|新增")
+_PLAN_PRESERVE = re.compile(
+    r"(?i)\b(?:preserve|keep|retain|existing|unchanged)\b|不要修改|不修改|不能修改|不改动|保留|保持|原样")
+
+
 def function_names(source: str) -> list[str]:
     """Public inventory helper for plans and developer prompts."""
     return sorted(_functions(source))
+
+
+def audit_plan(workspace: Path, contract: RequirementContract,
+               tasks: list[TaskSpec]) -> list[str]:
+    """Reject plans that ask a task to recreate code which already exists.
+
+    The Architect gets the inventory too, but a model can still write "implement
+    sentence_count" for a function already on the integration branch. This check runs
+    before any task is saved, so the plan is refined instead of failing during rework.
+    """
+    root = Path(workspace)
+    problems: list[str] = []
+    for artifact in contract.artifacts:
+        if artifact.startswith("tests/") or Path(artifact).name.startswith("test_"):
+            continue
+        target = root / artifact
+        if not target.is_file():
+            continue
+        try:
+            existing = set(function_names(target.read_text(encoding="utf-8")))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        wanted = existing & set(contract.symbols.get(artifact, []))
+        if not wanted:
+            continue
+        for task in tasks:
+            files = (getattr(task, "owned_files", None)
+                     or getattr(task, "files", None)
+                     or getattr(task, "contract_refs", []))
+            if artifact not in files:
+                continue
+            text = "\n".join([task.title, task.description, *task.acceptance_criteria])
+            if not _PLAN_NEW.search(text) or _PLAN_PRESERVE.search(text):
+                continue
+            names = ", ".join(sorted(wanted))
+            problems.append(
+                f"{artifact}: {names} already exist; the task must preserve them and "
+                "describe only the missing functions")
+    return problems
+
+
+def _is_test_artifact(path: str) -> bool:
+    return path.startswith("tests/") or Path(path).name.startswith("test_")
+
+
+def obsolete_reason(task: TaskSpec, workspace: Path) -> str | None:
+    """Explain why a task no longer has work to do, or return None.
+
+    A plan is a snapshot. By the time a task is claimed, an earlier task may already
+    have added the same functions to the integration branch. Re-checking at dispatch
+    prevents a stale task from spending a model call and then failing unchanged-functions.
+    """
+    required = list(dict.fromkeys(task.required_symbols))
+    files = list(task.owned_files) or list(task.contract_refs)
+    if not required or not files:
+        return None
+    text = "\n".join([task.title, task.description, *task.acceptance_criteria])
+    if any(_is_test_artifact(path) for path in files) and re.search(r"(?i)test|测试", text):
+        return None  # the task may still need to write tests for existing code
+    present: set[str] = set()
+    for path in files:
+        if _is_test_artifact(path) or not path.endswith(".py"):
+            continue
+        target = Path(workspace) / path
+        if not target.is_file():
+            return None  # a missing file is still work
+        try:
+            present.update(function_names(target.read_text(encoding="utf-8")))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            return None
+    missing = [name for name in required if name not in present]
+    if missing:
+        return None
+    return ("required functions already exist in the integration worktree: "
+            + ", ".join(required))
 
 
 def _functions(source: str) -> dict[str, str]:

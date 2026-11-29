@@ -96,6 +96,37 @@ def test_planner_architect_sees_existing_functions(tmp_path):
     assert "textstats/readability.py: sentence_count" in architect_prompt
 
 
+def test_planner_rejects_reimplementing_an_existing_function(tmp_path):
+    (tmp_path / "textstats").mkdir()
+    (tmp_path / "textstats" / "readability.py").write_text(
+        "def sentence_count(text):\n    return 1\n")
+    request = ("新建 `textstats/readability.py`：提供 sentence_count(text) 和 "
+               "avg_word_length(text)\n不要改动现有函数。")
+    bad = TaskGraph(tasks=[PlannedTask(
+        key="A", title="Implement readability",
+        description="Implement sentence_count and avg_word_length",
+        acceptance_criteria=["both work"], files=["textstats/readability.py"])])
+    llm = FakeLLM([bad])
+    state = Planner(llm, max_attempts=1, project_root=tmp_path).run(request)
+    problems = " | ".join(state["problems"])
+    assert "already exist" in problems and "sentence_count" in problems
+
+
+def test_planner_accepts_an_add_only_task_for_an_existing_file(tmp_path):
+    (tmp_path / "textstats").mkdir()
+    (tmp_path / "textstats" / "readability.py").write_text(
+        "def sentence_count(text):\n    return 1\n")
+    request = ("在 `textstats/readability.py` 新增 avg_word_length(text)\n"
+               "不要改动现有函数。")
+    good = TaskGraph(tasks=[PlannedTask(
+        key="A", title="Add avg_word_length",
+        description="Preserve sentence_count; add avg_word_length",
+        acceptance_criteria=["avg_word_length works"], files=["textstats/readability.py"])])
+    llm = FakeLLM([good])
+    state = Planner(llm, max_attempts=1, project_root=tmp_path).run(request)
+    assert not state["problems"]
+
+
 def test_planner_retries_architect_until_valid(repo):
     bad = TaskGraph(tasks=[T("A", ["B"]), T("B", ["A"])])
     good = TaskGraph(tasks=[T("A", files=["src/app.py"]), T("B", ["A"])])
