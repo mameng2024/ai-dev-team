@@ -173,6 +173,90 @@ def audit_plan(workspace: Path, contract: RequirementContract,
 def _is_test_artifact(path: str) -> bool:
     return path.startswith("tests/") or Path(path).name.startswith("test_")
 
+def _top_level_names(source: str) -> set[str]:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                names.add(alias.asname or alias.name.split(".")[0])
+    return names
+
+
+def contract_test_import_problems(workspace: Path, contract: RequirementContract) -> list[str]:
+    """Tests must import the contract module, not a same-named root module.
+
+
+    A request for ``textstats/report.py`` is not satisfied by a root ``report.py``;
+
+    ``from report import to_json`` in a test silently exercises the wrong file. The
+
+    test suite can pass while the requested package API is broken.
+
+    """
+    root = Path(workspace)
+    modules: dict[str, str] = {}
+    for path in contract.artifacts:
+        if not path.endswith(".py") or _is_test_artifact(path):
+            continue
+        module = _module_name(path)
+        if module:
+            modules[module] = path
+    if not modules:
+        return []
+    bare = {module.rsplit(".", 1)[-1]: module
+            for module in modules if "." in module}
+
+    candidates: list[str] = [p for p in contract.artifacts if _is_test_artifact(p)]
+    test_dir = root / "tests"
+    if test_dir.is_dir():
+        candidates += [p.relative_to(root).as_posix() for p in test_dir.rglob("test_*.py")]
+    problems: list[str] = []
+    for rel in dict.fromkeys(candidates):
+        target = root / rel
+        if not target.is_file():
+            continue
+        try:
+            tree = ast.parse(target.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if module in modules:
+                    source = (root / modules[module]).read_text(encoding="utf-8")
+                    allowed = _top_level_names(source)
+                    for alias in node.names:
+                        if alias.name != "*" and alias.name not in allowed:
+                            problems.append(
+                                f"{rel}: imports `{alias.name}` from `{module}`, but "
+                                "that module does not define it")
+                elif module in bare:
+                    qualified = bare[module]
+                    problems.append(
+                        f"{rel}: imports bare `{module}`, which resolves to "
+                        f"{module}.py at the repository root instead of the contract "
+                        f"module `{qualified}`")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in bare:
+                        qualified = bare[alias.name]
+                        problems.append(
+                            f"{rel}: imports bare `{alias.name}`, which resolves to "
+                            f"{alias.name}.py at the repository root instead of the "
+                            f"contract module `{qualified}`")
+    return list(dict.fromkeys(problems))
+
 
 def task_text(task: TaskSpec) -> str:
     return "\n".join([task.title, task.description, *task.acceptance_criteria])
@@ -345,6 +429,12 @@ class ContractVerifier:
                 detail=("outside owned files: " + ", ".join(extra) +
                         "; delete them or add them to the task's owned files") if extra else "",
             ))
+        import_problems = contract_test_import_problems(workspace, contract)
+        if import_problems:
+            checks.append(ContractCheck(
+                name="test-imports", kind="scope", passed=False,
+                detail="; ".join(import_problems),
+            ))
         passed = all(c.passed for c in checks)
         return ContractReport(task_id=task.id, passed=passed, checks=checks)
 
@@ -379,6 +469,12 @@ class ContractVerifier:
                 name=label, kind="command", passed=proc.returncode == 0,
                 detail="" if proc.returncode == 0 else
                 f"exit {proc.returncode}: " + " | ".join(tail),
+            ))
+        import_problems = contract_test_import_problems(workspace, contract)
+        if import_problems:
+            checks.append(ContractCheck(
+                name="test-imports", kind="scope", passed=False,
+                detail="; ".join(import_problems),
             ))
         passed = all(c.passed for c in checks)
         return ContractReport(passed=passed, checks=checks)
