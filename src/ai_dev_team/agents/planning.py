@@ -13,6 +13,7 @@ from typing import Literal, TypedDict
 from pydantic import BaseModel, Field, field_validator
 
 from ..contract import RequirementContract, extract_contract, validate_contract
+from ..contract_verifier import function_names
 from ..domain import TaskSpec
 from ..llm import LLMClient
 from ..repository import find_cycle
@@ -161,6 +162,50 @@ class PlanningState(TypedDict, total=False):
     attempts: int
 
 
+def existing_code_context(root: Path | None, contract: RequirementContract) -> str:
+    """Tell the planner which functions already exist in the requested files.
+
+    Without this the Architect happily writes "implement sentence_count" for a file
+    that already contains it, and the Developer changes the function to satisfy the
+    wording. The contract then rejects the rework.
+    """
+    if root is None:
+        return ""
+    base = Path(root).resolve()
+    rows: list[str] = []
+    for artifact in contract.artifacts:
+        if not artifact.endswith(".py"):
+            continue
+        target = (base / artifact).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError:
+            continue
+        if not target.is_file():
+            continue
+        try:
+            names = function_names(target.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        if names:
+            rows.append(f"- {artifact}: {', '.join(names)}")
+    if not rows:
+        return ""
+    return (
+        "Existing functions in files named by the request. Preserve them exactly; a task "
+        "may add missing functions, but must not reimplement or modify these unless the "
+        "request explicitly allows it:\n" + "\n".join(rows)
+    )
+
+
+def _with_existing_code(context: str, root: Path | None,
+                        contract: RequirementContract) -> str:
+    inventory = existing_code_context(root, contract)
+    if not inventory:
+        return context
+    return (context + "\n\n" if context else "") + inventory
+
+
 class Planner:
     def __init__(self, llm: LLMClient, manager_id: str = "manager",
                  architect_id: str = "architect", max_attempts: int = 3,
@@ -181,8 +226,11 @@ class Planner:
         return self.llm.complete_json(self.manager_id, MANAGER_SYSTEM, user, ProjectPlan)
 
     def design_tasks(self, plan: ProjectPlan, problems: list[str] | None = None,
-                     contract: RequirementContract | None = None) -> TaskGraph:
+                     contract: RequirementContract | None = None,
+                     project_context: str = "") -> TaskGraph:
         user = "Approved plan:\n" + plan.model_dump_json(indent=2)
+        if project_context:
+            user += "\n\nProject context:\n" + project_context
         if contract and contract.has_hard_contract():
             user += ("\n\nImmutable requirement contract (paths and symbols are exact):\n"
                      + contract.model_dump_json(indent=2))
@@ -197,7 +245,8 @@ class Planner:
                 "attempts": 0}
 
     def _architect_node(self, s: PlanningState) -> PlanningState:
-        graph = self.design_tasks(s["plan"], s.get("problems"), s.get("contract"))
+        graph = self.design_tasks(s["plan"], s.get("problems"), s.get("contract"),
+                                  s.get("project_context", ""))
         return {"graph": graph, "attempts": s.get("attempts", 0) + 1}
 
     def _validate_node(self, s: PlanningState) -> PlanningState:
@@ -213,8 +262,10 @@ class Planner:
         return "done"
 
     def run(self, request: str, project_context: str = "") -> PlanningState:
-        state: PlanningState = {"request": request, "project_context": project_context,
-                                "contract": extract_contract(request)}
+        contract = extract_contract(request)
+        context = _with_existing_code(project_context, self.project_root, contract)
+        state: PlanningState = {"request": request, "project_context": context,
+                                "contract": contract}
         try:
             from langgraph.graph import END, StateGraph
         except ImportError:  # sequential fallback with identical semantics

@@ -142,6 +142,18 @@ def test_prompt_restricts_changes_to_owned_files():
     assert "Add or update tests that prove" not in prompt
 
 
+def test_prompt_lists_existing_functions_to_preserve(tmp_path):
+    (tmp_path / "textstats").mkdir()
+    (tmp_path / "textstats" / "readability.py").write_text(
+        "def sentence_count(text):\n    return 1\n")
+    task = TaskSpec(id="T1", project_id="p", title="Add avg_word_length", description="d",
+                    owned_files=["textstats/readability.py"])
+    prompt = build_prompt(task, None, tmp_path)
+    assert "Existing functions in the allowed files" in prompt
+    assert "textstats/readability.py: sentence_count" in prompt
+    assert "do not modify, rename, reformat or remove them" in prompt
+
+
 def test_full_run_two_parallel_then_dependent(env):
     repo = env["repo"]
     plan(env, {

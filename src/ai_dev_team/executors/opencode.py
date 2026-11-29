@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..contract_verifier import function_names
 from ..domain import ExecutionResult, TaskSpec
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # colour codes from opencode
@@ -58,7 +59,32 @@ def probe(binary: str = "opencode", timeout: int = 20) -> OpenCodeCapabilities:
     return caps
 
 
-def build_prompt(task: TaskSpec, rework_notes: list[str] | None) -> str:
+def _existing_inventory(workspace: Path | None, files: list[str]) -> str:
+    """List functions already in the task's files, so the developer preserves them."""
+    if workspace is None:
+        return ""
+    rows: list[str] = []
+    for path in files:
+        if not path.endswith(".py"):
+            continue
+        target = workspace / path
+        try:
+            names = function_names(target.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        if names:
+            rows.append(f"- {path}: {', '.join(names)}")
+    if not rows:
+        return ""
+    return (
+        "Existing functions in the allowed files. The contract compares them by AST: "
+        "do not modify, rename, reformat or remove them; add only the missing functions.\n"
+        + "\n".join(rows) + "\n\n"
+    )
+
+
+def build_prompt(task: TaskSpec, rework_notes: list[str] | None,
+                 workspace: Path | None = None) -> str:
     criteria = "\n".join(f"- {item}" for item in task.acceptance_criteria)
     fixes = ""
     if rework_notes:
@@ -66,6 +92,7 @@ def build_prompt(task: TaskSpec, rework_notes: list[str] | None) -> str:
                  "attempt is last; all must be resolved:\n"
                  + "\n".join(f"- {n}" for n in rework_notes) + "\n\n")
     owned = list(task.owned_files) or list(task.contract_refs)
+    existing = _existing_inventory(workspace, owned)
     if owned:
         scope = (
             "Allowed files for this task (the contract rejects every other path):\n"
@@ -82,12 +109,13 @@ def build_prompt(task: TaskSpec, rework_notes: list[str] | None) -> str:
     return (
         "You are a software development worker. Implement only this task.\n"
         f"Task ID: {task.id}\nTitle: {task.title}\n\n{task.description}\n\n"
-        f"Acceptance criteria:\n{criteria}\n\n{fixes}{scope}"
+        f"Acceptance criteria:\n{criteria}\n\n{fixes}{existing}{scope}"
         "You MUST use the edit/write tools to change the files in this workspace. "
         "The orchestrator checks git diff after you finish: a reply that only describes "
         "or plans changes is rejected as an empty diff. Do not stop until the code and "
         "any allowed tests are written.\n\n"
         "Rules: work only inside the current directory. Respect the existing architecture. "
+        "If a required function already exists, keep it unchanged and add only what is missing. "
         f"{tests_rule}Do not read secrets. Do not commit, merge, push, rebase or switch "
         "branches (the orchestrator does that). Run the relevant tests before finishing. "
         "End with a short summary of changed files, tests and remaining risks."
@@ -137,7 +165,7 @@ class OpenCodeExecutor:
                       rework_notes: list[str] | None = None) -> ExecutionResult:
         execution_id = str(uuid.uuid4())
         started = datetime.now(UTC)
-        prompt = build_prompt(task, rework_notes)
+        prompt = build_prompt(task, rework_notes, workspace)
         cmd = await asyncio.to_thread(self.command, model, prompt, workspace)
         # cwd= alone does not update the inherited PWD.  OpenCode can resolve its
         # project root from PWD, which would make it edit the main checkout instead

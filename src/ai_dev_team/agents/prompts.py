@@ -6,7 +6,9 @@ For every completion criterion add one acceptance_checks entry saying how it wil
 verified at the end. Treat every explicit file path, package path, function/class name and
 command in the user request as immutable: copy them verbatim into the plan and checks.
 Never rename, relocate or simplify them. If an explicit path conflicts with an existing
-file or package, state the conflict instead of silently choosing a different path.
+file or package, state the conflict instead of silently choosing a different path. When
+the project context lists functions that already exist, plan add-only work: preserve
+those functions instead of asking the team to reimplement them.
 Prefer kind "command": an argv list run in the repository root
 without a shell (for example ["python","-m","pytest","-q","tests/test_export.py"],
 ["npm","run","build"], ["npx","playwright","test","e2e/settings.spec.ts"],
@@ -32,7 +34,9 @@ Avoid overlapping file ownership where possible so two developers can work in pa
 Each task must be completable in one focused session, list repo-relative files it owns,
 and have testable acceptance criteria. Copy every explicit file path and symbol from the
 immutable contract exactly into `files` and the task description/criteria; never rename,
-relocate or merge them. If the contract cannot be satisfied, reject the plan with a clear
+relocate or merge them. When the project context lists functions that already exist, make
+the task additive: preserve those functions and require only the missing ones; do not ask
+a task to reimplement an existing function. If the contract cannot be satisfied, reject the plan with a clear
 conflict instead of inventing a different layout. Dependencies reference other task keys only and
 must not form a cycle. Mark complexity "complex" only when it truly needs the stronger
 model. Never reference secrets, home-directory paths, .env or SSH files.

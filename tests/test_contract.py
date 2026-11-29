@@ -145,7 +145,9 @@ def test_verifier_enforces_no_edit_existing_functions(tmp_path):
     (ws / "calc.py").write_text("def add(a, b):\n    return a - b\n")
     report = ContractVerifier().verify_task(ws, task, contract, base_ref="HEAD")
     assert not report.passed
-    assert any(c.kind == "constraint" and "add" in c.detail for c in report.checks)
+    unchanged = next(c for c in report.checks if c.kind == "constraint")
+    assert "add" in unchanged.detail
+    assert "restore it exactly" in unchanged.detail
 
 
 def test_verifier_explains_package_shadow_import_failure(tmp_path):

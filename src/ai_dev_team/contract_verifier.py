@@ -54,6 +54,11 @@ def _safe_relative(path: str) -> bool:
     return bool(path) and not p.is_absolute() and ".." not in p.parts
 
 
+def function_names(source: str) -> list[str]:
+    """Public inventory helper for plans and developer prompts."""
+    return sorted(_functions(source))
+
+
 def _functions(source: str) -> dict[str, str]:
     """Qualified top-level functions/methods, by AST, for the no-edit constraint."""
     tree = ast.parse(source)
@@ -142,7 +147,8 @@ class ContractVerifier:
         changed = sorted(name for name, source in before.items()
                          if after.get(name) != source)
         return ContractCheck(name=label, kind="constraint", passed=not changed,
-                             detail=("existing function modified: " + ", ".join(changed))
+                             detail=("existing function modified: " + ", ".join(changed) +
+                                     "; restore it exactly and add only new functions")
                              if changed else "")
 
     def verify_task(self, workspace: Path, task: TaskSpec,

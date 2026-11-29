@@ -52,7 +52,9 @@ are extracted into an immutable contract (for example `textstats/report.py` and
 those paths, rename the symbols, or drop the acceptance command. Plans that do are
 rejected and sent back to the Architect. If a requested package path conflicts with an
 existing module (such as `textstats.py` blocking `textstats/`), the plan is rejected
-instead of silently writing `textstats.py`.
+instead of silently writing `textstats.py`. Planning and the Developer prompt also list
+functions that already exist in the requested files, so a task adds missing functions
+instead of reimplementing working ones.
 
 After the test gate, the Reviewer's deterministic preflight checks that every owned file
 exists, every required Python symbol is importable and callable, and the diff touches no

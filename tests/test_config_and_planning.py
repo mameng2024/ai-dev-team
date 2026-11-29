@@ -81,6 +81,21 @@ def test_planner_rejects_package_file_conflict(tmp_path):
     assert any("textstats.py" in p and "cannot be created" in p for p in state["problems"])
 
 
+def test_planner_architect_sees_existing_functions(tmp_path):
+    (tmp_path / "textstats").mkdir()
+    (tmp_path / "textstats" / "readability.py").write_text(
+        "def sentence_count(text):\n    return 1\n")
+    request = "在 `textstats/readability.py` 增加 avg_word_length(text)\n不要改动现有函数。"
+    graph = TaskGraph(tasks=[T("A", files=["textstats/readability.py"],
+                               crit=("avg_word_length exists",))])
+    llm = FakeLLM([graph])
+    state = Planner(llm, max_attempts=1, project_root=tmp_path).run(request)
+    assert not state["problems"]
+    architect_prompt = llm.calls[1][1]
+    assert "Existing functions" in architect_prompt
+    assert "textstats/readability.py: sentence_count" in architect_prompt
+
+
 def test_planner_retries_architect_until_valid(repo):
     bad = TaskGraph(tasks=[T("A", ["B"]), T("B", ["A"])])
     good = TaskGraph(tasks=[T("A", files=["src/app.py"]), T("B", ["A"])])
