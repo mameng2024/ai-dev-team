@@ -317,12 +317,6 @@ function acceptanceCard(p, running, planned){
   const acc = p.acceptance || {status:"NO_PLAN"};
   const card = el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"③ 整体验收", planned?"":lockBadge()),
     el("div",{class:"mini"}, el("span",{},ACC[acc.status]||acc.status), acc.stale? el("span",{style:"color:#b26a00"},"集成分支有新改动，需要重新验收"):""));
-  if(acc.contract){
-    const files=(acc.contract.artifacts||[]).join(" · ");
-    const symbols=Object.entries(acc.contract.symbols||{}).map(([f,ns])=>f+": "+ns.join(", ")).join("；");
-    card.append(el("div",{class:"hint"},"需求契约已锁定（路径和函数名不可改）："
-      +[files,symbols].filter(Boolean).join("；")));
-  }
   if(acc.status==="NO_PLAN"){ card.append(el("div",{class:"hint"}, planned ? "用“规划并保存任务”后，这里会列出完成标准和检查方式。" : "先完成第①步：规划并保存任务，这里才会显示验收标准。")); return card; }
   if(acc.status==="IN_PROGRESS"){ card.append(el("div",{class:"hint"},`还有 ${acc.pending.length} 个任务没完成：${acc.pending.join(", ")}`)); return card; }
   card.append(el("div",{class:"hint"},"先由程序在集成分支跑检查命令和全部测试，Manager 再逐条对照完成标准；没证据的不会算通过，看不出来的交给你。"));
@@ -340,12 +334,6 @@ function acceptanceCard(p, running, planned){
         c.evidence? el("p",{style:"white-space:pre-wrap;font-size:12px;color:#555"},c.evidence.slice(0,600)) : "",
         c.status==="needs_human" && c.how_to_verify ? el("p",{},"怎么验："+c.how_to_verify) : "");
     })));
-    if(m.contract_report){
-      const bad=(m.contract_report.checks||[]).filter(c=>!c.passed);
-      card.append(bad.length
-        ? el("ul",{class:"problems"}, bad.map(c=>el("li",{},"契约检查未通过："+c.name+(c.detail?" · "+c.detail:""))))
-        : el("div",{class:"hint"},"需求契约检查全部通过。"));
-    }
     if(m.summary) card.append(el("p",{},"Manager："+m.summary));
     if(m.human_focus?.length) card.append(el("ul",{}, m.human_focus.map(x=>el("li",{},x))));
     if(m.screenshots?.length){

@@ -38,6 +38,15 @@ def test_app_requires_a_saved_plan_before_development_actions():
     assert "step-locked" in html
 
 
+def test_ui_does_not_show_contract_details():
+    from importlib.resources import files
+
+    dashboard = (files("ai_dev_team") / "dashboard.html").read_text(encoding="utf-8")
+    app = (files("ai_dev_team") / "app.html").read_text(encoding="utf-8")
+    assert "<th>契约</th>" not in dashboard
+    assert "需求契约已锁定" not in app
+
+
 def test_packaged_app_accepts_python_dash_m_for_jobs(tmp_path, monkeypatch, capsys):
     """Jobs launch `sys.executable -m ai_dev_team ...`; in the packaged app sys.executable
     is the app itself, which used to fail with `No such option: -m`."""
