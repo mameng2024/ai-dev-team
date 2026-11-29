@@ -956,6 +956,11 @@ class TaskRepository:
                         plan_id=plan_id)
         return aid
 
+    def add_event(self, event_type: str, project_id: str | None = None,
+                  task_id: str | None = None, **payload) -> None:
+        with self.db.transaction() as conn:
+            self._event(conn, event_type, task_id=task_id, project_id=project_id, **payload)
+
     def acceptances(self, project_id: str, plan_id: str | None = None) -> list[dict]:
         q, params = "SELECT * FROM acceptances WHERE project_id=?", [project_id]
         if plan_id:

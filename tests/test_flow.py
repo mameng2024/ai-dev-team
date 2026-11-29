@@ -278,3 +278,22 @@ def test_review_placeholder_while_reviewer_process_runs(repo, config_path):
     pipe._end_live(cid, "RuntimeError: review worker failed")
     [row] = repo.model_calls("p1")
     assert row["status"] == "ERROR" and "review worker failed" in row["output_preview"]
+
+
+def test_manager_is_busy_for_the_whole_acceptance(repo):
+    repo.record_call(role="manager", kind="llm", model="mgr-model", status="OK",
+                     project_id="p1")                     # an earlier plan
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE model_calls SET created_at=datetime('now','-1 hour'),"
+                     " finished_at=datetime('now','-1 hour')")
+    repo.add_event("ACCEPTANCE_STARTED", project_id="p1")
+    f = flow_state(repo.db.path, "p1")
+    mgr = f["roles"]["manager"]
+    assert mgr["thinking"] and mgr["activity"] == "整体验收"    # checks run, no model call yet
+    repo.record_call(role="manager", kind="llm", model="mgr-model", status="OK",
+                     project_id="p1")                     # the acceptance judgement
+    repo.add_event("ACCEPTANCE_ENDED", project_id="p1")
+    f = flow_state(repo.db.path, "p1")
+    assert not f["roles"]["manager"]["thinking"]
+    edges = {(e["from"], e["to"]): e for e in f["edges"]}
+    assert not edges[("manager", "architect")]["active"]  # acceptance is not 规划

@@ -243,6 +243,16 @@ class ManagerAcceptance:
         self.check_timeout_s = check_timeout_s
 
     def run(self, project_id: str) -> AcceptanceReport:
+        """Manager acceptance. ACCEPTANCE_STARTED / ACCEPTANCE_ENDED bracket the whole
+        run (tests and contract checks can take minutes before the model is asked), so
+        the team board shows the Manager as busy for all of it."""
+        self.repo.add_event("ACCEPTANCE_STARTED", project_id=project_id)
+        try:
+            return self._run(project_id)
+        finally:
+            self.repo.add_event("ACCEPTANCE_ENDED", project_id=project_id)
+
+    def _run(self, project_id: str) -> AcceptanceReport:
         rec = self.repo.latest_plan(project_id)
         if rec is None:
             raise AcceptanceError("no saved plan for this project; plan (and save) first")

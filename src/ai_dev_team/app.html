@@ -458,7 +458,7 @@ function renderAgents(d){
     const st = box.querySelector(".state"); st.textContent = state; st.title = state;
     const m = box.querySelector(".model"); m.textContent = info.model ? "模型 " + shortModel(info.model) : "模型 未配置"; m.title = info.model || "";
     const t = box.querySelector(".task");
-    t.textContent = info.thinking ? (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中")) : "当前没有任务";
+    t.textContent = info.thinking ? (info.activity || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中"))) : "当前没有任务";
     t.title = t.textContent;
     if(r==="developer"){
       const b = box.querySelector(".badges"); b.innerHTML = "";

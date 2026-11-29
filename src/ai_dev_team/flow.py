@@ -32,6 +32,7 @@ EDGES = (
 )
 
 WINDOW_S = 8
+ACCEPTANCE_STALE_S = 3600   # a STARTED with no ENDED this old belongs to a dead process
 
 # Task transitions (target status) that are a handoff along an edge.
 TRANSITION_EDGE = {
@@ -62,6 +63,23 @@ def role_of(agent_id: str | None, kind: str | None, role_map: dict[str, str]) ->
         if rid.startswith(r):
             return r
     return None
+
+
+def _acceptance_windows(events: list[dict]) -> list[tuple[str, str | None]]:
+    """(start, end) created_at pairs of Manager acceptance runs; end None = running."""
+    out: list[tuple[str, str | None]] = []
+    end: str | None = None
+    for e in events:  # newest first
+        if e["event_type"] == "ACCEPTANCE_ENDED":
+            end = e["created_at"]
+        elif e["event_type"] == "ACCEPTANCE_STARTED":
+            out.append((e["created_at"], end))
+            end = None
+    return out
+
+
+def _in_windows(ts: str | None, windows: list[tuple[str, str | None]]) -> bool:
+    return bool(ts) and any(s <= ts and (e is None or ts <= e) for s, e in windows)
 
 
 def _iso(ts: str | None) -> str | None:
@@ -131,6 +149,24 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
                             elapsed_s=info["elapsed_s"])
     roles["developer"].update(count=len(devs), active=devs)
 
+    # Manager acceptance: busy from ACCEPTANCE_STARTED to ACCEPTANCE_ENDED, including
+    # the test and contract checks that run before its model call.
+    acc_start = acc_end = None
+    for e in events:  # newest first
+        if e["event_type"] == "ACCEPTANCE_STARTED" and acc_start is None:
+            acc_start = e
+        elif e["event_type"] == "ACCEPTANCE_ENDED" and acc_end is None:
+            acc_end = e
+    accepting = bool(acc_start and (acc_end is None
+                                    or acc_end["created_at"] < acc_start["created_at"])
+                     and acc_start["age_s"] <= ACCEPTANCE_STALE_S)
+    if accepting:
+        mgr = roles["manager"]
+        if not mgr["thinking"]:
+            mgr.update(thinking=True, task_id=None, since=_iso(acc_start["created_at"]),
+                       elapsed_s=max(0, int(acc_start["age_s"])))
+        mgr["activity"] = "整体验收"
+
     # Edges: the latest handoff event on each.
     last: dict[tuple[str, str], tuple[str, float]] = {}
     for e in events:  # newest first
@@ -145,9 +181,11 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
         if key and key not in last:
             last[key] = (e["created_at"], e["age_s"])
     # Manager -> Architect: the Manager finished its plan and handed it to the Architect.
+    windows = _acceptance_windows(events)
     for c in recent:  # newest first
         if (role_of(c["role"], c["kind"], role_map) == "manager" and c["task_id"] is None
-                and c["status"] == "OK" and c["finished_at"]):
+                and c["status"] == "OK" and c["finished_at"]
+                and not _in_windows(c["created_at"], windows)):  # acceptance is not 规划
             last[("manager", "architect")] = (c["finished_at"], c["finished_age_s"])
             break
 
@@ -174,7 +212,7 @@ def _read(conn: sqlite3.Connection, project_id: str | None):
         f"""SELECT role, kind, model, task_id, created_at, {AGE.format(col='created_at')} AS age_s
             FROM model_calls WHERE status='RUNNING' {pc} ORDER BY id""", pp)]
     recent = [dict(r) for r in conn.execute(
-        f"""SELECT role, kind, model, task_id, status, finished_at,
+        f"""SELECT role, kind, model, task_id, status, created_at, finished_at,
             {AGE.format(col='finished_at')} AS finished_age_s
             FROM model_calls WHERE status<>'RUNNING' {pc} ORDER BY id DESC LIMIT 200""", pp)]
     if project_id:
