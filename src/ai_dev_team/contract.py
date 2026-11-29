@@ -26,7 +26,10 @@ _PATH_RE = re.compile(
     + r"))"
 )
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
-_CALL_RE = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\(")
+# The request is prose, not code: users often type a full-width （ with a Chinese IME,
+# and a name can sit right after a Chinese character (加to_json(text)).  Only the name
+# itself must be a valid ASCII Python identifier.
+_CALL_RE = re.compile(r"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)\s*[(（]")
 _CONSTRAINT_RE = re.compile(
     r"(不要|不得|不能|禁止|必须|do not|must not|without changing)", re.IGNORECASE)
 _COMMAND_RE = re.compile(

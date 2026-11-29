@@ -255,3 +255,8 @@ def test_non_contract_task_with_owned_files_can_complete(repo):
         conn.execute("UPDATE tasks SET status='MERGED' WHERE id='p1:T1'")
         assert repo._transition(conn, "p1:T1", S.COMPLETED,
                                 expected=S.MERGED) == S.MERGED
+
+def test_full_width_parens_and_chinese_neighbours_bind_symbols():
+    from ai_dev_team.contract import extract_contract
+    c = extract_contract("在 textstats/report.py 加 to_json（text） 和函数to_csv(text)")
+    assert c.symbols == {"textstats/report.py": ["to_json", "to_csv"]}
