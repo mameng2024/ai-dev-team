@@ -229,11 +229,22 @@ def events(task_id: str | None = None, limit: int = 50):
 
 
 @app.command("retry-blocked")
-def retry_blocked(project_id: str):
-    """Put a project's BLOCKED tasks back in the queue with fresh retries."""
+def retry_blocked(
+        project_id: str,
+        all_tasks: bool = typer.Option(
+            False, "--all-tasks", help="Also requeue BLOCKED tasks from older plans.")):
+    """Put BLOCKED tasks of the latest plan back in the queue with fresh retries."""
     _, repo = _repo()
-    ids = repo.retry_blocked(project_id)
+    latest = None if all_tasks else repo.latest_plan(project_id)
+    scope = latest["task_ids"] if latest else None
+    ids = repo.retry_blocked(project_id, scope)
     print(f"已重新排队 {len(ids)} 个阻塞任务: {', '.join(ids) or '-'}")
+    if scope is not None:
+        older = [t["id"] for t in repo.list_tasks(project_id)
+                 if t["status"] == "BLOCKED" and t["id"] not in set(scope)]
+        if older:
+            print(f"旧计划里还有 {len(older)} 个阻塞任务未动（{', '.join(older)}）。"
+                  "正式开发只跑最新计划；要处理它们，请重新规划。")
     if ids:
         print("点「正式开发」继续。")
 

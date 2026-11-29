@@ -292,7 +292,7 @@ function renderDetail(){
       el("button",{class:"btn primary",disabled:devDisabled?"":null,onclick:()=>start("run",{project:p.id,mode:"opencode"})},"开始正式开发"),
       el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"),
       el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("recover")},"恢复中断任务"),
-      el("button",{class:"btn",disabled:(devDisabled||!c.BLOCKED)?"":null,onclick:()=>{ if(confirm("把阻塞的任务重新排队？")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务")),
+      el("button",{class:"btn",disabled:(devDisabled||!c.BLOCKED)?"":null,onclick:()=>{ if(confirm("把最新计划里阻塞的任务重新排队？旧计划的任务不受影响。")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务")),
     el("div",{class:"hint"}, planned ? "OpenCode 在独立 worktree 写代码，测试、审核后合并到集成分支；main 不会被改动。" : "先完成第①步：写出需求并点击“规划并保存任务”，这里才会启用。"),
     running ? el("div",{class:"hint"},"这个项目正在执行操作，结束或停止后才能开始新的。") : ""));
 

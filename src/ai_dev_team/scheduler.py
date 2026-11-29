@@ -167,7 +167,7 @@ class DurableScheduler:
                                 if claim.attempt == 1 else None)
                     if obsolete:
                         log.info("%s: task is already done: %s", claim.task.id, obsolete)
-                        status = self.repo.block_claimed(claim, obsolete)
+                        status = self.repo.complete_obsolete(claim, obsolete)
                     else:
                         call_id = self._start_call(claim, worker)
                         result = await self.executor.execute(

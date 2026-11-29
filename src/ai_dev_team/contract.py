@@ -111,12 +111,32 @@ def _calls_in(text: str) -> list[str]:
     return _dedupe(out)
 
 
+_CMD_LABEL_RE = re.compile(
+    r"(?:验收|验证|运行|执行|测试命令|命令|acceptance|verify|verification|run|command)"
+    r"\s*[:：]\s*(.+)", re.IGNORECASE)
+
+
+def _command_candidates(text: str) -> list[str]:
+    """Places where a request states a command, not prose that happens to say "make"/"go".
+
+    Accepted: `backticked` text, the text after a label such as 验收： or run:, and a line
+    that itself starts with the program name.
+    """
+    out: list[str] = list(_BACKTICK_RE.findall(text))
+    for line in text.splitlines():
+        line = line.strip().lstrip("-*• ").strip()
+        out.extend(m.group(1) for m in _CMD_LABEL_RE.finditer(line))
+        out.append(line)
+    return out
+
+
 def _commands_in(text: str) -> list[list[str]]:
     out: list[list[str]] = []
-    for m in _COMMAND_RE.finditer(text):
-        raw = m.group(0).strip()
-        if not raw:
+    for candidate in _command_candidates(text):
+        m = _COMMAND_RE.match(candidate.strip())
+        if not m:
             continue
+        raw = m.group(0).strip()
         try:
             argv = shlex.split(raw)
         except ValueError:

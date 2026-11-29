@@ -431,12 +431,20 @@ class TaskRepository:
                 or ex["status"] != "ACTIVE":
             raise TransitionError(f"{claim.task.id}: lease lost by {claim.worker_id}")
 
-    def retry_blocked(self, project_id: str) -> list[str]:
-        """Give BLOCKED tasks of a project a fresh set of retries (user's 重试)."""
+    def retry_blocked(self, project_id: str,
+                      task_ids: list[str] | None = None) -> list[str]:
+        """Give BLOCKED tasks a fresh set of retries (user's 重试).
+
+        ``task_ids`` limits it to one plan: 正式开发 only runs the latest plan, so
+        requeueing older tasks would leave them READY but never run.
+        """
         done: list[str] = []
         with self.db.transaction() as conn:
             rows = conn.execute("SELECT id FROM tasks WHERE project_id=? AND status='BLOCKED'",
                                 (project_id,)).fetchall()
+            if task_ids is not None:
+                keep = set(task_ids)
+                rows = [r for r in rows if r["id"] in keep]
             for r in rows:
                 deps = conn.execute(
                     """SELECT COUNT(*) FROM task_dependencies d JOIN tasks t
@@ -523,24 +531,27 @@ class TaskRepository:
             self._transition(conn, tid, S.REWORK, expected=S.REVIEWING, reason="review REWORK")
             return self._requeue_rework(conn, tid, result.required_fixes, source="审核打回")
 
-    def block_claimed(self, claim: Claim, reason: str) -> TaskStatus:
-        """Stop a claimed task before its Developer starts because its work is already done."""
+    def complete_obsolete(self, claim: Claim, reason: str) -> TaskStatus:
+        """Finish a claimed task whose work is already on the integration branch.
+
+        BLOCKED would be wrong here: dependents wait for COMPLETED and would never run,
+        and 重试 would just find the same functions again. Nothing is merged; the final
+        整体验收 still checks the whole contract.
+        """
         with self.db.transaction() as conn:
             self._check_owner(conn, claim)
             conn.execute(
-                """UPDATE executions SET status='ABANDONED', finished_at=datetime('now'),
+                """UPDATE executions SET status='SUCCEEDED', finished_at=datetime('now'),
                    exit_code=0 WHERE id=?""", (claim.execution_id,))
             conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
             self._transition(
-                conn, claim.task.id, S.BLOCKED, expected=S.RUNNING,
-                reason=f"obsolete task: {reason}",
+                conn, claim.task.id, S.COMPLETED, expected=S.RUNNING,
+                reason=f"already done: {reason}",
                 extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
-                          "assigned_worker=NULL, last_error=?",
-                extra_params=(reason,),
+                          "assigned_worker=NULL, commit_sha=NULL, last_error=NULL",
             )
-            self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id,
-                        cause="task already implemented")
-            return S.BLOCKED
+            self._event(conn, "TASK_ALREADY_DONE", task_id=claim.task.id, cause=reason)
+            return S.COMPLETED
 
     def complete_verification(self, claim: Claim, *, contract_report: dict | None = None,
                               test_report: dict | None = None) -> TaskStatus:

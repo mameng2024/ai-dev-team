@@ -115,3 +115,16 @@ def test_user_can_retry_blocked_task(repo):
     assert c is not None and c.task.id == "t1"
     repo.mark_running(c)
     assert repo.finish_execution(c, success=False, exit_code=1) == S.READY
+
+
+def test_retry_blocked_can_be_limited_to_one_plan(repo):
+    for tid in ("old", "new"):
+        repo.create_task(spec(tid))
+    repo.promote_ready()
+    for tid in ("old", "new"):
+        for _ in range(4):
+            c = repo.claim_next("developer-a", "m", 60, None, [tid])
+            repo.mark_running(c)
+            repo.finish_execution(c, success=False, exit_code=1)
+    assert repo.retry_blocked("p1", ["new"]) == ["new"]
+    assert repo.status_of("old") == S.BLOCKED

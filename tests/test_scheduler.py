@@ -69,21 +69,23 @@ def test_dag_runs_in_dependency_order_with_simulated_pipeline(repo):
     assert {t["status"] for t in repo.list_tasks()} == {"COMPLETED"}
 
 
-def test_task_with_all_required_functions_already_present_is_blocked(repo, tmp_path):
+def test_task_with_all_required_functions_already_present_is_completed(repo, tmp_path):
     (tmp_path / "textstats").mkdir()
     (tmp_path / "textstats" / "readability.py").write_text(
         "def sentence_count(text):\n    return 1\n")
     repo.create_tasks([TaskSpec(
         id="x", project_id="p1", title="Implement readability",
         description="Implement sentence_count", acceptance_criteria=["works"],
-        owned_files=["textstats/readability.py"], required_symbols=["sentence_count"])])
+        owned_files=["textstats/readability.py"], required_symbols=["sentence_count"]),
+        TaskSpec(id="y", project_id="p1", title="Next", description="after x",
+                 acceptance_criteria=["works"], dependencies=["x"])])
     ex = DryRunExecutor()
     sched = DurableScheduler(repo, ex, WORKERS, lambda c: tmp_path, poll_seconds=0.01)
     report = asyncio.run(sched.run_until_idle())
-    assert ex.calls == []
-    assert report.outcomes["x"] == "BLOCKED"
-    assert repo.status_of("x").value == "BLOCKED"
-    assert repo.latest_execution("x")["status"] == "ABANDONED"
+    assert [c[0] for c in ex.calls] == ["y"]          # x skipped, its dependent still runs
+    assert report.outcomes["x"] == "COMPLETED"
+    assert repo.status_of("x").value == "COMPLETED"
+    assert repo.latest_execution("x")["status"] == "SUCCEEDED"
 
 
 class FakeVerifier:
