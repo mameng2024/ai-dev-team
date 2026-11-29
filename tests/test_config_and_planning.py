@@ -145,6 +145,23 @@ def test_planner_accepts_an_add_only_task_for_an_existing_file(tmp_path):
     assert not state["problems"]
 
 
+def test_planner_rejects_task_when_every_required_function_exists(tmp_path):
+    (tmp_path / "textstats").mkdir()
+    (tmp_path / "textstats" / "readability.py").write_text(
+        "def sentence_count(text):\n    return 1\n\n"
+        "def avg_word_length(text):\n    return 1.0\n")
+    request = ("`textstats/readability.py` 提供 sentence_count(text) 和 "
+               "avg_word_length(text)\n不要改动现有函数。")
+    graph = TaskGraph(tasks=[PlannedTask(
+        key="A", title="Verify readability",
+        description="sentence_count and avg_word_length",
+        acceptance_criteria=["both work"], files=["textstats/readability.py"])])
+    llm = FakeLLM([graph])
+    state = Planner(llm, max_attempts=1, project_root=tmp_path).run(request)
+    problems = " | ".join(state["problems"])
+    assert "every required function already exists" in problems
+
+
 def test_planner_retries_architect_until_valid(repo):
     bad = TaskGraph(tasks=[T("A", ["B"]), T("B", ["A"])])
     good = TaskGraph(tasks=[T("A", files=["src/app.py"]), T("B", ["A"])])

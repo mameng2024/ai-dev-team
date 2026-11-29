@@ -147,7 +147,9 @@ class DurableScheduler:
             try:
                 self.repo.mark_running(claim)
                 workspace = self.workspace_fn(claim)
-                obsolete = obsolete_reason(claim.task, workspace)
+                # Never block a rework: the worktree may already contain the symbols
+                # from an earlier attempt, but the task still has fixes to make.
+                obsolete = obsolete_reason(claim.task, workspace) if claim.attempt == 1 else None
                 if obsolete:
                     log.info("%s: task is already done: %s", claim.task.id, obsolete)
                     status = self.repo.block_claimed(claim, obsolete)

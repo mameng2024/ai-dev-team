@@ -55,7 +55,9 @@ existing module (such as `textstats.py` blocking `textstats/`), the plan is reje
 instead of silently writing `textstats.py`. Planning and the Developer prompt also list
 functions that already exist in the requested files, so a task adds missing functions
 instead of reimplementing working ones. Before any plan is saved, a deterministic
-repository audit rejects tasks that ask to implement or create an existing function.
+repository audit rejects tasks that ask to implement or create an existing function,
+and rejects a task whose required functions all already exist. A plan with no real work
+left is refined before it is saved, instead of producing BLOCKED tasks later.
 Immediately before a Developer starts, the scheduler rechecks the task against its
 worktree; if every required function already exists, it blocks the stale task instead
 of spending a model call and failing the same contract check again.

@@ -58,6 +58,7 @@ _PLAN_NEW = re.compile(
     r"(?i)\b(?:implement|create|build|reimplement|rewrite|add)\b|新建|创建|实现|重写|新增")
 _PLAN_CREATE = re.compile(r"(?i)\b(?:create|new file|from scratch)\b|新建|创建")
 _PLAN_FILE = re.compile(r"(?i)\.py\b|\bfile\b|\bmodule\b|文件|模块")
+_PLAN_MODIFY = re.compile(r"(?i)\b(?:modify|change|refactor|update|rewrite)\b|修改|重构|更新")
 _PLAN_PRESERVE = re.compile(
     r"(?i)\b(?:preserve|keep|retain|existing|unchanged)\b|不要修改|不修改|不能修改|不改动|保留|保持|原样")
 
@@ -77,6 +78,19 @@ def audit_plan(workspace: Path, contract: RequirementContract,
     """
     root = Path(workspace)
     problems: list[str] = []
+
+    def task_files(task: TaskSpec) -> list[str]:
+        return (getattr(task, "owned_files", None)
+                or getattr(task, "files", None)
+                or getattr(task, "contract_refs", []))
+
+    def task_text(task: TaskSpec) -> str:
+        return "\n".join([task.title, task.description, *task.acceptance_criteria])
+
+    def test_task(task: TaskSpec, files: list[str]) -> bool:
+        return (any(_is_test_artifact(path) for path in files)
+                and bool(re.search(r"(?i)test|测试", task_text(task))))
+
     for artifact in contract.artifacts:
         if artifact.startswith("tests/") or Path(artifact).name.startswith("test_"):
             continue
@@ -89,17 +103,17 @@ def audit_plan(workspace: Path, contract: RequirementContract,
             existing = set()
         wanted = existing & set(contract.symbols.get(artifact, []))
         for task in tasks:
-            files = (getattr(task, "owned_files", None)
-                     or getattr(task, "files", None)
-                     or getattr(task, "contract_refs", []))
+            files = task_files(task)
             if artifact not in files:
                 continue
-            text = "\n".join([task.title, task.description, *task.acceptance_criteria])
+            text = task_text(task)
             if (_PLAN_CREATE.search(text) and _PLAN_FILE.search(text)
                     and not _PLAN_PRESERVE.search(text)):
                 problems.append(
                     f"{artifact} already exists; the task must extend it and preserve "
                     "existing code, not create it")
+                continue
+            if test_task(task, files):
                 continue
             if not wanted or not _PLAN_NEW.search(text) or _PLAN_PRESERVE.search(text):
                 continue
@@ -107,6 +121,39 @@ def audit_plan(workspace: Path, contract: RequirementContract,
             problems.append(
                 f"{artifact}: {names} already exist; the task must preserve them and "
                 "describe only the missing functions")
+
+    # A task can avoid the wording check by saying "verify" or nothing at all. If all
+    # of its required functions are already present, it has no implementation work left.
+    for task in tasks:
+        files = task_files(task)
+        if not files or test_task(task, files):
+            continue
+        text = task_text(task)
+        if _PLAN_MODIFY.search(text) and not _PLAN_CREATE.search(text):
+            continue  # an explicitly requested modification is real work
+        required = {name for path in files for name in contract.symbols.get(path, [])}
+        if not required:
+            continue
+        present: set[str] = set()
+        complete = True
+        for path in files:
+            target = root / path
+            if not target.is_file():
+                complete = False
+                break
+            if _is_test_artifact(path) or not path.endswith(".py"):
+                continue
+            try:
+                present.update(function_names(target.read_text(encoding="utf-8")))
+            except (OSError, SyntaxError, UnicodeDecodeError):
+                complete = False
+                break
+        if complete and required <= present:
+            key = getattr(task, "key", getattr(task, "id", "task"))
+            names = ", ".join(sorted(required))
+            problems.append(
+                f"{key}: every required function already exists in {', '.join(files)} "
+                f"({names}); remove this task or add a missing function")
     return problems
 
 
