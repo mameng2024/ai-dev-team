@@ -561,7 +561,11 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
         from .db import Database
         from .repository import TaskRepository
         try:
-            TaskRepository(Database(Path(db_path))).recover_expired_leases()
+            repo = TaskRepository(Database(Path(db_path)))
+            repo.recover_expired_leases()
+            # A restart means no in-process call can still be running.  Close those
+            # rows now instead of leaving "thinking" on screen until they age out.
+            repo.stale_running_calls()
         except Exception as exc:  # noqa: BLE001 - a recovery problem must not block the page
             print(f"lease recovery skipped: {exc}", file=sys.stderr)
 

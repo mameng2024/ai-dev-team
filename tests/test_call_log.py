@@ -43,6 +43,14 @@ def test_llm_calls_are_recorded_with_prompt_and_reply(monkeypatch, config_path, 
     assert repo.model_call(calls[1]["id"])["output_text"] == "not json"
 
 
+def test_startup_marks_orphan_running_calls_stale(repo):
+    cid = repo.start_call(role="developer-a", kind="opencode", model="m",
+                          task_id="p1:T1", project_id="p1")
+    assert repo.stale_running_calls("p1") == 1
+    call = repo.model_call(cid)
+    assert call["status"] == "STALE" and call["finished_at"]
+
+
 def test_trace_failure_never_breaks_the_call(monkeypatch, config_path):
     import litellm
     monkeypatch.setenv("DASHSCOPE_API_KEY", "x")

@@ -867,6 +867,23 @@ class TaskRepository:
                  duration_ms))
             return int(cur.lastrowid)
 
+    def stale_running_calls(self, project_id: str | None = None) -> int:
+        """Close model calls left RUNNING by a previous app/worker process.
+
+        Called once at server startup.  Without this a killed OpenCode/LLM call
+        keeps the board saying "thinking" until the age threshold (up to 35 min).
+        """
+        with self.db.transaction() as conn:
+            q = ("UPDATE model_calls SET status='STALE', finished_at=CURRENT_TIMESTAMP, "
+                 "duration_ms=COALESCE(duration_ms, "
+                 "CAST((julianday('now') - julianday(created_at)) * 86400000 AS INTEGER)) "
+                 "WHERE status='RUNNING'")
+            params: tuple = ()
+            if project_id:
+                q += " AND project_id=?"
+                params = (project_id,)
+            return conn.execute(q, params).rowcount
+
     def model_calls(self, project_id: str | None = None, task_id: str | None = None,
                     limit: int = 100, since: str | None = None,
                     until: str | None = None) -> list[dict]:

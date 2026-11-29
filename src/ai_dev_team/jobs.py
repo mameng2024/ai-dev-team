@@ -205,6 +205,28 @@ class JobManager:
         jobs = sorted(self.jobs.values(), key=lambda j: j.started, reverse=True)[:30]
         return [{k: v for k, v in j.view(j.total).items() if k != "lines"} for j in jobs]
 
-    def stop_all(self) -> None:
-        for j in self.running():
-            self.stop(j.id, grace=3.0)
+    def stop_all(self, grace: float = 3.0) -> None:
+        """Stop every job and wait for it before the app exits.
+
+        The old fire-and-forget version could exit while a scheduler/OpenCode
+        child was still alive, leaving a "thinking" row in the database after
+        restart.
+        """
+        jobs = self.running()
+        for j in jobs:
+            self.stop(j.id, grace=grace)
+        deadline = time.monotonic() + grace + 2.0
+        while time.monotonic() < deadline:
+            if all(j.finished is not None for j in jobs):
+                return
+            time.sleep(0.05)
+        for j in jobs:
+            if j.finished is None and j.proc is not None:
+                try:
+                    os.killpg(j.proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        # Give _pump a moment to record the exit.
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end and any(j.finished is None for j in jobs):
+            time.sleep(0.05)
