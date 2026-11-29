@@ -299,14 +299,19 @@ function renderDetail(){
   box.append(acceptanceCard(p, running, planned));
 
   const integ = p.integration, acc = p.acceptance || {};
-  box.append(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"④ 检查集成分支，自己合并到 main", planned?"":lockBadge()),
+  const canMerge = acc.status==="APPROVED" && !running;
+  box.append(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"④ 检查集成分支，合并到 main", planned?"":lockBadge()),
     integ && integ.commits.length ? [
-      acc.status!=="APPROVED" && acc.status!=="NO_PLAN" ? el("div",{class:"problems"},el("li",{},"还没通过人工验收，建议验收通过后再合并。")) : "",
+      acc.status!=="APPROVED" && acc.status!=="NO_PLAN" ? el("div",{class:"problems"},el("li",{},"还没通过人工验收，验收通过后才能合并。")) : "",
       el("div",{class:"commits"}, integ.commits.map(x=>el("div",{},x))),
-      el("label",{},"确认没问题后，在终端执行（ai-dev-team 永远不会自己合并到 main）"),
+      el("div",{class:"row",style:"margin-top:8px"},
+        el("button",{class:"btn primary",disabled:canMerge?null:"",title:canMerge?"":"人工验收通过后可用",
+          onclick:()=>{ if(confirm(`把 ${integ.branch} 合并到 ${p.default_branch||"main"}？\n要求主仓库在 ${p.default_branch||"main"} 分支且没有未提交的改动；有冲突会自动取消。`)) start("merge_main",{project:p.id}); }},
+          "合并到 "+(p.default_branch||"main"))),
+      el("label",{style:"margin-top:10px"},"也可以在终端手动合并（只有你点按钮或执行命令时才会合并到 main）"),
       el("div",{class:"copy"},integ.merge_cmd),
       el("div",{class:"row",style:"margin-top:8px"},el("button",{class:"btn",onclick:()=>{navigator.clipboard?.writeText(integ.merge_cmd); toast("已复制");}},"复制命令"))
-    ] : el("div",{class:"empty"}, planned ? "还没有完成合并的任务。" : "先完成第①步：规划并保存任务，然后开始开发。")));
+    ] : el("div",{class:"empty"}, planned ? (integ ? "集成分支没有未合并到 main 的提交。" : "还没有完成合并的任务。") : "先完成第①步：规划并保存任务，然后开始开发。")));
 }
 
 const ACC = {NO_PLAN:"还没有保存的规划", IN_PROGRESS:"任务还没全部完成", NEEDS_MANAGER_CHECK:"可以开始 Manager 验收",

@@ -512,6 +512,28 @@ def accept(project_id: str, note: str = typer.Option("", help="Optional note"),
           f"git -C {wt.repo} merge --no-ff {wt.integration_branch}")
 
 
+@app.command("merge-main")
+def merge_main(project_id: str,
+               force: bool = typer.Option(False, "--force",
+                                          help="Merge even without human acceptance")):
+    """Merge the integration branch into main (only when you ask for it)."""
+    from .acceptance import state
+    from .worktrees import GitError
+
+    _, repo = _repo()
+    wt = _worktrees(repo, project_id)
+    st = state(repo, project_id, wt)
+    if st["status"] != "APPROVED" and not force:
+        print("[red]还没通过人工验收，不能合并。先在「整体验收」里点验收通过。[/red]")
+        raise typer.Exit(1)
+    try:
+        sha = wt.merge_into_default()
+    except GitError as exc:
+        print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    print(f"[green]已合并到 {wt.default_branch}[/green]（{sha}）。")
+
+
 @app.command()
 def reject(project_id: str, note: str = typer.Option(..., help="What is wrong"),
            replan: bool = typer.Option(False, "--replan",

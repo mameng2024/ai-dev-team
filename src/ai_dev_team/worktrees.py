@@ -190,6 +190,36 @@ class WorktreeManager:
         if delete_branch and self._branch_exists(branch) and self.is_merged(task_id):
             git(self.repo, "branch", "-D", branch, check=False)
 
+    def merge_into_default(self) -> str:
+        """Merge the integration branch into the default branch of the user's checkout.
+
+        Only ever called from an explicit user action (合并到 main). Safe by default: the
+        checkout must be on the default branch with no uncommitted changes, and a
+        conflicting merge is aborted so main is left exactly as it was. The merge commit
+        uses the user's own git identity, not ai-dev-team's.
+        """
+        if not self._branch_exists(self.integration_branch):
+            raise GitError(f"集成分支 {self.integration_branch} 不存在")
+        head = git(self.repo, "symbolic-ref", "--quiet", "--short", "HEAD",
+                   check=False).stdout.strip()
+        if head != self.default_branch:
+            raise GitError(f"{self.repo} 当前在分支 {head or '(detached)'}，"
+                           f"请先 git checkout {self.default_branch}")
+        dirty = git(self.repo, "status", "--porcelain", "--untracked-files=no").stdout.strip()
+        if dirty:
+            raise GitError(f"{self.repo} 有未提交的改动，请先提交或暂存（git stash）：\n{dirty[:400]}")
+        if not self.integration_log(1):
+            raise GitError("没有需要合并的提交，main 已经包含集成分支")
+        r = subprocess.run(
+            ["git", "-C", str(self.repo), "merge", "--no-ff", "--no-edit",
+             self.integration_branch], capture_output=True, text=True, timeout=300, check=False)
+        if r.returncode != 0:
+            subprocess.run(["git", "-C", str(self.repo), "merge", "--abort"],
+                           capture_output=True, text=True, timeout=60, check=False)
+            raise GitError("合并有冲突，已取消，main 没有变化：\n"
+                           + (r.stdout + r.stderr).strip()[:800])
+        return git(self.repo, "rev-parse", "--short", "HEAD").stdout.strip()
+
     def integration_log(self, limit: int = 20) -> list[str]:
         if not self._branch_exists(self.integration_branch):
             return []
