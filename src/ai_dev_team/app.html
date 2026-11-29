@@ -76,6 +76,15 @@
   .quit-dialog h2 { margin:0 0 8px; font-size:16px; }
   .quit-dialog p { margin:0 0 18px; color:var(--mute); line-height:1.65; }
   .quit-dialog .row { justify-content:flex-end; }
+  .diff-dialog { width:min(1000px,calc(100% - 40px)); height:calc(100% - 60px); display:flex; flex-direction:column; background:#fff; border:1px solid var(--line); border-radius:14px; padding:16px 18px; box-shadow:0 20px 70px rgba(0,0,0,.22); }
+  .diff-dialog .head { display:flex; align-items:center; gap:10px; margin-bottom:8px; }
+  .diff-dialog .head h2 { margin:0; font-size:15px; flex:1; }
+  .diff-files { font:12px ui-monospace,Menlo,monospace; margin-bottom:8px; max-height:22%; overflow:auto; }
+  .diff-files div { padding:2px 0; } .diff-files .add { color:#1f8a4c; } .diff-files .del { color:#c62828; }
+  .diff-body { flex:1; overflow:auto; margin:0; font:12px/1.5 ui-monospace,Menlo,monospace; background:#fafaf8; border:1px solid var(--line); border-radius:8px; padding:8px; white-space:pre; }
+  .diff-body .a { background:#e6f6ec; color:#14532d; display:block; } .diff-body .d { background:#fdecec; color:#7f1d1d; display:block; }
+  .diff-body .h { color:#2f5bea; display:block; } .diff-body .f { font-weight:600; display:block; margin-top:8px; }
+  .linkish { background:none; border:0; padding:0; color:var(--accent); cursor:pointer; font:inherit; text-decoration:underline; }
 
   /* ---------- 团队协作: live team view */
   .flowhead { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
@@ -179,6 +188,13 @@
 <div class="view" id="boardView"><iframe id="boardFrame" title="看板"></iframe></div>
 <div class="view" id="settingsView"><iframe id="settingsFrame" title="模型设置"></iframe></div>
 <div class="toast" id="toast"></div>
+<div class="quit-mask" id="diffMask" hidden>
+  <div class="diff-dialog" role="dialog" aria-modal="true" aria-labelledby="diffTitle">
+    <div class="head"><h2 id="diffTitle">集成分支 diff</h2><button class="btn" id="diffClose">关闭</button></div>
+    <div class="diff-files" id="diffFiles"></div>
+    <pre class="diff-body" id="diffBody">加载中…</pre>
+  </div>
+</div>
 <div class="quit-mask" id="quitMask" hidden>
   <div class="quit-dialog" role="dialog" aria-modal="true" aria-labelledby="quitTitle">
     <h2 id="quitTitle">还有操作正在运行</h2>
@@ -303,6 +319,9 @@ function renderDetail(){
   box.append(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"④ 检查集成分支，合并到 main", planned?"":lockBadge()),
     integ && integ.commits.length ? [
       acc.status!=="APPROVED" && acc.status!=="NO_PLAN" ? el("div",{class:"problems"},el("li",{},"还没通过人工验收，验收通过后才能合并。")) : "",
+      el("div",{class:"row"}, el("span",{},"集成分支 "),
+        el("button",{class:"linkish",title:"查看相对 main 的全部改动",onclick:()=>showIntegrationDiff(p)},integ.branch),
+        el("button",{class:"btn",style:"margin-left:8px",onclick:()=>showIntegrationDiff(p)},"查看 diff")),
       el("div",{class:"commits"}, integ.commits.map(x=>el("div",{},x))),
       el("div",{class:"row",style:"margin-top:8px"},
         el("button",{class:"btn primary",disabled:canMerge?null:"",title:canMerge?"":"人工验收通过后可用",
@@ -313,6 +332,29 @@ function renderDetail(){
       el("div",{class:"row",style:"margin-top:8px"},el("button",{class:"btn",onclick:()=>{navigator.clipboard?.writeText(integ.merge_cmd); toast("已复制");}},"复制命令"))
     ] : el("div",{class:"empty"}, planned ? (integ ? "集成分支没有未合并到 main 的提交。" : "还没有完成合并的任务。") : "先完成第①步：规划并保存任务，然后开始开发。")));
 }
+
+async function showIntegrationDiff(p){
+  const mask=$("diffMask"), files=$("diffFiles"), body=$("diffBody");
+  $("diffTitle").textContent = `${p.integration.branch} → ${p.default_branch||"main"}`;
+  files.innerHTML=""; body.textContent="加载中…"; mask.hidden=false;
+  let d;
+  try { d = await api("/api/integration/diff?project="+encodeURIComponent(p.id)); }
+  catch(e){ body.textContent = "读取失败：" + e.message; return; }
+  const n = (x)=> x==null ? "二进制" : x;
+  files.append(el("div",{},`${d.files.length} 个文件`));
+  for(const f of d.files) files.append(el("div",{}, el("span",{class:"add"},`+${n(f.added)} `), el("span",{class:"del"},`-${n(f.removed)} `), f.path));
+  body.innerHTML="";
+  if(!d.patch){ body.textContent="没有改动。"; return; }
+  for(const line of d.patch.split("\n")){
+    const c = line.startsWith("diff --git") ? "f" : line.startsWith("@@") ? "h"
+      : line.startsWith("+") && !line.startsWith("+++") ? "a" : line.startsWith("-") && !line.startsWith("---") ? "d" : "";
+    const s = document.createElement("span"); if(c) s.className=c; s.textContent = line + (c ? "" : "\n"); body.append(s);
+  }
+  if(d.truncated) body.append(el("div",{class:"h"},"…太长，只显示了前一部分。"));
+}
+$("diffClose").onclick = ()=>{ $("diffMask").hidden=true; };
+$("diffMask").onclick = (e)=>{ if(e.target.id==="diffMask") $("diffMask").hidden=true; };
+document.addEventListener("keydown", e=>{ if(e.key==="Escape") $("diffMask").hidden=true; });
 
 const ACC = {NO_PLAN:"还没有保存的规划", IN_PROGRESS:"任务还没全部完成", NEEDS_MANAGER_CHECK:"可以开始 Manager 验收",
   GAPS:"Manager 发现缺口", AWAITING_HUMAN:"等你人工验收", APPROVED:"你已验收通过", REJECTED:"你已打回", ERROR:"读取验收状态出错"};

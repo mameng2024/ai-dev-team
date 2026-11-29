@@ -448,7 +448,26 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 return self._calls(route, q)
             if route == "/api/flow":
                 return self._flow(q)
+            if route == "/api/integration/diff":
+                return self._integration_diff((q.get("project") or [""])[0])
             return self._send(404, {"error": "not found"})
+
+        def _integration_diff(self, project_id: str):
+            """Diff of the integration branch against main, for step ④."""
+            if db_path is None or not Path(db_path).exists():
+                return self._send(404, {"error": "数据库还没初始化"})
+            from .db import Database
+            from .repository import TaskRepository
+            from .worktrees import GitError, WorktreeManager
+            proj = TaskRepository(Database(Path(db_path))).get_project(project_id)
+            if proj is None:
+                return self._send(404, {"error": "没有这个项目"})
+            try:
+                wt = WorktreeManager(Path(proj["repo_path"]), proj["id"],
+                                     proj["default_branch"])
+                return self._send(200, wt.integration_diff())
+            except (GitError, OSError) as exc:
+                return self._send(500, {"error": str(exc)})
 
         def _flow(self, q: dict):
             """Live team view: who is thinking, which handoff just happened."""

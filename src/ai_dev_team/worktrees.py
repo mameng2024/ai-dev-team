@@ -190,6 +190,30 @@ class WorktreeManager:
         if delete_branch and self._branch_exists(branch) and self.is_merged(task_id):
             git(self.repo, "branch", "-D", branch, check=False)
 
+    def integration_diff(self, max_chars: int = 400_000) -> dict:
+        """What merging the integration branch would bring into the default branch.
+
+        Uses ``default...integration`` (changes since the merge base), the same view as a
+        pull request, so later commits on main do not show up as reverse changes.
+        """
+        out = {"base": self.default_branch, "branch": self.integration_branch,
+               "files": [], "patch": "", "truncated": False}
+        if not self._branch_exists(self.integration_branch):
+            return out
+        rng = f"{self.default_branch}...{self.integration_branch}"
+        for line in git(self.repo, "diff", "--numstat", rng).stdout.splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) == 3:
+                a, r, path = parts
+                out["files"].append({"path": path,
+                                     "added": int(a) if a.isdigit() else None,
+                                     "removed": int(r) if r.isdigit() else None})
+        patch = git(self.repo, "diff", "--no-color", rng, timeout=60).stdout
+        if len(patch) > max_chars:
+            patch, out["truncated"] = patch[:max_chars], True
+        out["patch"] = patch
+        return out
+
     def merge_into_default(self) -> str:
         """Merge the integration branch into the default branch of the user's checkout.
 
