@@ -253,15 +253,19 @@ class JobManager:
             # Without this a crashed pump leaves the job "running" forever and blocks
             # every later mutating job for the project.
             job.exit_code = exit_code
-            job.finished = time.time()
-            if exit_code != 0 and not job.stopped:
+            status = ("stopped" if job.stopped
+                      else "succeeded" if exit_code == 0 else "failed")
+            if status == "failed":
                 from .errors import HINTS, classify_text
 
                 tail = "\n".join(list(job.lines)[-40:])
                 code = classify_text(tail)
                 job.error = {"code": code, "hint": HINTS[code],
                              "message": tail[-500:] if tail else f"exit {exit_code}"}
-            self._record_finish(job)
+            # Write the run row before `finished` flips: a reader that sees the job
+            # finished must also see its final status in the database.
+            self._record_finish(job, status)
+            job.finished = time.time()
             self._notify_finished()
 
     def stop(self, job_id: str, grace: float = 8.0) -> Job:

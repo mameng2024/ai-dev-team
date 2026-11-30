@@ -675,6 +675,14 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
 
         def do_POST(self):
             if not self._authorized() or self.headers.get("X-Token") is None:
+                # Read the body before replying: closing with unread bytes turns the
+                # 403 into a connection reset, so the page shows a network error.
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    if 0 < n <= 1_000_000:
+                        self.rfile.read(n)
+                except (ValueError, OSError):
+                    pass
                 return self._send(403, {"error": "forbidden"})
             route = urlparse(self.path).path
             try:
