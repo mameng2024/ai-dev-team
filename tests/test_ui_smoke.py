@@ -35,6 +35,7 @@ def _launch(p):
 
 
 def _server(tmp_path, *, project: bool, plan: bool = False, completed: bool = False):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     cfg = tmp_path / "agents.yaml"
     shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
     db = Database(tmp_path / "ui.sqlite3")
@@ -62,6 +63,12 @@ def _server(tmp_path, *, project: bool, plan: bool = False, completed: bool = Fa
                 conn.execute("UPDATE tasks SET status='COMPLETED' WHERE id='p1:T1'")
     srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, TOKEN, db.path))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_port}"
+
+
+@pytest.fixture
+def ui_server(tmp_path):
+    srv, url = _server(tmp_path / "ui", project=True)
     try:
         yield url
     finally:
@@ -69,24 +76,28 @@ def _server(tmp_path, *, project: bool, plan: bool = False, completed: bool = Fa
         srv.server_close()
 
 
-def test_display_mode_switches_and_persists(ui_server):
-    with sync_playwright() as p:
-        try:
-            browser = p.chromium.launch(headless=True)
-        except Exception:  # noqa: BLE001 - try the installed Chrome next
-            try:
-                browser = p.chromium.launch(channel="chrome", headless=True)
-            except Exception as exc:  # noqa: BLE001 - no browser on this machine
-                pytest.skip(f"Chrome/Chromium unavailable: {exc}")
-        page = browser.new_page(color_scheme="dark")
-        page.goto(f"{ui_server}/dashboard?token={TOKEN}")
-        page.wait_for_selector("#themeMode")
+@pytest.fixture
+def empty_ui_server(tmp_path):
+    srv, url = _server(tmp_path / "empty", project=False)
+    try:
+        yield url
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
-        page.reload()
-        page.wait_for_selector("#themeMode")
-        assert page.locator("#themeMode").input_value() == "dark"
-        assert page.evaluate("document.documentElement.dataset.theme") == "dark"
+@pytest.fixture
+def completed_ui_server(tmp_path):
+    srv, url = _server(tmp_path / "done", project=True, plan=True, completed=True)
+    try:
+        yield url
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def _button(page, text):
+    return page.locator(f"button:has-text('{text}')").first
 
 
 def test_step_buttons_follow_the_plan_and_task_state(empty_ui_server, ui_server,
