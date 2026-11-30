@@ -62,6 +62,12 @@ def plan_with(checks, extra_criteria=()):
     (["cat", "/etc/passwd"], False),
     (["pytest", "../other"], False),
     (["cat", ".env"], False),
+    (["npm", "test"], True),
+    (["git", "status"], True),
+    (["npm", "install"], False),
+    (["unknown-tool", "test"], False),
+    (["find", ".", "-delete"], False),
+    (["go", "test", "./..."], True),
     ([], False),
 ])
 def test_unsafe_command(cmd, ok):
@@ -165,6 +171,7 @@ def test_acceptance_refuses_until_tasks_done(proj):
         ManagerAcceptance(FakeLLM(), repo, wt).run("p1")
     _save(repo, [PASS])
     assert state(repo, "p1", wt)["status"] == "IN_PROGRESS"
+    assert state(repo, "p1", wt)["checks"][0]["criterion"] == "greets"
     with pytest.raises(AcceptanceError, match="not finished"):
         ManagerAcceptance(FakeLLM(), repo, wt).run("p1")
 

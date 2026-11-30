@@ -38,6 +38,30 @@ def specs(edges):
                      acceptance_criteria=["ok"], dependencies=v) for k, v in edges.items()]
 
 
+def test_complexity_routing_overrides_the_worker_main_model(repo):
+    worker = WorkerSpec("developer-a", "base/model")
+    sched = DurableScheduler(repo, DryRunExecutor(0.01), [worker], lambda c: Path("."),
+                             routing={"simple": "route/simple", "complex": "route/complex"})
+    complex_task = TaskSpec(id="t", project_id="p1", title="t", description="x",
+                            required_capabilities=["complex"])
+    simple_task = TaskSpec(id="s", project_id="p1", title="s", description="x",
+                           required_capabilities=["simple"])
+    plain = TaskSpec(id="p", project_id="p1", title="p", description="x")
+    assert sched.model_for(complex_task, worker) == "route/complex"
+    assert sched.model_for(simple_task, worker) == "route/simple"
+    assert sched.model_for(plain, worker) == "base/model"
+
+
+def test_routed_model_is_written_to_the_task(repo):
+    repo.create_task(TaskSpec(id="t", project_id="p1", title="t", description="x",
+                              acceptance_criteria=["ok"], required_capabilities=["complex"]))
+    sched = DurableScheduler(
+        repo, DryRunExecutor(0.01), [WorkerSpec("developer-a", "base/model")],
+        lambda c: Path("."), routing={"complex": "route/complex"}, poll_seconds=0.01)
+    asyncio.run(sched.run_until_idle())
+    assert repo.get_task("t")["assigned_model"] == "route/complex"
+
+
 def test_two_developers_take_different_tasks(repo):
     repo.create_tasks(specs({f"t{i}": [] for i in range(6)}))
     ex = DryRunExecutor(delay=0.05)

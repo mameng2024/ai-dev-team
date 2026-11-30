@@ -50,6 +50,38 @@ def _pid_alive(pid: int | None) -> bool:
         return True
     return True
 
+
+class ProcessProbe:
+    """Best-effort process liveness with an explicit "unsupported" state.
+
+    Windows OpenProcess can fail under a packaged app or restricted account. When the
+    probe is unavailable, lease recovery must fall back to expiry time instead of
+    treating every worker as dead.
+    """
+
+    def __init__(self, probe=None):
+        self._probe = probe
+        self.usable: bool | None = None
+
+    def alive(self, pid: int | None) -> bool | None:
+        if not pid or pid <= 0:
+            return False
+        try:
+            raw = (self._probe or _pid_alive)(pid)
+            if raw is None:
+                self.usable = None
+                return None
+            self.usable = True
+            return bool(raw)
+        except (OSError, AttributeError):
+            self.usable = False
+            return None
+
+    def self_check(self) -> bool:
+        self.usable = self.alive(os.getpid()) is True
+        return self.usable
+
+
 # Rule 1: legal transitions only.
 ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
     S.PENDING: {S.READY, S.BLOCKED, S.CANCELLED},
@@ -70,6 +102,30 @@ ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
 
 class DependencyError(ValueError):
     pass
+
+
+_TRANSITION_HINTS = {
+    (S.PENDING, S.READY): "Next: run promote_ready() after all dependencies are COMPLETED.",
+    (S.READY, S.ASSIGNED): "Next: let scheduler.claim_next() lease the task to a worker.",
+    (S.ASSIGNED, S.RUNNING): "Next: scheduler.mark_running() after the worker starts.",
+    (S.RUNNING, S.TESTING): "Next: finish_execution(success=True) from the scheduler.",
+    (S.TESTING, S.REVIEWING): "Next: start_review() after the test gate passes.",
+    (S.REVIEWING, S.MERGE_QUEUED): "Next: apply_review(PASS); a REWORK verdict goes back to READY.",
+    (S.MERGE_QUEUED, S.MERGED): "Next: let the merge queue record_merge() into integration.",
+    (S.MERGED, S.COMPLETED): "Next: mark the task COMPLETED after integration verification.",
+    (S.BLOCKED, S.READY): "Next: retry_blocked() after fixing the cause (or re-plan).",
+    (S.FAILED, S.READY): "Next: retry the task from the scheduler/rework path, not directly.",
+    (S.REWORK, S.READY): "Next: apply_review(REWORK) requeues it; do not force READY.",
+}
+
+
+def _transition_hint(current: TaskStatus, new_status: TaskStatus) -> str:
+    specific = _TRANSITION_HINTS.get((current, new_status))
+    allowed = ", ".join(sorted(s.value for s in ALLOWED[current])) or "none"
+    if specific:
+        return f"{specific} Allowed from {current.value}: {allowed}."
+    return (f"Next: find the owning component (scheduler, test/review pipeline, merge queue, "
+            f"or plan supersede). Allowed from {current.value}: {allowed}.")
 
 
 def find_cycle(edges: dict[str, set[str]]) -> list[str] | None:
@@ -107,6 +163,8 @@ class TaskRepository(RunStore, CallStore, PlanStore):
         # Set by a job process (via AI_DEV_TEAM_RUN_ID): every write it makes is tagged
         # with that run, so history never has to be reconstructed from timestamps.
         self.run_id = run_id
+        self.process_probe = ProcessProbe()
+        self.process_probe.self_check()
 
     # ------------------------------------------------------------------ setup
     def create_project(self, project_id: str, name: str, repo_path: str, branch: str = "main"):
@@ -229,7 +287,9 @@ class TaskRepository(RunStore, CallStore, PlanStore):
         if expected is not None and current != expected:
             raise TransitionError(f"{task_id}: expected {expected}, found {current}")
         if new_status not in ALLOWED[current]:
-            raise TransitionError(f"Illegal task transition: {current} -> {new_status}")
+            raise TransitionError(
+                f"Illegal task transition: {current.value} -> {new_status.value}. "
+                + _transition_hint(current, new_status))
         if new_status == S.READY:
             self._assert_deps_completed(conn, task_id)               # rule 4
         if new_status in (S.MERGE_QUEUED, S.COMPLETED):
@@ -389,6 +449,21 @@ class TaskRepository(RunStore, CallStore, PlanStore):
             )
             return cur.rowcount == 1
 
+    def set_claim_model(self, claim: Claim, model_id: str | None) -> None:
+        """Record the routed model before the claim starts running.
+
+        Cases that route on task complexity choose after the task is leased (the
+        capability list is only known once the task is picked), so update both the task
+        and its ACTIVE execution. The dashboard then shows the model that really ran.
+        """
+        with self.db.transaction() as conn:
+            self._check_owner(conn, claim)
+            conn.execute("UPDATE tasks SET assigned_model=? WHERE id=? AND status='ASSIGNED'",
+                         (model_id, claim.task.id))
+            conn.execute("UPDATE executions SET model_id=? WHERE id=? AND status='ACTIVE'",
+                         (model_id, claim.execution_id))
+        claim.model_id = model_id
+
     def mark_running(self, claim: Claim) -> None:
         with self.db.transaction() as conn:
             self._check_owner(conn, claim)
@@ -493,7 +568,8 @@ class TaskRepository(RunStore, CallStore, PlanStore):
             rows = conn.execute(q, params).fetchall()
             stale = [r for r in rows
                      if r["lease_expires_at"] is None or r["lease_expires_at"] < now
-                     or (r["lease_pid"] is not None and not _pid_alive(r["lease_pid"]))]
+                     or (r["lease_pid"] is not None
+                         and self.process_probe.alive(r["lease_pid"]) is False)]
             return self._recover_rows(conn, stale, "lease expired / worker gone")
 
     def release_process_leases(self, pid: int | None = None) -> list[str]:

@@ -219,12 +219,24 @@ def overview(config_path: Path, db_path: Path | None) -> dict:
     settings = Settings(config_path=config_path,
                         database_path=db_path or Path("data/ai-dev-team.sqlite3"))
     problems = [_cn_problem(p, settings.opencode_bin) for p in settings.config_problems()]
+    raw = load_raw(config_path)
+    defaults = raw.get("defaults") or {}
+    try:
+        configured = max(1, int(defaults.get("max_concurrency") or 2))
+    except (TypeError, ValueError):
+        configured = 2
+    developers = sum(
+        1 for a in (raw.get("agents") or {}).values()
+        if str((a or {}).get("role", "")).upper() == "DEVELOPER")
+    effective = max(1, min(configured, developers or 1))
+    probe_ok: bool | None = None
     projects: list[dict] = []
     if db_path is not None and Path(db_path).exists():
         from .db import Database
         from .repository import TaskRepository
 
         repo = TaskRepository(Database(Path(db_path)))
+        probe_ok = repo.process_probe.usable
         snap = repo.dashboard()
         for p in snap["projects"]:
             tasks = [t for t in snap["tasks"] if t["project_id"] == p["id"]]
@@ -237,7 +249,9 @@ def overview(config_path: Path, db_path: Path | None) -> dict:
             projects.append(entry)
     return {"projects": projects, "problems": problems,
             "db_ready": bool(db_path and Path(db_path).exists()),
-            "platform": sys.platform}
+            "platform": sys.platform, "process_probe": probe_ok,
+            "concurrency": {"configured": configured, "developers": developers,
+                            "effective": effective}}
 
 
 RUN_KINDS = ("plan", "run")
@@ -448,6 +462,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
     shell = files.joinpath("app.html").read_text(encoding="utf-8")
     page = files.joinpath("settings.html").read_text(encoding="utf-8")
     board = files.joinpath("dashboard.html").read_text(encoding="utf-8")
+    theme_js = files.joinpath("theme.js").read_text(encoding="utf-8")
     jobs = jobs or JobManager()
     hub = hub or EventHub(None)
 
@@ -481,9 +496,12 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
             return json.loads(self.rfile.read(n) or b"{}")
 
         def do_GET(self):
+            route = urlparse(self.path).path
+            # Non-sensitive shared asset; a plain <script> tag cannot attach the API token.
+            if route == "/theme.js":
+                return self._send(200, theme_js, "application/javascript")
             if not self._authorized():
                 return self._send(403, {"error": "forbidden: open the URL printed by the CLI"})
-            route = urlparse(self.path).path
             q = parse_qs(urlparse(self.path).query)
             if route == "/api/events/stream":
                 return self._stream(hub)
@@ -743,7 +761,13 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
                 retention_days = int(os.getenv("AI_DEV_TEAM_CALL_RETENTION_DAYS", "30"))
             except ValueError:
                 retention_days = 30
+            try:
+                history_days = int(os.getenv(
+                    "AI_DEV_TEAM_HISTORY_RETENTION_DAYS", str(retention_days)))
+            except ValueError:
+                history_days = retention_days
             repo.prune_calls(retention_days)
+            repo.prune_history(history_days)
             # A restart means no in-process call can still be running.  Close those
             # rows now instead of leaving "thinking" on screen until they age out.
             repo.stale_running_calls()

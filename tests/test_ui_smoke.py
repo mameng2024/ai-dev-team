@@ -45,6 +45,47 @@ def ui_server(tmp_path):
         srv.server_close()
 
 
+def test_display_mode_switches_and_persists(ui_server):
+    with sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(headless=True)
+        except Exception:  # noqa: BLE001 - try the installed Chrome next
+            try:
+                browser = p.chromium.launch(channel="chrome", headless=True)
+            except Exception as exc:  # noqa: BLE001 - no browser on this machine
+                pytest.skip(f"Chrome/Chromium unavailable: {exc}")
+        page = browser.new_page(color_scheme="dark")
+        page.goto(f"{ui_server}/dashboard?token={TOKEN}")
+        page.wait_for_selector("#themeMode")
+
+        page.select_option("#themeMode", "dark")
+        assert page.evaluate("document.documentElement.dataset.theme") == "dark"
+        assert page.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(11, 12, 15)"
+
+        page.reload()
+        page.wait_for_selector("#themeMode")
+        assert page.locator("#themeMode").input_value() == "dark"
+        assert page.evaluate("document.documentElement.dataset.theme") == "dark"
+
+        # An explicit light choice must win even when the OS is dark.
+        page.select_option("#themeMode", "light")
+        assert page.evaluate("document.documentElement.dataset.theme") == "light"
+        assert page.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(246, 246, 244)"
+
+        # system follows the OS in both directions.
+        page.select_option("#themeMode", "system")
+        assert page.evaluate("document.documentElement.dataset.theme") == "dark"
+        page.emulate_media(color_scheme="light")
+        page.wait_for_function("document.documentElement.dataset.theme === 'light'")
+        assert page.evaluate("document.documentElement.dataset.theme") == "light"
+
+        page.goto(f"{ui_server}/settings?token={TOKEN}")
+        page.wait_for_selector("#themeMode")
+        assert page.locator("#themeMode").input_value() == "system"
+        assert page.evaluate("document.documentElement.dataset.theme") == "light"
+        browser.close()
+
+
 def test_app_dialog_focus_trap_and_escape(ui_server):
     with sync_playwright() as p:
         try:

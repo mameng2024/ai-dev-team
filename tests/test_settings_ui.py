@@ -186,8 +186,8 @@ def test_model_test_button_zhipu(monkeypatch):
     assert seen["api_base"] == "https://open.bigmodel.cn/api/paas/v4"
 
 
-def test_developer_main_model_comes_first(repo):
-    """The Agent card's 主模型 is the model a normal run starts with."""
+def test_developer_complexity_routing_overrides_main_model(repo):
+    """A configured route is an explicit override; no capability uses the main model."""
     from ai_dev_team.executors import DryRunExecutor
     s = DurableScheduler(repo, DryRunExecutor(0), [WorkerSpec("developer-a", "flash")],
                          lambda c: Path("."), routing={"simple": "s-model", "complex": "c-model"})
@@ -196,8 +196,8 @@ def test_developer_main_model_comes_first(repo):
     def t(caps):
         return TaskSpec(id="x", project_id="p", title="t", description="d",
                         acceptance_criteria=["c"], required_capabilities=caps)
-    assert s.model_for(t(["complex"]), w) == "flash"
-    assert s.model_for(t(["simple"]), w) == "flash"
+    assert s.model_for(t(["complex"]), w) == "c-model"
+    assert s.model_for(t(["simple"]), w) == "s-model"
     assert s.model_for(t([]), w) == "flash"
     # Compatibility for an old worker entry that has no main model.
     assert s.model_for(t(["complex"]), WorkerSpec("developer-old", None)) == "c-model"

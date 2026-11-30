@@ -67,6 +67,21 @@ def test_large_call_bodies_are_externalized_and_pruned(tmp_path, monkeypatch, re
     assert not ref.exists()
 
 
+def test_history_retention_prunes_events_and_usage(repo):
+    repo.add_event("OLD_EVENT", project_id="p1", value=1)
+    repo.record_usage("model", 1, 2, "OK")
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE events SET created_at=datetime('now','-31 days') "
+                     "WHERE event_type='OLD_EVENT'")
+        conn.execute("UPDATE model_usage SET created_at=datetime('now','-31 days')")
+    counts = repo.prune_history(30)
+    assert counts == {"events": 1, "model_usage": 1}
+    with repo.db.connect() as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM events WHERE event_type='OLD_EVENT'").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM model_usage").fetchone()[0] == 0
+
+
 def test_startup_marks_orphan_running_calls_stale(repo):
     cid = repo.start_call(role="developer-a", kind="opencode", model="m",
                           task_id="p1:T1", project_id="p1")

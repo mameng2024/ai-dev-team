@@ -94,6 +94,18 @@ def prune_calls(days: int = typer.Option(30, min=0, help="保留天数；0 表�
     print(f"Deleted {n} model call(s) older than {days} day(s).")
 
 
+@app.command("prune-history")
+def prune_history(days: int = typer.Option(30, min=0, help="保留天数；0 表示不删除")):
+    """Delete old events and model-usage rows (default 30 days; 0 keeps all)."""
+    _, repo = _repo()
+    if days <= 0:
+        print("Retention disabled; nothing deleted.")
+        return
+    counts = repo.prune_history(days)
+    print(f"Deleted {counts['events']} event(s) and {counts['model_usage']} usage row(s) "
+          f"older than {days} day(s).")
+
+
 @app.command()
 def agents():
     """List agents with model, fallbacks and whether their API key is present."""

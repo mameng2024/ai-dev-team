@@ -73,9 +73,16 @@ _PLAN_PRESERVE = re.compile(
     r"(?i)\b(?:preserve|keep|retain|existing|unchanged)\b|不要修改|不修改|不能修改|不改动|保留|保持|原样")
 
 
+@lru_cache(maxsize=512)
+def _function_names_cached(source: str) -> tuple[str, ...]:
+    # Content-addressed: a changed file (or base SHA) produces a new cache entry, so a
+    # stale audit never survives a commit while repeated scans of the same worktree hit.
+    return tuple(sorted(_functions(source)))
+
+
 def function_names(source: str) -> list[str]:
-    """Public inventory helper for plans and developer prompts."""
-    return sorted(_functions(source))
+    """Public inventory helper for plans, audits and developer prompts."""
+    return list(_function_names_cached(source))
 
 
 @lru_cache(maxsize=512)

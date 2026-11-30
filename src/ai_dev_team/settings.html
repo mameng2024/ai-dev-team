@@ -60,12 +60,41 @@
   .picker .sec { padding:4px 10px; font-size:11px; color:var(--mute); background:#fafaf8; position:sticky; top:0; }
   .tag { font-size:10px; font-weight:600; padding:1px 6px; border-radius:99px; margin-left:6px; }
   .tag.free { background:#eef8f1; color:var(--ok); } .tag.no { background:#fdeeee; color:var(--err); }
+  .theme-select { width:auto; min-width:104px; max-width:none; }
+
+  html[data-theme="dark"] {
+    --bg:#0b0c0f; --card:#15171b; --ink:#f2f3f5; --mute:#9aa0aa; --line:#2a2e36;
+    --ok:#71d39a; --warn:#ffd28a; --err:#ff8a8a; --accent:#7aa2ff; --on-accent:#0b1020;
+  }
+  html[data-theme="dark"] body { background:var(--bg); }
+  html[data-theme="dark"] header { background:rgba(11,12,15,.92); }
+  html[data-theme="dark"] input, html[data-theme="dark"] select,
+  html[data-theme="dark"] textarea { background:#101216; color:var(--ink); }
+  html[data-theme="dark"] button { background:var(--card); color:var(--ink); }
+  html[data-theme="dark"] button.primary { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
+  html[data-theme="dark"] .badge { background:#1b2740; color:#a9c3ff; }
+  html[data-theme="dark"] .livechip { background:#1b2740; color:#a9c3ff; border-color:#2e4570; }
+  html[data-theme="dark"] .badge.REVIEWER { background:#3a1a1a; color:#ffb4b4; }
+  html[data-theme="dark"] .badge.MANAGER { background:#143522; color:#8ee6b0; }
+  html[data-theme="dark"] .picker { background:var(--card); box-shadow:0 8px 28px rgba(0,0,0,.55); }
+  html[data-theme="dark"] .picker .pi { border-bottom-color:var(--line); }
+  html[data-theme="dark"] .picker .pi:hover, html[data-theme="dark"] .picker .pi.cur { background:#1b2740; }
+  html[data-theme="dark"] .picker .sec { background:#111317; }
+  html[data-theme="dark"] .tag.free { background:#143522; color:#8ee6b0; }
+  html[data-theme="dark"] .tag.no { background:#3a1a1a; color:#ffb4b4; }
+  html[data-theme="dark"] .toast { background:#e8e8e3; color:#151517; }
 </style>
+<script src="/theme.js"></script>
 </head>
 <body>
 <header>
   <h1>AI Dev Team · 模型设置</h1>
-  <a id="navBoard" href="#" style="color:#6e6e73;text-decoration:none">看板 →</a>
+  <select class="theme-select" id="themeMode" data-theme-select aria-label="显示模式">
+    <option value="system">跟随系统</option>
+    <option value="light">浅色</option>
+    <option value="dark">深色</option>
+  </select>
+  <a id="navBoard" href="#" style="color:var(--mute);text-decoration:none">看板 →</a>
 </header>
 <main>
   <div class="card" id="checkbox"><div class="title"><b>检查结果</b><span id="saveState" class="hint">修改会自动保存</span></div><ul id="checks"></ul></div>
@@ -76,7 +105,7 @@
   <div class="grid" id="agents"></div>
 
   <details class="adv">
-    <summary>Developer 复杂度路由（兼容旧配置，通常不用）</summary>
+    <summary>Developer 复杂度路由（可选，覆盖主模型）</summary>
     <div class="card" id="routing"></div>
   </details>
 
@@ -276,7 +305,7 @@ function renderRouting(){
     box.append(el("div",{class:"row"},el("label",{},k==="simple"?"简单任务":"复杂任务"),inp,
       el("button",{onclick:()=>testModel(cfg.developer_routing[k],"medium",out)},"测试"),out));
   }
-  box.append(el("div",{class:"hint"},"主模型始终优先。只有 Developer 的主模型留空时，才会使用这里的复杂度模型；通常不需要填。"));
+  box.append(el("div",{class:"hint"},"任务被规划为 simple / complex 时，这里配置的模型会覆盖 Developer 主模型；留空则使用主模型。看板会显示实际使用的模型。"));
 }
 
 function renderOpenCode(){

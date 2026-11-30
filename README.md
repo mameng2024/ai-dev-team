@@ -224,6 +224,18 @@ Developer's work. A merge left half done on integration is aborted first. A work
 that was deleted or broken is rebuilt from its branch. To do these steps by hand:
 `ai-dev-team recover` (leases), `ai-dev-team review <task>` and `ai-dev-team merge <project>`.
 
+右上角的“显示”可以在**跟随系统 / 浅色 / 深色**之间切换，选择会保存在本机并同步到
+看板和模型设置页；系统模式会跟随 macOS 的外观变化。
+
+配置里的 `developer_routing.simple` / `.complex` 会按任务复杂度覆盖 Developer 主模型；
+设置页会说明，看板显示实际使用的模型。App 的“开发”卡片同时显示有效并发
+（`min(max_concurrency, Developer 数量)`）。验收命令只允许白名单内的测试/构建/只读工具，
+验收卡片会列出将执行的完整命令。
+
+历史数据默认保留 30 天：`AI_DEV_TEAM_CALL_RETENTION_DAYS` 控制模型调用正文，
+`AI_DEV_TEAM_HISTORY_RETENTION_DAYS` 控制 `events` / `model_usage`；也可运行
+`ai-dev-team prune-calls --days N` 和 `ai-dev-team prune-history --days N`（0 表示不清理）。
+
 看板的历史运行记录保存在 SQLite 中（`runs` / `run_tasks`），重启 App 后仍可切换查看；
 每次运行包含哪些任务是显式记录的，不再依赖 `updated_at` 时间窗口推断。看板支持表格/卡片
 两种视图，窄屏自动使用卡片；模型调用的大段正文放在 `~/.ai-dev-team/call-text/`，默认保留

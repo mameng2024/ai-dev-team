@@ -36,7 +36,9 @@ def test_valid_transition(repo):
 
 def test_invalid_transition_rejected(repo):
     repo.create_task(spec("t1"))
-    with pytest.raises(TransitionError):
+    with pytest.raises(TransitionError, match="Next:"):
+        repo.transition("t1", S.COMPLETED)
+    with pytest.raises(TransitionError, match="Allowed from PENDING"):
         repo.transition("t1", S.COMPLETED)
 
 

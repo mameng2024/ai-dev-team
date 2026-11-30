@@ -36,32 +36,96 @@ log = logging.getLogger(__name__)
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 DEFAULT_ARTIFACT_DIR = ".ai-dev-team/acceptance"
-BLOCKED_PROGRAMS = {
-    "rm", "rmdir", "sudo", "su", "doas", "curl", "wget", "ssh", "scp", "rsync", "nc",
-    "ncat", "dd", "mkfs", "chmod", "chown", "kill", "killall", "pkill", "shutdown",
-    "reboot", "launchctl", "osascript", "security", "open", "sh", "bash", "zsh", "fish",
-    "powershell", "pwsh", "cmd", "eval",
+# Acceptance checks are model-written; use an allowlist of test/build/inspection programs
+# and reject dangerous arguments inside those programs. This is deliberately narrower
+# than the old blacklist: an unknown tool must be added explicitly (or wrapped in a
+# project test script) after review.
+ALLOWED_PROGRAMS = {
+    "python", "pytest", "uv", "npx", "npm", "pnpm", "yarn", "bun", "node", "git", "go",
+    "cargo", "swift", "xcodebuild", "make", "just", "ruff", "mypy", "tsc", "eslint",
+    "playwright", "vitest", "jest", "cat", "grep", "head", "tail", "wc", "ls", "find",
+    "jq", "ruby", "bundle", "dotnet", "mvn", "gradle", "gradlew", "php", "composer",
 }
-BLOCKED_GIT = {"push", "reset", "clean", "checkout", "switch", "merge", "rebase", "commit",
-               "branch", "tag", "remote", "fetch", "pull", "worktree"}
+ALLOWED_GIT = {"status", "diff", "log", "show", "rev-parse", "ls-files", "grep", "blame",
+               "describe", "cat-file", "merge-base"}
+ALLOWED_PYTHON_MODULES = {"pytest", "unittest", "compileall", "mypy", "ruff"}
+ALLOWED_NPX_TOOLS = {"playwright", "tsc", "eslint", "vitest", "jest", "prettier", "vite",
+                     "next"}
+PACKAGE_TEST_COMMANDS = {"test", "run"}
 INLINE_CODE_FLAGS = {
     "python": {"-c"}, "node": {"-e", "--eval", "-p", "--print"}, "deno": {"eval"},
     "bun": {"-e", "--eval", "-p", "--print"}, "ruby": {"-e"}, "perl": {"-e", "-E"},
 }
+FIND_MUTATORS = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
 SECRET_ARG = re.compile(r"\.env\b|\.ssh\b|id_rsa|Keychain|secrets\.env", re.IGNORECASE)
 
 
+def _program_name(arg: str) -> str:
+    """Normalize `python3.12`, `python3`, `pytest.exe` to a stable allowlist key."""
+    name = Path(arg).name.lower().removesuffix(".exe")
+    return re.sub(r"(?:\d+(?:\.\d+)*)$", "", name)
+
+
 def unsafe_command(cmd: list[str]) -> str | None:
-    """Why a model-written check command must not run, or None when it may."""
+    """Why a model-written check command must not run, or None when it may.
+
+    The program allowlist is the first gate; each runner also gets a small argument
+    schema (`git` read-only subcommands, `python -m` test modules, package test/run,
+    known `npx` tools). Paths and secrets are checked last.
+    """
     if not cmd or not all(isinstance(a, str) and a for a in cmd):
         return "empty command"
-    prog = Path(cmd[0]).name.lower()
-    if prog in BLOCKED_PROGRAMS:
-        return f"`{cmd[0]}` is not allowed in an acceptance check"
-    if prog == "git" and len(cmd) > 1 and cmd[1] in BLOCKED_GIT:
-        return f"`git {cmd[1]}` changes the repository"
-    inline = INLINE_CODE_FLAGS.get(re.sub(r"[\d.]+$", "", prog).removesuffix(".exe"), set())
-    if any(a in inline for a in cmd[1:]):
+    prog = _program_name(cmd[0])
+    args = cmd[1:]
+    if prog not in ALLOWED_PROGRAMS:
+        return f"`{cmd[0]}` is not allowed in an acceptance check (program allowlist)"
+
+    if prog == "git":
+        if not args or args[0] not in ALLOWED_GIT:
+            return f"`git {args[0] if args else ''}` is not a read-only acceptance command"
+    elif prog == "python":
+        if "-c" in args:
+            return "inline code is not allowed; put the check in a test file"
+        if "-m" in args:
+            i = args.index("-m")
+            if i + 1 >= len(args) or args[i + 1] not in ALLOWED_PYTHON_MODULES:
+                return "python -m may only run pytest/unittest/compileall/mypy/ruff"
+        else:
+            scripts = [a for a in args if not a.startswith("-")]
+            if scripts and not scripts[0].endswith(".py"):
+                return "python may only run a repository .py check script"
+    elif prog == "npx":
+        tools = [a for a in args if not a.startswith("-")]
+        if not tools or tools[0] not in ALLOWED_NPX_TOOLS:
+            return f"npx tool `{tools[0] if tools else ''}` is not in the allowlist"
+    elif prog in {"npm", "pnpm", "yarn", "bun"}:
+        sub = args[0] if args else ""
+        if sub not in PACKAGE_TEST_COMMANDS and not (prog == "bun" and sub == "test"):
+            return f"`{prog} {sub}` may only run test/run scripts"
+    elif prog == "uv":
+        sub = args[0] if args else ""
+        if sub not in {"run", "pip", "sync", "build"}:
+            return f"`uv {sub}` is not an allowed acceptance command"
+    elif prog == "cargo":
+        sub = args[0] if args else ""
+        if sub not in {"test", "check", "clippy", "build", "fmt"}:
+            return f"`cargo {sub}` may only test/check/build/format"
+    elif prog == "go":
+        sub = args[0] if args else ""
+        if sub not in {"test", "vet", "build"}:
+            return f"`go {sub}` may only test/vet/build"
+    elif prog == "swift":
+        sub = args[0] if args else ""
+        if sub not in {"test", "build"}:
+            return f"`swift {sub}` may only test/build"
+    elif prog == "xcodebuild":
+        if not any(a in {"test", "build", "-list", "-showBuildSettings"} for a in args):
+            return "xcodebuild may only test/build/list settings"
+    elif prog == "find" and any(a in FIND_MUTATORS for a in args):
+        return "find may not delete or execute commands"
+
+    inline = INLINE_CODE_FLAGS.get(prog, set())
+    if any(a in inline for a in args):
         return "inline code is not allowed; put the check in a test file"
     for a in cmd:
         if a.startswith(("/", "~")) or "../" in a or a == "..":
@@ -377,9 +441,18 @@ def state(repo: TaskRepository, project_id: str, wt: WorktreeManager | None = No
         status = human["verdict"]          # APPROVED / REJECTED
     else:
         status = "AWAITING_HUMAN" if manager["verdict"] == "READY_FOR_HUMAN" else "GAPS"
+    try:
+        checks = [
+            {"criterion": c.criterion, "kind": c.kind,
+             "display": shlex.join(c.command) if c.kind == "command"
+             else (c.how_to_verify or "人工判断")}
+            for c in ProjectPlan.model_validate(rec["plan"]).checks()
+        ]
+    except (TypeError, ValueError):
+        checks = []
     return {"status": status, "plan_id": rec["id"], "request": rec["request"],
             "plan_summary": rec["plan"].get("summary", ""), "pending": pending,
-            "contract": rec.get("contract") or None,
+            "checks": checks, "contract": rec.get("contract") or None,
             "stale": stale, "manager": manager, "human": human,
             "progress": repo.acceptance_progress(project_id)}
 

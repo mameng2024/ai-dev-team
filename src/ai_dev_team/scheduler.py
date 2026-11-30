@@ -117,6 +117,9 @@ class DurableScheduler:
                         self.repo.claim_next, worker.id, worker.model, self.lease_seconds,
                         self.project_id, self.task_ids)
                     if claim is not None:
+                        routed = self.model_for(claim.task, worker)
+                        if routed and routed != claim.model_id:
+                            self.repo.set_claim_model(claim, routed)
                         self._inflight += 1
                         self._active += 1
                         self.report.peak_concurrency = max(self.report.peak_concurrency,
@@ -144,18 +147,16 @@ class DurableScheduler:
                     self._inflight -= 1
 
     def model_for(self, task: TaskSpec, worker: WorkerSpec) -> str:
-        """The agent's own main model first; routing only fills a missing model.
+        """Pick the model for this task.
 
-        The settings page calls this field "主模型", so it must be the model a
-        normal run actually starts with. Complexity routing is retained for old
-        configs where a worker has no model of its own.
+        A configured complexity route is an explicit override of the Developer's main
+        model; an empty route keeps the normal main model. The value is written back to
+        the claim, so the execution row and task show the model that actually ran.
         """
-        if worker.model:
-            return worker.model
         for level in ("complex", "simple"):
             if level in task.required_capabilities and self.routing.get(level):
                 return self.routing[level]
-        return ""
+        return worker.model or ""
 
     def _has_inflight(self) -> bool:
         # Another worker is still executing: its result may unlock dependent tasks.
@@ -189,7 +190,8 @@ class DurableScheduler:
                 else:
                     call_id = self._start_call(claim, worker)
                     result = await self.executor.execute(
-                        claim.task, workspace, self.model_for(claim.task, worker), worker.id,
+                        claim.task, workspace,
+                        claim.model_id or self.model_for(claim.task, worker), worker.id,
                         timeout=self.timeout_seconds, rework_notes=claim.rework_notes)
                     ok = result.exit_code == 0 and not result.timed_out
                     self._record_call(claim, worker, result, ok, call_id)
@@ -243,7 +245,8 @@ class DurableScheduler:
             return None
         try:
             return start(role=worker.id, kind="opencode",
-                         model=self.model_for(claim.task, worker), task_id=claim.task.id,
+                         model=claim.model_id or self.model_for(claim.task, worker),
+                         task_id=claim.task.id,
                          project_id=claim.task.project_id)
         except Exception as exc:  # noqa: BLE001 - the live view must never break a run
             log.warning("could not record developer start for %s: %s", claim.task.id, exc)
@@ -269,7 +272,8 @@ class DurableScheduler:
         if result.stderr.strip():
             out += "\n\n[stderr]\n" + result.stderr
         try:
-            record(role=worker.id, kind="opencode", model=self.model_for(claim.task, worker),
+            record(role=worker.id, kind="opencode",
+                   model=claim.model_id or self.model_for(claim.task, worker),
                    status=status, input_text=result.prompt, output_text=out,
                    duration_ms=int((result.finished_at - result.started_at)
                                    .total_seconds() * 1000),

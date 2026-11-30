@@ -128,8 +128,55 @@
     .agent.thinking::before, .agent.thinking .state::before { animation:none; }
     .edge.on { animation:none; stroke-dasharray:none; }
   }
+
+  /* ---------- display mode */
+  .theme-pick { display:flex; align-items:center; gap:6px; color:var(--mute); font-size:12px; }
+  .theme-pick select { width:auto; min-width:104px; padding:5px 8px; }
+  @media (max-width:760px) { .theme-pick span { display:none; } .theme-pick select { min-width:94px; } }
+
+  html[data-theme="dark"] {
+    --bg:#0b0c0f; --card:#15171b; --ink:#f2f3f5; --mute:#9aa0aa; --line:#2a2e36;
+    --accent:#7aa2ff; --red:#ff8a8a; --green:#71d39a; --on-accent:#0b1020;
+  }
+  html[data-theme="dark"] body { background:var(--bg); }
+  html[data-theme="dark"] .top { background:#101216; }
+  html[data-theme="dark"] .tabs button { color:var(--mute); }
+  html[data-theme="dark"] .tabs button.on { background:#252932; color:var(--ink); }
+  html[data-theme="dark"] button.btn { background:var(--card); color:var(--ink); }
+  html[data-theme="dark"] button.btn:hover { border-color:#4a505c; }
+  html[data-theme="dark"] button.primary { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
+  html[data-theme="dark"] .pill { background:#153022; color:var(--green); }
+  html[data-theme="dark"] .pill.warn { background:#3a1d1d; color:var(--red); }
+  html[data-theme="dark"] iframe { background:var(--bg); }
+  html[data-theme="dark"] .card.step-locked { background:#111317; }
+  html[data-theme="dark"] .card.step-locked h3 { color:#747a85; }
+  html[data-theme="dark"] .proj { background:var(--card); }
+  html[data-theme="dark"] .mini span { background:#23262d; }
+  html[data-theme="dark"] input, html[data-theme="dark"] textarea, html[data-theme="dark"] select {
+    background:#101216; color:var(--ink);
+  }
+  html[data-theme="dark"] .step { background:#111317; }
+  html[data-theme="dark"] .job.on { background:#1c2740; }
+  html[data-theme="dark"] .agent .body { background:var(--card); }
+  html[data-theme="dark"] .agent .badges span { background:#1b2740; color:#a9c3ff; }
+  html[data-theme="dark"] .agent .state::before { background:#4a4f59; }
+  html[data-theme="dark"] .edge { stroke:#3b404a; }
+  html[data-theme="dark"] .elabel { stroke:#0b0c0f; }
+  html[data-theme="dark"] .flowlegend i { background:#3b404a; }
+  html[data-theme="dark"] .lock-badge { background:#3a2a12; color:#ffd28a; border-color:#5c431c; }
+  html[data-theme="dark"] .copy { background:#23262d; }
+  html[data-theme="dark"] .quit-mask { background:rgba(0,0,0,.65); }
+  html[data-theme="dark"] .quit-dialog, html[data-theme="dark"] .diff-dialog { background:var(--card); }
+  html[data-theme="dark"] .diff-body { background:#101216; color:#dfe3ea; }
   html[data-theme="dark"] #errList summary { color:#ff9a9a; }
+  html[data-theme="dark"] .diff-body .a { background:#12351f; color:#b7f7cd; }
+  html[data-theme="dark"] .diff-body .d { background:#3a1818; color:#ffc9c9; }
+  html[data-theme="dark"] .diff-body .h { color:#8ab4ff; }
+  html[data-theme="dark"] .diff-files .add { color:#7ee2a8; }
+  html[data-theme="dark"] .diff-files .del { color:#ff9a9a; }
+  html[data-theme="dark"] .toast { background:#e8e8e3; color:#151517; }
 </style>
+<script src="/theme.js"></script>
 </head>
 <body>
 <div class="top">
@@ -140,6 +187,13 @@
     <button data-tab="settings">模型设置</button>
   </div>
   <span class="spacer"></span>
+  <label class="theme-pick"><span>显示</span>
+    <select id="themeMode" data-theme-select aria-label="显示模式">
+      <option value="system">跟随系统</option>
+      <option value="light">浅色</option>
+      <option value="dark">深色</option>
+    </select>
+  </label>
   <span class="pill" id="ready">检查中…</span>
   <button class="btn" id="quit">退出</button>
 </div>
@@ -319,7 +373,9 @@ function renderDetail(){
       el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"),
       el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("recover")},"恢复中断任务"),
       el("button",{class:"btn",disabled:(devDisabled||!c.BLOCKED)?"":null,onclick:()=>{ if(confirm("把最新计划里阻塞的任务重新排队？旧计划的任务不受影响。")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务")),
-    el("div",{class:"hint"}, planned ? "OpenCode 在独立 worktree 写代码，测试、审核后合并到集成分支；main 不会被改动。" : "先完成第①步：写出需求并点击“规划并保存任务”，这里才会启用。"),
+    el("div",{class:"hint"}, (planned ? "OpenCode 在独立 worktree 写代码，测试、审核后合并到集成分支；main 不会被改动。" : "先完成第①步：写出需求并点击“规划并保存任务”，这里才会启用。")
+      + (ov.concurrency ? ` 有效并发 ${ov.concurrency.effective}（配置 ${ov.concurrency.configured}，Developer ${ov.concurrency.developers}）。` : "")
+      + (ov.process_probe === false ? " 系统进程探测不可用：中断的租约只会在到期后恢复。" : "")),
     running ? el("div",{class:"hint"},"这个项目正在执行操作，结束或停止后才能开始新的。") : ""));
 
   box.append(acceptanceCard(p, running, planned));
@@ -400,6 +456,12 @@ function acceptanceCard(p, running, planned){
   if(acc.status==="NO_PLAN"){ card.append(el("div",{class:"hint"}, planned ? "用“规划并保存任务”后，这里会列出完成标准和检查方式。" : "先完成第①步：规划并保存任务，这里才会显示验收标准。")); return card; }
   if(acc.status==="IN_PROGRESS"){ card.append(el("div",{class:"hint"},`还有 ${acc.pending.length} 个任务没完成：${acc.pending.join(", ")}`)); return card; }
   card.append(el("div",{class:"hint"},"先由程序在集成分支跑检查命令和全部测试，Manager 再逐条对照完成标准；没证据的不会算通过，看不出来的交给你。"));
+  if(acc.checks?.length){
+    const det=el("details",{class:"more"},el("summary",{},"将执行的验收检查（完整命令）"));
+    for(const chk of acc.checks) det.append(el("div",{class:"mono",style:"padding:3px 0;white-space:pre-wrap"},
+      chk.kind==="command" ? "$ "+chk.display : "人工："+chk.display));
+    card.append(det);
+  }
   card.append(el("div",{class:"row",style:"margin:8px 0"},
     el("button",{class:"btn"+(acc.status==="NEEDS_MANAGER_CHECK"?" primary":""),disabled:running?"":null,onclick:()=>start("acceptance",{project:p.id})},
       acc.manager ? "重新做 Manager 验收" : "开始 Manager 验收")));

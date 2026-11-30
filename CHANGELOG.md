@@ -15,6 +15,30 @@
 - Contract checks cache `git show <base-sha>:<path>` (resolved ref cached for 10 s) and
   AST function bodies by content, so repeated checks of an unchanged worktree skip the
   subprocess/AST work; a moved base branch resolves to a new sha and misses the cache.
+- Developer complexity routing now actually overrides the developer's main model when
+  `simple` / `complex` is configured; the chosen model is written to the task and
+  execution so the board shows what ran. The settings help text says so.
+- The app shows effective concurrency (`min(config max_concurrency, developer count)`),
+  and free presets are covered by a test that keeps that value at 1.
+- State-machine table added in `docs/STATE_MACHINE.md`; illegal transitions now include
+  the owning component's next step and the allowed targets.
+- Acceptance command safety is now an allowlist (`python -m pytest`, package test/run,
+  read-only git, known npx tools, etc.) instead of a blacklist; the acceptance card
+  lists the exact commands before they run.
+- Function scans used by plan audits/`obsolete_reason` are content-addressed cached, so
+  repeated checks of an unchanged worktree skip the AST parse; a changed file or base
+  SHA naturally misses the cache.
+- `prune-history` / `AI_DEV_TEAM_HISTORY_RETENTION_DAYS` clean old `events` and
+  `model_usage` rows (default 30 days, 0 keeps all).
+- Process liveness is behind a `ProcessProbe`; if the platform probe is unavailable,
+  recovery falls back to lease expiry and the UI reports the degraded mode.
+
+- Display mode: shared `跟随系统 / 浅色 / 深色` selector in the app shell (and on the
+  standalone board/settings pages), persisted in `localStorage` and synced to embedded
+  pages. System mode follows OS changes live; an explicit light choice wins over a dark
+  OS. All three pages now have a complete near-black palette, not just a media-query
+  override on the board.
+
 - Live updates: `GET /api/events/stream` streams new SQLite events over SSE (one
   tailer thread, `Last-Event-ID` replay, heartbeat, subscriber cap). The app and board
   refresh on a change; the existing polling stays as a fallback. No external assets.

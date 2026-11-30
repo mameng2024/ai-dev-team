@@ -45,6 +45,13 @@ def test_openrouter_free_preset_uses_only_free_models():
     assert _vendor(m.model) != _vendor(r.model)
 
 
+def test_free_presets_make_concurrency_semantics_explicit():
+    for name in ("openrouter-free.yaml", "zhipu-free.yaml"):
+        reg = ModelRegistry.load(PRESET.with_name(name))
+        developers = len(reg.by_role("DEVELOPER"))
+        assert min(reg.defaults.max_concurrency, developers) == 1
+
+
 def test_repo_default_is_openrouter_free_preset():
     root = Path(__file__).parents[1]
     assert (root / "config/agents.yaml").read_text() == \

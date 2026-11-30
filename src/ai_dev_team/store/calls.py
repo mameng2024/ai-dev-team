@@ -179,6 +179,34 @@ class CallStore:
             else:
                 call["input_text"], call["output_text"] = payload
         return call
+    def prune_history(self, days: int = 30, project_id: str | None = None) -> dict[str, int]:
+        """Delete old audit events and model-usage rows (calls are pruned separately).
+
+        ``days <= 0`` disables retention. Events carry a project id; usage rows are
+        scoped through their task when a project filter is supplied.
+        """
+        empty = {"events": 0, "model_usage": 0}
+        if days <= 0:
+            return empty
+        cutoff = f"-{int(days)} days"
+        with self.db.transaction() as conn:
+            if project_id:
+                events = conn.execute(
+                    """DELETE FROM events WHERE created_at < datetime('now', ?)
+                       AND project_id=?""", (cutoff, project_id)).rowcount
+                usage = conn.execute(
+                    """DELETE FROM model_usage WHERE created_at < datetime('now', ?)
+                       AND task_id IN (SELECT id FROM tasks WHERE project_id=?)""",
+                    (cutoff, project_id)).rowcount
+            else:
+                events = conn.execute(
+                    "DELETE FROM events WHERE created_at < datetime('now', ?)",
+                    (cutoff,)).rowcount
+                usage = conn.execute(
+                    "DELETE FROM model_usage WHERE created_at < datetime('now', ?)",
+                    (cutoff,)).rowcount
+        return {"events": events, "model_usage": usage}
+
     def prune_calls(self, days: int = 30, project_id: str | None = None) -> int:
         """Delete calls older than ``days`` and their external text files.
 

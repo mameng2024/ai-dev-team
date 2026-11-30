@@ -7,7 +7,7 @@ import pytest
 from ai_dev_team.db import Database
 from ai_dev_team.domain import TaskSpec
 from ai_dev_team.domain import TaskStatus as S
-from ai_dev_team.repository import TaskRepository, TransitionError
+from ai_dev_team.repository import ProcessProbe, TaskRepository, TransitionError
 
 
 def make(repo, n):
@@ -90,6 +90,24 @@ def test_expired_lease_recovered_and_stale_worker_rejected(repo):
         repo.finish_execution(c, success=True, exit_code=0)
     c2 = repo.claim_next("developer-b", "m", 60)
     assert c2.task.id == "t0" and c2.execution_id != c.execution_id
+
+
+def test_process_probe_unknown_waits_for_expiry(repo):
+    make(repo, 1)
+    c = repo.claim_next("developer-a", "m", 3600)
+    repo.process_probe = ProcessProbe(probe=lambda pid: None)
+    assert repo.recover_expired_leases(now=time.time()) == []
+    assert repo.status_of("t0") == S.ASSIGNED
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE tasks SET lease_expires_at=? WHERE id=?",
+                     (time.time() - 1, c.task.id))
+    assert repo.recover_expired_leases() == ["t0"]
+    assert repo.status_of("t0") == S.READY
+
+
+def test_process_probe_self_check():
+    assert ProcessProbe().self_check() is True
+    assert ProcessProbe(probe=lambda pid: None).self_check() is False
 
 
 def test_lease_renewal(repo):
