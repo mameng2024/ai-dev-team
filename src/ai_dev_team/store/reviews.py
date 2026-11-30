@@ -1,0 +1,247 @@
+"""Reviews, merge records, artifacts, verification and rework bookkeeping."""
+from __future__ import annotations
+
+import json
+import uuid
+
+from ..domain import Claim, ReviewResult, TaskSpec, TaskStatus
+
+S = TaskStatus
+
+
+class ReviewStore:
+    """Mixed into TaskRepository; uses self.db, self.run_id and self._transition."""
+    def start_review(self, task_id: str) -> None:
+        self.transition(task_id, S.REVIEWING, expected=S.TESTING, reason="tests passed")
+
+    def apply_review(self, result: ReviewResult, execution_id: str | None = None) -> TaskStatus:
+        """Record a review and move the task. REWORK keeps history and carries the
+        reviewer's required fixes into the next attempt; >max_retries -> BLOCKED (rule 8)."""
+        with self.db.transaction() as conn:
+            conn.execute(
+                """INSERT INTO reviews(id,task_id,execution_id,verdict,score,reviewer_model,
+                   findings_json,required_fixes_json) VALUES(?,?,?,?,?,?,?,?)""",
+                (str(uuid.uuid4()), result.task_id, execution_id, result.verdict, result.score,
+                 result.reviewer_model,
+                 json.dumps([f.model_dump() for f in result.findings], ensure_ascii=False),
+                 json.dumps(result.required_fixes, ensure_ascii=False)),
+            )
+            tid = result.task_id
+            if result.verdict == "PASS":
+                self._transition(conn, tid, S.MERGE_QUEUED, expected=S.REVIEWING,
+                                 reason=f"review PASS ({result.score})")
+                return S.MERGE_QUEUED
+            if result.verdict == "BLOCKED":
+                self._transition(conn, tid, S.BLOCKED, expected=S.REVIEWING,
+                                 reason="reviewer BLOCKED")
+                self._event(conn, "MANAGER_REPLAN", task_id=tid, cause="reviewer blocked")
+                return S.BLOCKED
+            self._transition(conn, tid, S.REWORK, expected=S.REVIEWING, reason="review REWORK")
+            return self._requeue_rework(conn, tid, result.required_fixes, source="审核打回")
+
+    def complete_obsolete(self, claim: Claim, reason: str) -> TaskStatus:
+        """Finish a claimed task whose work is already on the integration branch.
+
+        BLOCKED would be wrong here: dependents wait for COMPLETED and would never run,
+        and 重试 would just find the same functions again. Nothing is merged; the final
+        整体验收 still checks the whole contract.
+        """
+        with self.db.transaction() as conn:
+            self._check_owner(conn, claim)
+            conn.execute(
+                """UPDATE executions SET status='SUCCEEDED', finished_at=datetime('now'),
+                   exit_code=0 WHERE id=?""", (claim.execution_id,))
+            conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
+            if claim.task.contract_refs:
+                # Completing a contract task requires a passing CONTRACT_REPORT. The
+                # obsolete check already found every required symbol in the worktree,
+                # so record that evidence; without it the guard raises, the transaction
+                # rolls back and the task is re-claimed forever.
+                conn.execute(
+                    """INSERT INTO artifacts(id,task_id,artifact_type,metadata_json)
+                       VALUES(?,?,?,?)""",
+                    (str(uuid.uuid4()), claim.task.id, "CONTRACT_REPORT",
+                     json.dumps({
+                         "passed": True,
+                         "source": "obsolete",
+                         "reason": reason,
+                         "checks": [
+                             {"name": f"symbol:{name}", "kind": "symbol",
+                              "passed": True, "detail": reason}
+                             for name in claim.task.required_symbols
+                         ],
+                     }, ensure_ascii=False)),
+                )
+            self._transition(
+                conn, claim.task.id, S.COMPLETED, expected=S.RUNNING,
+                reason=f"already done: {reason}",
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "assigned_worker=NULL, commit_sha=NULL, last_error=NULL",
+            )
+            self._event(conn, "TASK_ALREADY_DONE", task_id=claim.task.id, cause=reason)
+            return S.COMPLETED
+
+    def complete_verification(self, claim: Claim, *, contract_report: dict | None = None,
+                              test_report: dict | None = None) -> TaskStatus:
+        """Finish a verification-only task without a Developer or a merge.
+
+        There is no code change to review or merge. The deterministic contract check
+        and the project's test commands are the evidence; both are stored as artifacts.
+        """
+        with self.db.transaction() as conn:
+            self._check_owner(conn, claim)
+            conn.execute(
+                """UPDATE executions SET status='SUCCEEDED', exit_code=0,
+                   finished_at=datetime('now') WHERE id=?""", (claim.execution_id,))
+            conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
+
+            def artifact(kind: str, metadata: dict) -> None:
+                conn.execute(
+                    """INSERT INTO artifacts(id,task_id,artifact_type,metadata_json)
+                       VALUES(?,?,?,?)""",
+                    (str(uuid.uuid4()), claim.task.id, kind,
+                     json.dumps(metadata, ensure_ascii=False)))
+
+            if contract_report is not None:
+                artifact("CONTRACT_REPORT", contract_report)
+            if test_report is not None:
+                artifact("TEST_REPORT", test_report)
+            self._transition(
+                conn, claim.task.id, S.COMPLETED, expected=S.RUNNING,
+                reason="verification passed",
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "assigned_worker=NULL, commit_sha=NULL, last_error=NULL",
+            )
+            self._event(conn, "VERIFICATION_PASSED", task_id=claim.task.id)
+            return S.COMPLETED
+
+    def fail_verification(self, claim: Claim, reason: str, *,
+                          contract_report: dict | None = None,
+                          test_report: dict | None = None) -> TaskStatus:
+        """A verification task found a real failure; the Manager must decide what to do."""
+        reason = reason[:2000]
+        with self.db.transaction() as conn:
+            self._check_owner(conn, claim)
+            conn.execute(
+                """UPDATE executions SET status='FAILED', exit_code=1,
+                   finished_at=datetime('now') WHERE id=?""", (claim.execution_id,))
+            conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
+            for kind, report in (("CONTRACT_REPORT", contract_report),
+                                 ("TEST_REPORT", test_report)):
+                if report is None:
+                    continue
+                conn.execute(
+                    """INSERT INTO artifacts(id,task_id,artifact_type,metadata_json)
+                       VALUES(?,?,?,?)""",
+                    (str(uuid.uuid4()), claim.task.id, kind,
+                     json.dumps(report, ensure_ascii=False)))
+            self._transition(
+                conn, claim.task.id, S.BLOCKED, expected=S.RUNNING,
+                reason=f"verification failed: {reason}",
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "assigned_worker=NULL, last_error=?",
+                extra_params=(reason,),
+            )
+            self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id,
+                        cause="verification failed")
+            return S.BLOCKED
+
+    def fail_tests(self, task_id: str, failures: list[str], *, source: str = "测试未通过",
+                   reason: str = "tests failed") -> TaskStatus:
+        """Test gate failed: TESTING -> REWORK -> READY (with failures as fixes) or BLOCKED.
+
+        ``source`` labels the rework note on the board; the empty-diff and conflict
+        gates reuse this path but are not test failures.
+        """
+        with self.db.transaction() as conn:
+            self._transition(conn, task_id, S.REWORK, expected=S.TESTING, reason=reason)
+            return self._requeue_rework(conn, task_id, failures, source=source)
+
+    def fail_review(self, task_id: str, failures: list[str], *,
+                    source: str = "Reviewer · 契约检查",
+                    reason: str = "reviewer preflight failed") -> TaskStatus:
+        """Reviewer preflight failed: REVIEWING -> REWORK -> READY or BLOCKED.
+
+        The Reviewer owns this gate, but it is deterministic: the model is never
+        called when the preflight fails.
+        """
+        with self.db.transaction() as conn:
+            self._transition(conn, task_id, S.REWORK, expected=S.REVIEWING, reason=reason)
+            return self._requeue_rework(conn, task_id, failures, source=source)
+
+    def merge_failed(self, task_id: str, fixes: list[str]) -> TaskStatus:
+        """Merge conflict or post-merge regression: MERGE_QUEUED -> REWORK -> READY/BLOCKED."""
+        with self.db.transaction() as conn:
+            self._transition(conn, task_id, S.REWORK, expected=S.MERGE_QUEUED,
+                             reason="merge conflict / regression")
+            return self._requeue_rework(conn, task_id, fixes, source="合并冲突")
+
+    def _requeue_rework(self, conn, tid: str, fixes: list[str],
+                        source: str = "返工") -> TaskStatus:
+        row = conn.execute("SELECT retry_count, max_retries, rework_notes_json FROM tasks "
+                           "WHERE id=?", (tid,)).fetchone()
+        if row["retry_count"] >= row["max_retries"]:
+            self._transition(conn, tid, S.BLOCKED, reason="rework limit reached")
+            self._event(conn, "MANAGER_REPLAN", task_id=tid, cause="rework limit reached")
+            return S.BLOCKED
+        attempt = row["retry_count"] + 1
+        notes = json.loads(row["rework_notes_json"] or "[]") + [
+            f"[attempt {attempt}][{source}] {f}" for f in fixes]
+        self._transition(
+            conn, tid, S.READY, reason=f"rework {attempt}",
+            extra_sql=", retry_count=retry_count+1, rework_notes_json=?",
+            extra_params=(json.dumps(notes, ensure_ascii=False),),
+        )
+        return S.READY
+
+    def latest_execution(self, task_id: str) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM executions WHERE task_id=? ORDER BY started_at DESC, rowid DESC "
+                "LIMIT 1", (task_id,)).fetchone()
+            return dict(row) if row else None
+
+    def task_spec(self, task_id: str) -> TaskSpec:
+        t = self.get_task(task_id)
+        with self.db.connect() as conn:
+            deps = [r[0] for r in conn.execute(
+                "SELECT depends_on_task_id FROM task_dependencies WHERE task_id=?", (task_id,))]
+        return TaskSpec(
+            id=t["id"], project_id=t["project_id"], title=t["title"],
+            description=t["description"],
+            acceptance_criteria=json.loads(t["acceptance_criteria_json"]),
+            required_capabilities=json.loads(t["required_capabilities_json"]),
+            owned_files=json.loads(t["owned_files_json"] or "[]"),
+            required_symbols=json.loads(t["required_symbols_json"] or "[]"),
+            contract_refs=json.loads(t["contract_refs_json"] or "[]"),
+            dependencies=deps, priority=t["priority"], max_retries=t["max_retries"])
+
+    def rework_notes(self, task_id: str) -> list[str]:
+        return json.loads(self.get_task(task_id)["rework_notes_json"] or "[]")
+
+    def add_artifact(self, task_id: str, artifact_type: str, metadata: dict,
+                     path: str | None = None, commit_sha: str | None = None) -> None:
+        with self.db.transaction() as conn:
+            conn.execute(
+                """INSERT INTO artifacts(id,task_id,artifact_type,path,commit_sha,metadata_json)
+                   VALUES(?,?,?,?,?,?)""",
+                (str(uuid.uuid4()), task_id, artifact_type, path, commit_sha,
+                 json.dumps(metadata, ensure_ascii=False)))
+
+    def latest_artifact(self, task_id: str, artifact_type: str) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM artifacts WHERE task_id=? AND artifact_type=?
+                   ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+                (task_id, artifact_type),
+            ).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            item["metadata"] = json.loads(item.pop("metadata_json") or "{}")
+            return item
+
+    def set_worktree(self, task_id: str, path: str, branch: str) -> None:
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE tasks SET worktree_path=?, branch_name=? WHERE id=?",
+                         (path, branch, task_id))

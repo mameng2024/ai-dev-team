@@ -248,13 +248,17 @@ def test_flow_api(tmp_path, repo):
         edges = {(e["from"], e["to"]): e for e in d["edges"]}
         assert edges[("developer", "reviewer")]["active"]  # reviewer is reviewing
         assert edges[("reviewer", "manager")]["label"]
-        req = urllib.request.Request(base + "/?token=tk")
-        with OPENER.open(req, timeout=5) as r:
-            page = r.read().decode()
-        assert "团队协作" in page and 'id="flow"' in page and "/api/flow" in page
+        def fetch(path):
+            req = urllib.request.Request(base + path)
+            with OPENER.open(req, timeout=5) as r:
+                return r.read().decode()
+        page = fetch("/?token=tk")
+        # The page ships markup + CSS + JS as separate assets (styles/scripts split).
+        assets = page + fetch("/app.css") + fetch("/app.js")
+        assert "团队协作" in page and 'id="flow"' in page and "/api/flow" in assets
         for role in ("ag-manager", "ag-architect", "ag-developer", "ag-reviewer"):
             assert f'id="{role}"' in page
-        assert "prefers-reduced-motion" in page
+        assert "prefers-reduced-motion" in assets
     finally:
         srv.shutdown()
 

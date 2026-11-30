@@ -386,9 +386,15 @@ def test_catalog_endpoint_caches_and_survives_offline(server, monkeypatch):
     assert call(base, "/api/model-catalog", token=None)[0] == 403
 
 
+def _page_and_js(base, page="/settings"):
+    html = call(base, page)[1]
+    js = call(base, "/settings.js", token=None)[1] if page == "/settings" else ""
+    return html + js
+
+
 def test_settings_page_has_model_picker(server):
     base, _ = server
-    html = call(base, "/settings")[1]
+    html = _page_and_js(base)
     assert "attachPicker(model" in html and "/api/model-catalog" in html
     # 推荐 applies the strongest free model that suits the role; 清理历史 prunes old rows.
     assert "function applyRecommended" in html and "推荐" in html
@@ -398,7 +404,7 @@ def test_settings_page_has_model_picker(server):
 def test_add_provider_uses_inline_input_not_prompt(server):
     # window.prompt() is ignored by older pywebview on macOS, so the button did nothing.
     base, _ = server
-    html = call(base, "/settings")[1]
+    html = _page_and_js(base)
     assert 'id="newProvider"' in html and "function addProvider" in html
     assert "prompt(" not in html.replace("render_prompt", "")
     assert "OPENROUTER_API_KEY" in html and "https://openrouter.ai/api/v1" in html
@@ -426,5 +432,5 @@ def test_autosave_can_skip_backup(server):
 
 def test_settings_page_autosaves(server):
     base, _ = server
-    html = call(base, "/settings")[1]
+    html = _page_and_js(base)
     assert "function autoSave" in html and "function removeProvider" in html and 'id="save"' not in html and 'id="reload"' not in html

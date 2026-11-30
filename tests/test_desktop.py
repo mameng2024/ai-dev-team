@@ -32,19 +32,22 @@ def test_app_requires_a_saved_plan_before_development_actions():
     from importlib.resources import files
 
     html = (files("ai_dev_team") / "app.html").read_text(encoding="utf-8")
-    assert 'confirm("保存这次规划生成的任务？")' not in html
-    assert 'confirm("开始正式开发？' not in html
-    assert "const planned = (p.total||0) > 0" in html
-    assert "step-locked" in html
+    js = (files("ai_dev_team") / "app.js").read_text(encoding="utf-8")
+    css = (files("ai_dev_team") / "app.css").read_text(encoding="utf-8")
+    assert 'confirm("保存这次规划生成的任务？")' not in html + js
+    assert 'confirm("开始正式开发？' not in html + js
+    assert "const planned = (p.total||0) > 0" in js
+    assert "step-locked" in css
 
 
 def test_ui_does_not_show_contract_details():
     from importlib.resources import files
 
-    dashboard = (files("ai_dev_team") / "dashboard.html").read_text(encoding="utf-8")
-    app = (files("ai_dev_team") / "app.html").read_text(encoding="utf-8")
-    assert "<th>契约</th>" not in dashboard
-    assert "需求契约已锁定" not in app
+    def page(name):
+        return "".join((files("ai_dev_team") / f"{name}.{ext}").read_text(encoding="utf-8")
+                       for ext in ("html", "js", "css"))
+    assert "<th>契约</th>" not in page("dashboard")
+    assert "需求契约已锁定" not in page("app")
 
 
 def test_packaged_app_accepts_python_dash_m_for_jobs(tmp_path, monkeypatch, capsys):

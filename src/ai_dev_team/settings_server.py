@@ -496,6 +496,10 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
     board = files.joinpath("dashboard.html").read_text(encoding="utf-8")
     theme_js = files.joinpath("theme.js").read_text(encoding="utf-8")
     i18n_js = files.joinpath("i18n.js").read_text(encoding="utf-8")
+
+
+    def _asset(name: str) -> bytes:
+        return files.joinpath(name).read_bytes()
     jobs = jobs or JobManager()
     hub = hub or EventHub(None)
 
@@ -535,6 +539,11 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 return self._send(200, theme_js, "application/javascript")
             if route == "/i18n.js":
                 return self._send(200, i18n_js, "application/javascript")
+            if route in {"/app.css", "/app.js", "/settings.css", "/settings.js",
+                         "/dashboard.css", "/dashboard.js"}:
+                ctype = ("text/css" if route.endswith(".css")
+                         else "application/javascript")
+                return self._send(200, _asset(route.lstrip("/")), ctype)
             if not self._authorized():
                 return self._send(403, {"error": "forbidden: open the URL printed by the CLI"})
             q = parse_qs(urlparse(self.path).query)

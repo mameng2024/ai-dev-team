@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `repository.py` is split into `store/` mixins behind the unchanged `TaskRepository`
+  facade: `executions.py` (claims, leases, retries, recovery), `reviews.py` (review,
+  rework, verification, artifacts), `views.py` (board snapshot, run windows, merge
+  records) and `events.py` (audit log). 1067 → 383 lines; every existing import and the
+  public surface stay the same.
+- The three pages load CSS and JS as separate assets (`app.css`/`app.js`,
+  `settings.css`/`settings.js`, `dashboard.css`/`dashboard.js`) served like `theme.js`
+  and `i18n.js`; the HTML files now hold only markup (103/62/61 lines), so the frontend
+  can be linted and diffed without touching Python. `app.js` no longer hides logic in a
+  template string.
 - `ai-dev-team export-calls <file|->` writes the model call log as JSON Lines, filtered
   by `--project/--task/--run/--days`; previews by default, `--full-text` includes the
   bodies from `~/.ai-dev-team/call-text/`, and key-shaped strings are masked unless
