@@ -179,6 +179,43 @@ class CallStore:
             else:
                 call["input_text"], call["output_text"] = payload
         return call
+    def export_calls(self, project_id: str | None = None, task_id: str | None = None,
+                     run_id: str | None = None, since: str | None = None,
+                     full_text: bool = False, limit: int = 100_000) -> list[dict]:
+        """Rows for ``export-calls``: newest first, full bodies only when asked.
+
+        The row shape matches ``model_call()`` so a dump can be inspected with the same
+        tooling as the API; secrets are handled by ``redact_secrets`` in the CLI.
+        """
+        conds, params = [], []
+        for column, value in (("project_id", project_id), ("task_id", task_id),
+                              ("run_id", run_id)):
+            if value:
+                conds.append(f"{column}=?")
+                params.append(value)
+        if since:
+            conds.append("created_at >= ?")
+            params.append(since)
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        with self.db.connect() as conn:
+            rows = [dict(r) for r in conn.execute(
+                f"SELECT * FROM model_calls {where} ORDER BY id DESC LIMIT ?",
+                (*params, limit))]
+        out = []
+        for row in rows:
+            if not full_text:
+                row["input_text"] = self._preview(row.get("input_text") or "")
+                row["output_text"] = self._preview(row.get("output_text") or "", tail=True)
+                row.pop("payload_ref", None)
+            elif row.get("payload_ref"):
+                payload = self._read_payload(row["payload_ref"])
+                if payload is not None:
+                    row["input_text"], row["output_text"] = payload
+                else:
+                    row["payload_missing"] = True
+            out.append(row)
+        return out
+
     def prune_history(self, days: int = 30, project_id: str | None = None) -> dict[str, int]:
         """Delete old audit events and model-usage rows (calls are pruned separately).
 

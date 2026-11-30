@@ -53,6 +53,19 @@ def call(base, path, body=None, token=TOKEN, host=None):
         return e.code, e.read().decode()
 
 
+def test_shared_assets_and_vocabulary(server):
+    """i18n.js is the single wording source and is served without the API token."""
+    base, _ = server
+    code, body = call(base, "/i18n.js", token=None)
+    assert code == 200
+    assert "AIDT.label" in body and "MERGE_QUEUED" in body
+    for page in ("/", "/dashboard", "/settings"):
+        html = call(base, f"{page}?token={TOKEN}", token=None)[1]
+        assert '<script src="/i18n.js"></script>' in html, page
+        # no page keeps its own copy of the status table
+        assert 'PENDING:"等待依赖"' not in html, page
+
+
 def test_token_and_host_required(server):
     base, _ = server
     assert call(base, "/api/state", token=None)[0] == 403

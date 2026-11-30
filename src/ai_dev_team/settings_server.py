@@ -495,6 +495,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
     page = files.joinpath("settings.html").read_text(encoding="utf-8")
     board = files.joinpath("dashboard.html").read_text(encoding="utf-8")
     theme_js = files.joinpath("theme.js").read_text(encoding="utf-8")
+    i18n_js = files.joinpath("i18n.js").read_text(encoding="utf-8")
     jobs = jobs or JobManager()
     hub = hub or EventHub(None)
 
@@ -532,6 +533,8 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
             # Non-sensitive shared asset; a plain <script> tag cannot attach the API token.
             if route == "/theme.js":
                 return self._send(200, theme_js, "application/javascript")
+            if route == "/i18n.js":
+                return self._send(200, i18n_js, "application/javascript")
             if not self._authorized():
                 return self._send(403, {"error": "forbidden: open the URL printed by the CLI"})
             q = parse_qs(urlparse(self.path).query)

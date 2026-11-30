@@ -67,6 +67,25 @@ def test_large_call_bodies_are_externalized_and_pruned(tmp_path, monkeypatch, re
     assert not ref.exists()
 
 
+def test_export_calls_previews_filters_and_redaction(repo):
+    big = "sk-abcdefghijklmnop1234\n" + ("long " * 7000)
+    cid = repo.record_call(role="manager", kind="llm", model="m", status="OK",
+                           input_text=big, output_text="done", project_id="p1")
+    preview = repo.export_calls(project_id="p1")[0]
+    assert preview["id"] == cid and len(preview["input_text"]) < 40_000
+    assert "payload_ref" not in preview
+
+    full = repo.export_calls(project_id="p1", full_text=True)[0]
+    assert full["input_text"] == big            # the external body is read back
+
+    from ai_dev_team.cli import redact_secrets
+    masked = redact_secrets({"input_text": big})["input_text"]
+    assert "sk-abcdefghijklmnop1234" not in masked and "REDACTED" in masked
+
+    assert repo.export_calls(task_id="other") == []
+    assert repo.export_calls(run_id="no-such-run") == []
+
+
 def test_history_retention_prunes_events_and_usage(repo):
     repo.add_event("OLD_EVENT", project_id="p1", value=1)
     repo.record_usage("model", 1, 2, "OK")

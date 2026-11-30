@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import shlex
 import shutil
 import sqlite3
@@ -81,6 +82,64 @@ def status():
     for s, n in sorted(by_status.items()):
         table.add_row(f"tasks.{s}", str(n))
     print(table)
+
+
+def db_now_minus(days: int) -> str:
+    """UTC timestamp string ``days`` days ago, in SQLite's own format."""
+    import sqlite3
+
+    with sqlite3.connect(":memory:") as conn:
+        return conn.execute("SELECT datetime('now', ?)",
+                            (f"-{int(days)} days",)).fetchone()[0]
+
+
+SECRET_RE = re.compile(
+    r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}|"
+    r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|"
+    r"\bAIza[0-9A-Za-z_-]{20,}|"
+    r"\bxox[baprs]-[A-Za-z0-9-]{10,}")
+
+
+def redact_secrets(row: dict) -> dict:
+    """Mask key-shaped strings; exports get pasted into issues and chats."""
+    out = {}
+    for key, value in row.items():
+        if isinstance(value, str):
+            out[key] = SECRET_RE.sub(lambda m: m.group(0)[:4] + "…REDACTED", value)
+        else:
+            out[key] = value
+    return out
+
+
+@app.command("export-calls")
+def export_calls(out: Path = typer.Argument(..., help="输出文件；- 表示 stdout"),
+                 project: str = typer.Option(None, help="只导出这个项目"),
+                 task: str = typer.Option(None, help="只导出这个任务"),
+                 run: str = typer.Option(None, help="只导出这次运行"),
+                 days: int = typer.Option(0, min=0, help="只导出最近 N 天；0 表示全部"),
+                 full_text: bool = typer.Option(False, "--full-text/--no-full-text",
+                                                help="包含完整输入/输出正文（可能很大）"),
+                 redact: bool = typer.Option(True, "--redact/--no-redact",
+                                             help="遮蔽疑似 API Key 的字符串")):
+    """Export model calls as JSON Lines (one object per line), for backup or sharing."""
+    _, repo = _repo()
+    since = None
+    if days > 0:
+        since = db_now_minus(days)
+    rows = repo.export_calls(project_id=project, task_id=task, run_id=run,
+                             since=since, full_text=full_text)
+    if redact:
+        rows = [redact_secrets(row) for row in rows]
+    lines = [json.dumps(row, ensure_ascii=False) for row in rows]
+    if str(out) == "-":
+        for line in lines:
+            print(line)
+    else:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        print(f"[green]Exported[/green] {len(lines)} call(s) to {out.resolve()}")
+        if not full_text:
+            print("Only previews were written; add --full-text for the full bodies.")
 
 
 @app.command("prune-calls")

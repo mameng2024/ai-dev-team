@@ -235,7 +235,11 @@ that was deleted or broken is rebuilt from its branch. To do these steps by hand
 历史数据默认保留 30 天：`AI_DEV_TEAM_CALL_RETENTION_DAYS` 控制模型调用正文，
 `AI_DEV_TEAM_HISTORY_RETENTION_DAYS` 控制 `events` / `model_usage`；也可运行
 `ai-dev-team prune-calls --days N` 和 `ai-dev-team prune-history --days N`（0 表示不清理），
-或在「模型设置 → 历史数据」里点“清理历史”。失败的操作会带错误码（`TRANSIENT` /
+或在「模型设置 → 历史数据」里点“清理历史”。导出调用记录用
+`ai-dev-team export-calls calls.jsonl --project <id> [--full-text]`：默认只写摘要，
+`--full-text` 才会读取 `~/.ai-dev-team/call-text/` 里的完整正文，疑似 Key 默认打码。
+界面文案集中在 `src/ai_dev_team/i18n.js`（`AIDT.label(kind, key)`），三个页面共用同一份术语。
+失败的操作会带错误码（`TRANSIENT` /
 `CONFIG` / `ENVIRONMENT` / `STATE` / `PROGRAMMING` / `CRASH`）显示在日志标题和“最近错误”
 卡片；`PROGRAMMING` 会直接阻塞该任务，不消耗返工次数。
 

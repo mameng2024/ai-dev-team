@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `ai-dev-team export-calls <file|->` writes the model call log as JSON Lines, filtered
+  by `--project/--task/--run/--days`; previews by default, `--full-text` includes the
+  bodies from `~/.ai-dev-team/call-text/`, and key-shaped strings are masked unless
+  `--no-redact`.
+- UI wording now lives in one file (`i18n.js`, served like `theme.js`): statuses, roles,
+  job states, call/review verdicts, acceptance and test-failure causes. The app, board
+  and settings page read it through `AIDT.label(kind, key)` instead of keeping their own
+  copies, so the same status reads the same everywhere.
 - 模型设置 → 测试 now names the failure cause (缺少 Key / Key 无效 / 模型不存在 /
   限流 / 连不上 API Base) with a fix hint, next to latency and tokens. Each main-model row
   has a 推荐 button that applies the strongest free OpenRouter model matching that role's
