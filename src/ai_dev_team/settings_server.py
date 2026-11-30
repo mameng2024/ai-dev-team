@@ -521,7 +521,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     "errors": list(RING.rows),
                     "failed_jobs": [{"id": j.id, "label": LABELS.get(j.kind, j.kind),
                                      "project": j.project, "exit_code": j.exit_code,
-                                     "finished": j.finished,
+                                     "finished": j.finished, "error": j.error,
                                      "tail": list(j.lines)[-6:]} for j in failed]})
             if route.startswith("/api/jobs/"):
                 job = jobs.jobs.get(route.rsplit("/", 1)[-1])
@@ -687,6 +687,18 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     return self._send(200, jobs.stop(route.split("/")[3]).view())
                 if route == "/api/pick-folder":
                     return self._send(200, {"path": pick_folder()})
+                if route == "/api/prune":
+                    if db_path is None or not Path(db_path).exists():
+                        return self._send(404, {"error": "数据库还没初始化"})
+                    from .db import Database
+                    from .repository import TaskRepository
+                    days = int(body.get("days", 30))
+                    if days < 0:
+                        return self._send(400, {"error": "天数不能为负"})
+                    repo = TaskRepository(Database(Path(db_path)))
+                    calls = repo.prune_calls(days)
+                    history = repo.prune_history(days)
+                    return self._send(200, {"days": days, "calls": calls, **history})
                 if route == "/api/shutdown":
                     if jobs.running() and not body.get("force"):
                         return self._send(409, {"error": "还有操作在进行",

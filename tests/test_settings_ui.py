@@ -204,6 +204,29 @@ def test_developer_complexity_routing_overrides_main_model(repo):
     assert s.model_for(t(["simple"]), WorkerSpec("developer-old", None)) == "s-model"
 
 
+def test_prune_route_deletes_old_history(tmp_path, repo):
+    cfg = tmp_path / "agents.yaml"
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
+    repo.add_event("OLD_EVENT", project_id="p1")
+    repo.record_usage("m", 1, 2, "OK")
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE events SET created_at=datetime('now','-40 days') "
+                     "WHERE event_type='OLD_EVENT'")
+        conn.execute("UPDATE model_usage SET created_at=datetime('now','-40 days')")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, TOKEN, repo.db.path))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        code, body = call(base, "/api/prune", {"days": 30})
+        assert code == 200
+        res = json.loads(body)
+        assert res["events"] == 1 and res["model_usage"] == 1
+        assert call(base, "/api/prune", {"days": -1})[0] == 400
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_dashboard_api(tmp_path, repo):
     from ai_dev_team.domain import TaskSpec
     repo.create_task(TaskSpec(id="p1:T1", project_id="p1", title="first", description="d",

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Errors now carry a code the page shows (`TRANSIENT`, `CONFIG`, `ENVIRONMENT`,
+  `STATE`, `PROGRAMMING`, `CRASH`) with a one-line hint: a failed job's 日志 header and
+  the 最近错误 card include it, and the run summary prints fatal ones. A programming
+  error (TypeError/KeyError/AttributeError...) stops the task and BLOCKs it without
+  spending retries; network/rate-limit and config failures keep the existing retry path.
+- 验收: the acceptance card lists each command's exit code, duration and the failing
+  output tail (the data was already stored, now it is visible without opening the report).
+- 模型设置 → 历史数据: a 清理历史 button deletes old events, model usage and call bodies
+  (`POST /api/prune`, same retention as the CLI and env vars).
 - Logging: every entry point (CLI, desktop app, reviewer process, UI server) writes
   WARNING+ to stderr with the job run id as a correlation id;
   `AI_DEV_TEAM_LOG_JSON=1` switches to one JSON object per line and

@@ -509,6 +509,29 @@ class TaskRepository(RunStore, CallStore, PlanStore):
             self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id, cause="execution failed")
             return S.BLOCKED
 
+    def fail_execution_fatal(self, claim: Claim, error: str) -> TaskStatus:
+        """Close an execution whose failure is a program bug: no retry, task BLOCKED.
+
+        A programming error would repeat identically, so spending the retry budget (and
+        a model call per attempt) only hides it. The task leaves the queue with the code
+        written to ``last_error`` and a MANAGER_REPLAN event for the page.
+        """
+        with self.db.transaction() as conn:
+            self._check_owner(conn, claim)
+            conn.execute(
+                """UPDATE executions SET finished_at=datetime('now'), exit_code=-1,
+                   status='FAILED' WHERE id=?""", (claim.execution_id,))
+            conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
+            self._transition(
+                conn, claim.task.id, S.FAILED, expected=S.RUNNING, reason=error,
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "last_error=?",
+                extra_params=(error,))
+            self._transition(conn, claim.task.id, S.BLOCKED, reason="programming error")
+            self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id,
+                        cause="programming error", error=error)
+            return S.BLOCKED
+
     def _check_owner(self, conn, claim: Claim) -> None:
         row = conn.execute(
             "SELECT lease_owner FROM tasks WHERE id=?", (claim.task.id,)).fetchone()

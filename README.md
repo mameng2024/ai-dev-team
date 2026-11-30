@@ -234,7 +234,10 @@ that was deleted or broken is rebuilt from its branch. To do these steps by hand
 
 历史数据默认保留 30 天：`AI_DEV_TEAM_CALL_RETENTION_DAYS` 控制模型调用正文，
 `AI_DEV_TEAM_HISTORY_RETENTION_DAYS` 控制 `events` / `model_usage`；也可运行
-`ai-dev-team prune-calls --days N` 和 `ai-dev-team prune-history --days N`（0 表示不清理）。
+`ai-dev-team prune-calls --days N` 和 `ai-dev-team prune-history --days N`（0 表示不清理），
+或在「模型设置 → 历史数据」里点“清理历史”。失败的操作会带错误码（`TRANSIENT` /
+`CONFIG` / `ENVIRONMENT` / `STATE` / `PROGRAMMING` / `CRASH`）显示在日志标题和“最近错误”
+卡片；`PROGRAMMING` 会直接阻塞该任务，不消耗返工次数。
 
 看板的历史运行记录保存在 SQLite 中（`runs` / `run_tasks`），重启 App 后仍可切换查看；
 每次运行包含哪些任务是显式记录的，不再依赖 `updated_at` 时间窗口推断。看板支持表格/卡片

@@ -450,9 +450,19 @@ def state(repo: TaskRepository, project_id: str, wt: WorktreeManager | None = No
         ]
     except (TypeError, ValueError):
         checks = []
+    results = []
+    if manager and not stale:
+        payload = manager.get("payload") or {}
+        for o in payload.get("checks") or []:
+            results.append({
+                "criterion": o.get("criterion"), "command": shlex.join(o.get("command") or []),
+                "exit_code": o.get("exit_code"), "timed_out": o.get("timed_out"),
+                "refused": o.get("refused"), "duration_s": o.get("duration_s"),
+                "output_tail": (o.get("output_tail") or "")[-2000:]})
     return {"status": status, "plan_id": rec["id"], "request": rec["request"],
             "plan_summary": rec["plan"].get("summary", ""), "pending": pending,
-            "checks": checks, "contract": rec.get("contract") or None,
+            "checks": checks, "check_results": results,
+            "contract": rec.get("contract") or None,
             "stale": stale, "manager": manager, "human": human,
             "progress": repo.acceptance_progress(project_id)}
 

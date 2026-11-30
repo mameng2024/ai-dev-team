@@ -123,6 +123,15 @@
 
   <h2>运行参数</h2>
   <div class="card" id="defaults"></div>
+
+  <h2>历史数据</h2>
+  <div class="card">
+    <div class="row">
+      <label>保留最近 <input type="number" id="keepDays" value="30" min="0" style="width:80px"> 天</label>
+      <button id="prune">清理历史</button>
+      <span class="hint" id="pruneHint">0 表示不清理。删除更早的事件、模型用量和模型调用正文（含大段正文文件）。</span>
+    </div>
+  </div>
 </main>
 <div class="toast" id="toast"></div>
 <datalist id="models"></datalist>
@@ -412,6 +421,17 @@ function highlightProvider(name){
 }
 document.getElementById("addProvider").onclick=addProvider;
 document.getElementById("newProvider").addEventListener("keydown",e=>{ if(e.key==="Enter") addProvider(); });
+document.getElementById("prune").onclick=async()=>{
+  const days=Number(document.getElementById("keepDays").value||30);
+  if(!confirm(`删除 ${days} 天前的历史数据？此操作不可撤销。`)) return;
+  const out=document.getElementById("pruneHint");
+  out.textContent="清理中…";
+  try{
+    const r=await api("/api/prune",{days});
+    out.textContent=`已删除：事件 ${r.events} 条、用量 ${r.model_usage} 条、调用记录 ${r.calls} 条。`;
+    toast("历史数据已清理");
+  }catch(e){ out.textContent="清理失败："+e.message; toast("✕ "+e.message); }
+};
 window.addEventListener("beforeunload",e=>{ if(dirty){ e.preventDefault(); e.returnValue=""; } });
 load().catch(e=>document.body.innerHTML="<p style='padding:24px'>无法加载："+e.message+"<br>请用命令行打印的完整链接打开。</p>");
 loadLive(); setInterval(loadLive, 5000);

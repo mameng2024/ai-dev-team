@@ -86,8 +86,9 @@
   .diff-body .h { color:#2f5bea; display:block; } .diff-body .f { font-weight:600; display:block; margin-top:8px; }
   #errList details { font-size:12px; }
   #errList summary { cursor:pointer; color:#c62828; }
-  #errList pre { margin:4px 0 0; font:11px/1.4 ui-monospace,Menlo,monospace;
-                 white-space:pre-wrap; max-height:140px; overflow:auto; }
+  #errList pre, .more pre.out { margin:4px 0 0; font:11px/1.4 ui-monospace,Menlo,monospace;
+    white-space:pre-wrap; max-height:180px; overflow:auto; background:#fafaf8;
+    border:1px solid var(--line); border-radius:6px; padding:6px; }
   .linkish { background:none; border:0; padding:0; color:var(--accent); cursor:pointer; font:inherit; text-decoration:underline; }
 
   /* ---------- 团队协作: live team view */
@@ -169,6 +170,8 @@
   html[data-theme="dark"] .quit-dialog, html[data-theme="dark"] .diff-dialog { background:var(--card); }
   html[data-theme="dark"] .diff-body { background:#101216; color:#dfe3ea; }
   html[data-theme="dark"] #errList summary { color:#ff9a9a; }
+  html[data-theme="dark"] #errList pre, html[data-theme="dark"] .more pre.out {
+    background:#101216; border-color:var(--line); color:var(--ink); }
   html[data-theme="dark"] .diff-body .a { background:#12351f; color:#b7f7cd; }
   html[data-theme="dark"] .diff-body .d { background:#3a1818; color:#ffc9c9; }
   html[data-theme="dark"] .diff-body .h { color:#8ab4ff; }
@@ -466,6 +469,18 @@ function acceptanceCard(p, running, planned){
     el("button",{class:"btn"+(acc.status==="NEEDS_MANAGER_CHECK"?" primary":""),disabled:running?"":null,onclick:()=>start("acceptance",{project:p.id})},
       acc.manager ? "重新做 Manager 验收" : "开始 Manager 验收")));
   const m = acc.manager?.payload;
+  if(acc.check_results?.length){
+    const det=el("details",{class:"more"},el("summary",{},"验收命令执行结果（输出）"));
+    for(const r of acc.check_results){
+      const ok = r.refused ? false : (!r.timed_out && r.exit_code===0);
+      det.append(el("div",{class:"mono",style:"padding:3px 0"},
+        el("b",{style:`color:${ok?"#2e7d32":"#c62828"}`},(ok?"✓ ":"✗ ")+r.command),
+        el("span",{style:"color:#6e6e73"},r.refused?` · 未执行：${r.refused}`
+          :` · 退出码 ${r.exit_code}${r.timed_out?" · 超时":""} · ${(r.duration_s||0).toFixed(1)}s`),
+        (!ok && r.output_tail) ? el("pre",{class:"out"},r.output_tail) : ""));
+    }
+    card.append(det);
+  }
   if(m && !acc.stale){
     card.append(el("div",{class:"mini"}, el("span",{},`测试 ${m.tests_passed?"通过":"未通过"}`), m.manager_model_ok? "" : el("span",{style:"color:#b26a00"},"Manager 模型没有响应，只有程序检查结果")));
     card.append(el("div",{class:"col",style:"gap:6px;margin-top:6px"}, m.criteria.map(c=>{
@@ -522,8 +537,9 @@ async function start(kind, args={}){
 async function loadErrors(){
   let d; try { d = await api("/api/errors"); } catch(e){ return; }
   const rows=[...(d.failed_jobs||[]).map(j=>({
-      label:`${j.label}${j.project?" · "+j.project:""} 失败（退出码 ${j.exit_code}）`,
-      detail:(j.tail||[]).join("\n")})),
+      label:`${j.label}${j.project?" · "+j.project:""} 失败（退出码 ${j.exit_code}）`+
+        (j.error?.code?` · ${j.error.code}`:""),
+      detail:(j.error?.hint?j.error.hint+"\n\n":"")+(j.tail||[]).join("\n")})),
     ...(d.errors||[]).map(e=>({label:`${e.level} ${e.logger}: ${e.message}`,
       detail:e.run_id?"运行 "+e.run_id:""}))];
   $("errCard").hidden = !rows.length;
@@ -552,6 +568,11 @@ async function pollLog(){
   if(j.lines.length){ pre.textContent += j.lines.join("\n") + "\n"; if(atBottom) pre.scrollTop = pre.scrollHeight; }
   since = j.next;
   $("logTitle").textContent = `${j.label}${j.project?" · "+j.project:""} — ${JOBST[j.status]}${j.exit_code!=null&&j.status==="failed"?" (退出码 "+j.exit_code+")":""}`;
+  if(j.error){
+    const hint = `${j.error.code} · ${j.error.hint}`;
+    $("logTitle").textContent += " — " + hint;
+    $("logTitle").title = hint;
+  }
   $("stop").disabled = j.status!=="running";
   $("stop").onclick = async () => { if(confirm("停止这个操作？进行中的任务会在恢复后重新排队。")) { await api(`/api/jobs/${jobId}/stop`,{}); toast("正在停止…"); } };
   if(j.status!=="running" && !finishedSeen.has(j.id)){ finishedSeen.add(j.id); refresh(); }

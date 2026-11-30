@@ -374,6 +374,8 @@ def run(project_id: str,
         print(f"Recovered after restart: {', '.join(report.recovered)}")
     for tid, worker in report.claimed:
         print(f"{worker:<12} {tid:<28} -> {report.outcomes.get(tid, '?')}")
+    for tid, err in report.fatal.items():
+        print(f"[red]{tid}: {err['code']} {err['hint']}[/red] {err['message'][:200]}")
     print(f"Peak concurrency: {report.peak_concurrency}")
     counts: dict[str, int] = {}
     active = set(scope_ids) if scope_ids is not None else None

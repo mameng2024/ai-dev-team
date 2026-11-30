@@ -131,6 +131,7 @@ class Job:
     lines: deque = field(default_factory=lambda: deque(maxlen=3000))
     total: int = 0
     proc: subprocess.Popen | None = None
+    error: dict | None = None          # code/hint/message when the job failed
 
     @property
     def status(self) -> str:
@@ -149,7 +150,7 @@ class Job:
                 "started": self.started, "finished": self.finished,
                 "command": "ai-dev-team " + " ".join(self.argv[:3]) +
                            (" …" if len(self.argv) > 3 else ""),
-                "lines": out, "next": self.total}
+                "lines": out, "next": self.total, "error": self.error}
 
 
 class JobManager:
@@ -253,6 +254,13 @@ class JobManager:
             # every later mutating job for the project.
             job.exit_code = exit_code
             job.finished = time.time()
+            if exit_code != 0 and not job.stopped:
+                from .errors import HINTS, classify_text
+
+                tail = "\n".join(list(job.lines)[-40:])
+                code = classify_text(tail)
+                job.error = {"code": code, "hint": HINTS[code],
+                             "message": tail[-500:] if tail else f"exit {exit_code}"}
             self._record_finish(job)
             self._notify_finished()
 

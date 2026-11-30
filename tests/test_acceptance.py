@@ -222,6 +222,19 @@ def test_gaps_need_force_and_reject_builds_replan_request(proj):
     assert "add dark mode" in req and "button is too small" in req and "never" in req
     assert decide(repo, "p1", wt, approve=True, force=True)["status"] == "APPROVED"
 
+def test_check_results_keep_the_failing_command_output(proj):
+    """The page shows what a failed acceptance command printed, not just its verdict."""
+    repo, wt, _ = proj
+    _save(repo, [PASS, FAIL])
+    _complete(repo)
+    ManagerAcceptance(FakeLLM(ManagerJudgement(summary="ok")), repo, wt).run("p1")
+    results = {r["criterion"]: r for r in state(repo, "p1", wt)["check_results"]}
+    passed, failed = results["greets"], results["never"]
+    assert passed["exit_code"] == 0 and failed["exit_code"] not in (0, None)
+    assert "test_fail.py" in failed["command"]
+    assert failed["output_tail"].strip()      # the failing tail is kept for the page
+    assert passed["output_tail"] == "" or "passed" in passed["output_tail"]
+
 
 def test_acceptance_runs_plan_contract_and_blocks_gaps(proj):
     repo, wt, _ = proj

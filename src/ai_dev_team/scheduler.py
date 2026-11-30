@@ -21,6 +21,7 @@ from pathlib import Path
 from .contract import RequirementContract
 from .contract_verifier import is_verification_task, obsolete_reason
 from .domain import Claim, TaskSpec, TaskStatus
+from .errors import classify, describe, is_programming
 from .executors import CodeExecutor
 from .repository import TaskRepository, TransitionError
 from .verification import VerificationResult, VerificationRunner
@@ -63,6 +64,7 @@ class RunReport:
     outcomes: dict[str, str] = field(default_factory=dict)        # task_id -> final status
     recovered: list[str] = field(default_factory=list)
     peak_concurrency: int = 0
+    fatal: dict[str, dict] = field(default_factory=dict)          # task_id -> error dict
 
 
 class DurableScheduler:
@@ -207,6 +209,13 @@ class DurableScheduler:
             log.exception("executor error on %s", claim.task.id)
             self._fail_call(claim, call_id, f"{type(exc).__name__}: {exc}")
             call_id = None
+            code = classify(exc)
+            if is_programming(code):
+                # Retrying a TypeError/KeyError spends model calls and hides a real bug.
+                self.report.fatal[claim.task.id] = describe(exc)
+                self.repo.fail_execution_fatal(
+                    claim, f"[{code}] {type(exc).__name__}: {exc}"[:2000])
+                return TaskStatus.BLOCKED
             try:
                 status = self.repo.finish_execution(
                     claim, success=False, exit_code=-1, error=str(exc)[:2000])
