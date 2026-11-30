@@ -149,6 +149,7 @@
   html[data-theme="dark"] .ERROR { background:#3a1a1a; color:#ffb4b4; }
   html[data-theme="dark"] .STALE { background:#25272c; color:#b7bcc5; }
 </style>
+<script src="/i18n.js"></script>
 <script src="/theme.js"></script>
 </head>
 <body>
@@ -204,9 +205,7 @@ const TOKEN = new URLSearchParams(location.search).get("token");
 if (new URLSearchParams(location.search).get("embed")) document.body.classList.add("embed");
 document.getElementById("navSettings").href = "/settings?token=" + encodeURIComponent(TOKEN);
 const ORDER = ["RUNNING","ASSIGNED","TESTING","REVIEWING","REWORK","MERGE_QUEUED","READY","PENDING","BLOCKED","FAILED","MERGED","COMPLETED","CANCELLED"];
-const CN = {PENDING:"等待依赖",READY:"就绪",ASSIGNED:"已分配",RUNNING:"开发中",TESTING:"测试中",REVIEWING:"审核中",
-  REWORK:"返工",MERGE_QUEUED:"待合并",MERGED:"已合并",COMPLETED:"完成",BLOCKED:"阻塞",FAILED:"失败",
-  CANCELLED:"已关闭"};
+const CN = AIDT.words.status;
 function el(tag, attrs={}, ...kids){ const e=document.createElement(tag);
   for (const [k,v] of Object.entries(attrs)) { if(k==="class") e.className=v; else if(v!=null) e.setAttribute(k,v); }
   for (const k of kids.flat()) e.append(k?.nodeType ? k : document.createTextNode(k ?? "")); return e; }
@@ -349,9 +348,10 @@ function renderRuns(d){
   renderLive(d, box);
 }
 let taskFilter="";
-const ROLE={manager:"Manager",architect:"Architect",reviewer:"Reviewer"};
+const ROLE={manager:AIDT.label("role","manager"),architect:AIDT.label("role","architect"),
+  reviewer:AIDT.label("role","reviewer")};
 const KIND={llm:"",opencode:"OpenCode"};
-const CALLST={OK:"成功",INVALID:"格式不对",ERROR:"出错",FAILED:"失败",TIMEOUT:"超时",RUNNING:"进行中",STALE:"已中断"};
+const CALLST=AIDT.words.call;
 function secs(ms){ return ms==null?"":ms<1000?`${ms} ms`:`${(ms/1000).toFixed(1)} 秒`; }
 async function loadCalls(p,win,runId){
   const qs=new URLSearchParams(); if(p) qs.set("project",p); if(taskFilter) qs.set("task",taskFilter);

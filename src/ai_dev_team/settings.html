@@ -84,6 +84,7 @@
   html[data-theme="dark"] .tag.no { background:#3a1a1a; color:#ffb4b4; }
   html[data-theme="dark"] .toast { background:#e8e8e3; color:#151517; }
 </style>
+<script src="/i18n.js"></script>
 <script src="/theme.js"></script>
 </head>
 <body>
@@ -153,8 +154,7 @@ function el(tag, attrs={}, ...kids){ const e=document.createElement(tag);
   for (const [k,v] of Object.entries(attrs)) { if(k.startsWith("on")) e.addEventListener(k.slice(2),v);
     else if(k==="class") e.className=v; else if(v!==undefined && v!==null) e.setAttribute(k,v); }
   for (const k of kids.flat()) e.append(k?.nodeType ? k : document.createTextNode(k ?? "")); return e; }
-const ROLE_CN = {MANAGER:"Manager · 拆需求/排优先级", ARCHITECT:"Architect · 设计/拆任务",
-                 DEVELOPER:"Developer · 写代码（经 OpenCode）", REVIEWER:"Reviewer · 独立审核，有否决权"};
+const ROLE_CN = AIDT.words.roleHint;
 function modelLabel(m){ const s=(m||"").replace(/^openrouter\//,""); return s.split("/").pop()||s; }
 async function loadLive(){
   const card=document.getElementById("liveCard"), box=document.getElementById("liveModels");
@@ -209,8 +209,7 @@ async function testModel(model, reasoning, out){
   try { const r=await api("/api/test",{config:cfg, model, reasoning});
     if(r.ok){ out.className="result ok"; out.textContent=`✓ ${model}  ${r.latency_ms} ms  in ${r.input_tokens} / out ${r.output_tokens} tokens`; }
     else { out.className="result err";
-      const CAUSE={missing_key:"缺少 API Key",auth:"API Key 无效",model_not_found:"模型不存在",
-        rate_limit:"限流 / 服务暂不可用",endpoint:"连不上 API Base",other:"调用失败"};
+      const CAUSE=AIDT.words.testCause;
       out.textContent=`✕ ${model} · ${CAUSE[r.cause]||"调用失败"}`
         + (r.hint?`\n${r.hint}`:"") + `\n${r.error}`; } }
   catch(e){ out.className="result err"; out.textContent="✕ "+e.message; }

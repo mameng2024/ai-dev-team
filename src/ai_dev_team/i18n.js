@@ -23,6 +23,10 @@
       manager: "经理 Manager", architect: "架构师 Architect", developer: "开发 Developer",
       reviewer: "审核 Reviewer"
     },
+    roleHint: {
+      MANAGER: "经理 · 拆需求/排优先级", ARCHITECT: "架构师 · 设计/拆任务",
+      DEVELOPER: "开发 · 写代码（经 OpenCode）", REVIEWER: "审核 · 独立审核，有否决权"
+    },
     acceptance: {
       NO_PLAN: "还没有保存的规划", IN_PROGRESS: "任务还没全部完成",
       NEEDS_MANAGER_CHECK: "可以开始 Manager 验收", GAPS: "Manager 发现缺口",

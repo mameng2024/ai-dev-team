@@ -179,6 +179,7 @@
   html[data-theme="dark"] .diff-files .del { color:#ff9a9a; }
   html[data-theme="dark"] .toast { background:#e8e8e3; color:#151517; }
 </style>
+<script src="/i18n.js"></script>
 <script src="/theme.js"></script>
 </head>
 <body>
@@ -226,10 +227,10 @@
         <span class="flowlegend"><span><i class="ring"></i>正在思考</span><span><i class="act"></i>正在交接</span><span><i></i>空闲</span></span></div>
       <div class="flow" id="flow">
         <svg id="flowSvg" aria-hidden="true"><defs></defs><g id="flowEdges"></g></svg>
-        <div class="agent" id="ag-manager"><div class="body"><div class="name">经理 <small>Manager</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
-        <div class="agent" id="ag-architect"><div class="body"><div class="name">架构师 <small>Architect</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
-        <div class="agent" id="ag-reviewer"><div class="body"><div class="name">审核 <small>Reviewer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
-        <div class="agent" id="ag-developer"><div class="body"><div class="name">开发 <small>Developer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="badges"></div></div></div>
+        <div class="agent" id="ag-manager"><div class="body"><div class="name" data-role="manager">经理 <small>Manager</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
+        <div class="agent" id="ag-architect"><div class="body"><div class="name" data-role="architect">架构师 <small>Architect</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
+        <div class="agent" id="ag-reviewer"><div class="body"><div class="name" data-role="reviewer">审核 <small>Reviewer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
+        <div class="agent" id="ag-developer"><div class="body"><div class="name" data-role="developer">开发 <small>Developer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="badges"></div></div></div>
       </div>
     </div>
     <div class="col" id="detail"></div>
@@ -276,10 +277,8 @@
 const TOKEN = new URLSearchParams(location.search).get("token");
 const H = {"X-Token": TOKEN, "Content-Type": "application/json"};
 const $ = id => document.getElementById(id);
-const STATUS = {READY:"就绪",PENDING:"等待依赖",ASSIGNED:"已分配",RUNNING:"开发中",TESTING:"测试中",REVIEWING:"审核中",
-  REWORK:"返工",MERGE_QUEUED:"待合并",MERGED:"已合并",COMPLETED:"完成",BLOCKED:"阻塞",FAILED:"失败",
-  CANCELLED:"已关闭"};
-const JOBST = {running:"进行中",succeeded:"完成",failed:"失败",stopped:"已停止"};
+const L = (kind,key)=>AIDT.label(kind,key);
+const STATUS = AIDT.words.status, JOBST = AIDT.words.job;
 const finishedSeen = new Set();
 let ov = {projects:[], problems:[]}, current = localStorage.getItem("aidt.project") || "", jobId = null, since = 0, jobsCache = [];
 
@@ -443,10 +442,9 @@ async function showIntegrationDiff(p){
 $("diffClose").onclick = closeDiff;
 $("diffMask").onclick = (e)=>{ if(e.target.id==="diffMask") closeDiff(); };
 
-const ACC = {NO_PLAN:"还没有保存的规划", IN_PROGRESS:"任务还没全部完成", NEEDS_MANAGER_CHECK:"可以开始 Manager 验收",
-  GAPS:"Manager 发现缺口", AWAITING_HUMAN:"等你人工验收", APPROVED:"你已验收通过", REJECTED:"你已打回", ERROR:"读取验收状态出错"};
-const CRIT = {met:["通过","#2e7d32"], unmet:["未通过","#c62828"], needs_human:["需你判断","#b26a00"]};
-const BY = {program:"程序判定", manager:"Manager 判断", guardrail:"规则兜底"};
+const ACC = AIDT.words.acceptance;
+const CRIT = Object.fromEntries(Object.entries(AIDT.colors).map(([k,v])=>[k,[AIDT.label("criterion",k),v]]));
+const BY = AIDT.words.decidedBy;
 function acceptanceCard(p, running, planned){
   const acc = p.acceptance || {status:"NO_PLAN"};
   const card = el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"③ 整体验收", planned?"":lockBadge()),
@@ -698,6 +696,10 @@ function connectEvents(){
       refresh(); loadJobs(); pollFlow();
     }},300);
   });
+}
+for(const el2 of document.querySelectorAll(".agent .name[data-role]")){
+  const r=el2.dataset.role, [zh,en]=AIDT.label("role",r).split(" ");
+  el2.textContent=""; el2.append(zh+" "); el2.append(el("small",{},en||""));
 }
 connectEvents();
 refresh(); loadJobs();
