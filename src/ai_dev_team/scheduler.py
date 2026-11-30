@@ -98,7 +98,8 @@ class DurableScheduler:
 
     async def run_until_idle(self, max_idle_polls: int = 3) -> RunReport:
         """Run all workers until no task is READY/ASSIGNED/RUNNING for a few polls."""
-        self.report.recovered = self.repo.recover_expired_leases()
+        self.report.recovered = self.repo.recover_expired_leases(
+            project_id=self.project_id)
         await asyncio.gather(*(self._worker_loop(w, max_idle_polls) for w in self.workers))
         return self.report
 
@@ -106,23 +107,41 @@ class DurableScheduler:
         idle = 0
         while idle < max_idle_polls:
             self.repo.promote_ready(self.project_id, task_ids=self.task_ids)
-            claim = await asyncio.to_thread(
-                self.repo.claim_next, worker.id, worker.model, self.lease_seconds,
-                self.project_id, self.task_ids)
-            if claim is None:
-                if self._has_inflight():
-                    idle = 0
-                else:
-                    idle += 1
-                await asyncio.sleep(self.poll_seconds)
-                continue
-            idle = 0
-            self.report.claimed.append((claim.task.id, worker.id))
-            self._inflight += 1
+            claim: Claim | None = None
             try:
-                await self._run_claim(claim, worker)
+                # Claim only once a slot is free. Claiming first and then waiting on the
+                # semaphore leaves that task ASSIGNED with a lease but no heartbeat, so a
+                # long first task can let the queued task's lease expire and be recovered.
+                async with self.semaphore:
+                    claim = await asyncio.to_thread(
+                        self.repo.claim_next, worker.id, worker.model, self.lease_seconds,
+                        self.project_id, self.task_ids)
+                    if claim is not None:
+                        self._inflight += 1
+                        self._active += 1
+                        self.report.peak_concurrency = max(self.report.peak_concurrency,
+                                                           self._active)
+                        self.report.claimed.append((claim.task.id, worker.id))
+                        try:
+                            status = await self._run_claim(claim, worker)
+                        finally:
+                            self._active -= 1
+                if claim is None:
+                    if self._has_inflight():
+                        idle = 0
+                    else:
+                        idle += 1
+                    await asyncio.sleep(self.poll_seconds)
+                    continue
+                idle = 0
+                self.report.outcomes[claim.task.id] = status.value
+                if status == TaskStatus.TESTING and self.on_testing:
+                    await self.on_testing(claim.task.id)
+                    self.report.outcomes[claim.task.id] = self.repo.status_of(
+                        claim.task.id).value
             finally:
-                self._inflight -= 1
+                if claim is not None:
+                    self._inflight -= 1
 
     def model_for(self, task: TaskSpec, worker: WorkerSpec) -> str:
         """The agent's own main model first; routing only fills a missing model.
@@ -142,65 +161,60 @@ class DurableScheduler:
         # Another worker is still executing: its result may unlock dependent tasks.
         return self._inflight > 0
 
-    async def _run_claim(self, claim: Claim, worker: WorkerSpec) -> None:
-        async with self.semaphore:
-            self._active += 1
-            self.report.peak_concurrency = max(self.report.peak_concurrency, self._active)
-            heartbeat = asyncio.create_task(self._heartbeat(claim))
+    async def _run_claim(self, claim: Claim, worker: WorkerSpec) -> TaskStatus:
+        # The semaphore slot is already held (see _worker_loop) and the heartbeat starts
+        # immediately: a claimed task never sits without a lease renewal.
+        heartbeat = asyncio.create_task(self._heartbeat(claim))
+        call_id = None
+        try:
+            self.repo.mark_running(claim)
+            workspace = self.workspace_fn(claim)
+            if is_verification_task(claim.task):
+                contract = self._contract_for(claim.task)
+                if claim.task.contract_refs and contract is None:
+                    status = self.repo.fail_verification(
+                        claim, "contract data is missing or invalid")
+                else:
+                    result = await asyncio.to_thread(
+                        self.verifier.run, workspace, claim.task, contract)
+                    status = self._finish_verification(claim, result)
+            else:
+                # Never block a rework: the worktree may already contain the symbols
+                # from an earlier attempt, but the task still has fixes to make.
+                obsolete = (obsolete_reason(claim.task, workspace)
+                            if claim.attempt == 1 else None)
+                if obsolete:
+                    log.info("%s: task is already done: %s", claim.task.id, obsolete)
+                    status = self.repo.complete_obsolete(claim, obsolete)
+                else:
+                    call_id = self._start_call(claim, worker)
+                    result = await self.executor.execute(
+                        claim.task, workspace, self.model_for(claim.task, worker), worker.id,
+                        timeout=self.timeout_seconds, rework_notes=claim.rework_notes)
+                    ok = result.exit_code == 0 and not result.timed_out
+                    self._record_call(claim, worker, result, ok, call_id)
+                    call_id = None
+                    status = self.repo.finish_execution(
+                        claim, success=ok, exit_code=result.exit_code,
+                        timed_out=result.timed_out, commit_sha=result.commit_sha,
+                        error=None if ok else (result.stderr[-2000:] or "execution failed"))
+        except TransitionError as exc:
+            log.warning("lease lost for %s: %s", claim.task.id, exc)
+            status = TaskStatus(self.repo.status_of(claim.task.id))
+        except Exception as exc:  # executor crash -> record as failure
+            log.exception("executor error on %s", claim.task.id)
+            self._fail_call(claim, call_id, f"{type(exc).__name__}: {exc}")
             call_id = None
             try:
-                self.repo.mark_running(claim)
-                workspace = self.workspace_fn(claim)
-                if is_verification_task(claim.task):
-                    contract = self._contract_for(claim.task)
-                    if claim.task.contract_refs and contract is None:
-                        status = self.repo.fail_verification(
-                            claim, "contract data is missing or invalid")
-                    else:
-                        result = await asyncio.to_thread(
-                            self.verifier.run, workspace, claim.task, contract)
-                        status = self._finish_verification(claim, result)
-                else:
-                    # Never block a rework: the worktree may already contain the symbols
-                    # from an earlier attempt, but the task still has fixes to make.
-                    obsolete = (obsolete_reason(claim.task, workspace)
-                                if claim.attempt == 1 else None)
-                    if obsolete:
-                        log.info("%s: task is already done: %s", claim.task.id, obsolete)
-                        status = self.repo.complete_obsolete(claim, obsolete)
-                    else:
-                        call_id = self._start_call(claim, worker)
-                        result = await self.executor.execute(
-                            claim.task, workspace, self.model_for(claim.task, worker), worker.id,
-                            timeout=self.timeout_seconds, rework_notes=claim.rework_notes)
-                        ok = result.exit_code == 0 and not result.timed_out
-                        self._record_call(claim, worker, result, ok, call_id)
-                        call_id = None
-                        status = self.repo.finish_execution(
-                            claim, success=ok, exit_code=result.exit_code,
-                            timed_out=result.timed_out, commit_sha=result.commit_sha,
-                            error=None if ok else (result.stderr[-2000:] or "execution failed"))
-            except TransitionError as exc:
-                log.warning("lease lost for %s: %s", claim.task.id, exc)
+                status = self.repo.finish_execution(
+                    claim, success=False, exit_code=-1, error=str(exc)[:2000])
+            except TransitionError:
                 status = TaskStatus(self.repo.status_of(claim.task.id))
-            except Exception as exc:  # executor crash -> record as failure
-                log.exception("executor error on %s", claim.task.id)
-                self._fail_call(claim, call_id, f"{type(exc).__name__}: {exc}")
-                call_id = None
-                try:
-                    status = self.repo.finish_execution(
-                        claim, success=False, exit_code=-1, error=str(exc)[:2000])
-                except TransitionError:
-                    status = TaskStatus(self.repo.status_of(claim.task.id))
-            finally:
-                heartbeat.cancel()
-                self._active -= 1
-                if call_id is not None:  # cancelled mid-run: never leave it "thinking"
-                    self._fail_call(claim, call_id, "stopped")
-        self.report.outcomes[claim.task.id] = status.value
-        if status == TaskStatus.TESTING and self.on_testing:
-            await self.on_testing(claim.task.id)
-            self.report.outcomes[claim.task.id] = self.repo.status_of(claim.task.id).value
+        finally:
+            heartbeat.cancel()
+            if call_id is not None:  # cancelled mid-run: never leave it "thinking"
+                self._fail_call(claim, call_id, "stopped")
+        return status
 
     def _finish_verification(self, claim: Claim,
                              result: VerificationResult) -> TaskStatus:

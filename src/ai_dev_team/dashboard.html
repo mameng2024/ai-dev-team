@@ -78,6 +78,36 @@
   #callBox .pane { display:flex; flex-direction:column; min-height:0; }
   #callBox pre { flex:1; overflow:auto; margin:6px 0 0; background:#f6f6f4; border-radius:8px; padding:10px;
                  font:12px/1.45 ui-monospace,Menlo,monospace; white-space:pre-wrap; word-break:break-word; }
+  .viewtoggle { display:flex; gap:4px; }
+  .viewtoggle .btn.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  #cardView { display:none; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:10px; margin-bottom:12px; }
+  body.cards #cardView { display:grid; }
+  body.cards #tableView { display:none; }
+  .taskcard { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px;
+              display:flex; flex-direction:column; gap:6px; cursor:pointer; }
+  .taskcard:hover { border-color:var(--accent); }
+  .taskcard h3 { margin:0; font-size:14px; }
+  .taskcard .meta { color:var(--mute); font-size:12px; }
+  .taskcard summary { cursor:pointer; color:var(--mute); font-size:12px; }
+  .taskcard .rework, .taskcard .err { max-width:none; }
+  tr.click:focus-visible, .taskcard:focus-visible, .btn:focus-visible,
+  summary:focus-visible, select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  @media (max-width:720px) {
+    body #tableView { display:none; }
+    #cardView { display:grid; }
+    .viewtoggle { display:none; }
+    header { gap:8px; flex-wrap:wrap; }
+    main { padding:12px; }
+    .run { padding:8px 10px; }
+    #callBox { padding:8px; }
+    #callBox .pbody { padding:8px; }
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151517; --card:#1e1e21; --ink:#f2f2f7; --mute:#a1a1a8; --line:#34343a; --accent:#8ab4ff; }
+    body, .card, .chip, .run, .taskcard, .btn, #callBox .panel { background:var(--card); color:var(--ink); }
+    #callBox pre { background:#111113; color:var(--ink); }
+    select { background:var(--card); color:var(--ink); }
+  }
 </style>
 </head>
 <body>
@@ -86,15 +116,20 @@
   <nav><a id="navSettings" href="#">模型设置</a><a class="on" href="#">看板</a></nav>
   <span class="spacer"></span>
   <select id="project"><option value="">全部项目</option></select>
-  <span class="mute" id="stamp"></span>
+  <span class="mute" id="stamp" aria-live="polite"></span>
+  <div class="viewtoggle" role="group" aria-label="任务视图">
+    <button class="btn on" id="viewTable" aria-pressed="true">表格</button>
+    <button class="btn" id="viewCards" aria-pressed="false">卡片</button>
+  </div>
 </header>
 <main>
   <div class="runbar" id="runbar"></div>
   <div class="chips" id="counts"></div>
   <h2>最近一次运行的任务 <span class="mute" id="runHint"></span></h2>
-  <div class="card"><table><thead><tr>
+  <div class="card" id="tableView"><table><thead><tr>
     <th>状态</th><th>任务</th><th>依赖</th><th>执行</th><th title="悬停查看完整返工原因">返工</th><th>最近审核 / 测试</th><th>更新</th>
   </tr></thead><tbody id="tasks"></tbody></table></div>
+  <div id="cardView" class="cards" aria-label="任务卡片"></div>
   <details class="more">
     <summary>运行详情：事件、模型用量与调用记录</summary>
     <div class="grid2">
@@ -108,7 +143,8 @@
     </tr></thead><tbody id="calls"></tbody></table></div>
   </details>
 </main>
-<div id="callBox"><div class="panel">
+<div id="callBox" role="dialog" aria-modal="true" aria-labelledby="callTitle">
+<div class="panel" tabindex="-1">
   <div class="phead"><b id="callTitle"></b><span class="spacer"></span>
     <button class="btn" id="copyIn">复制输入</button><button class="btn" id="copyOut">复制输出</button>
     <button class="btn" id="closeCall">关闭</button></div>
@@ -155,6 +191,7 @@ async function load(){
   if(d.note) c.append(el("div",{class:"chip mute"},d.note));
   renderRuns(d);
   const tb=document.getElementById("tasks"); tb.innerHTML="";
+  const cv=document.getElementById("cardView"); cv.innerHTML="";
   const tasks=[...(d.tasks||[])].sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
   document.getElementById("runHint").textContent=d.run?"":"（本次启动还没有运行）";
   if(!tasks.length) tb.append(el("tr",{},el("td",{colspan:7,class:"mute"},
@@ -183,8 +220,25 @@ async function load(){
       el("td",{title:notes.join("\n")},t.retry_count+"/"+t.max_retries),
       el("td",{},el("span",{class:rvCls},rvText)),
       el("td",{class:"mute"},ago(t.updated_at)));
-    row.onclick=()=>{ taskFilter = taskFilter===t.id ? "" : t.id; load(); };
+    const openTask=()=>{ taskFilter = taskFilter===t.id ? "" : t.id; load(); };
+    row.tabIndex=0; row.setAttribute("role","button");
+    row.setAttribute("aria-label", `${CN[t.status]||t.status}：${t.title||t.id}，点击只看这个任务的模型调用`);
+    row.onclick=openTask;
+    row.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); openTask(); } };
     tb.append(row);
+    const card=el("article",{class:"taskcard",tabindex:"0",role:"button",
+        "aria-label":`${CN[t.status]||t.status}：${t.title||t.id}`},
+      el("div",{class:"meta"},el("span",{class:"st "+t.status},CN[t.status]||t.status),
+        t.active_model?el("span",{"class":"modelchip"},
+          (ROLE[t.active_role]||t.active_role||"")+" · "+modelLabel(t.active_model)):""),
+      el("h3",{},t.title||t.id),
+      el("div",{class:"mono meta"},t.id+(t.assigned_worker?" · "+t.assigned_worker:"")),
+      lastNote?el("details",{},el("summary",{},"最近返工"),el("div",{class:"rework"},lastNote)):"",
+      t.last_error?el("details",{},el("summary",{},"最近错误"),el("div",{class:"err"},t.last_error)):"",
+      el("div",{class:"meta"},`依赖 ${t.depends_on||"—"} · 返工 ${t.retry_count}/${t.max_retries} · ${ago(t.updated_at)}`));
+    card.onclick=openTask;
+    card.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); openTask(); } };
+    cv.append(card);
   }
   const ev=document.getElementById("events"); ev.innerHTML="";
   for(const e of d.events){ let pl=""; try{ const o=JSON.parse(e.payload_json||"{}");
@@ -195,7 +249,7 @@ async function load(){
   for(const u of d.usage) us.append(el("tr",{},el("td",{class:"mono"},u.model_id+(u.status!=="OK"?" ("+u.status+")":"")),
     el("td",{},String(u.calls)),el("td",{},String(u.input_tokens||0)),el("td",{},String(u.output_tokens||0))));
   if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:4,class:"mute"},"暂无调用")));
-  await loadCalls(p,d.window);
+  await loadCalls(p,d.window,d.run&&d.run.persisted?d.run.id:null);
   document.getElementById("stamp").textContent="每 5 秒刷新 · "+new Date().toLocaleTimeString("zh-CN",{hour12:false});
 }
 const RUNST={running:"进行中",succeeded:"完成",failed:"失败",stopped:"已停止"};
@@ -248,9 +302,10 @@ const ROLE={manager:"Manager",architect:"Architect",reviewer:"Reviewer"};
 const KIND={llm:"",opencode:"OpenCode"};
 const CALLST={OK:"成功",INVALID:"格式不对",ERROR:"出错",FAILED:"失败",TIMEOUT:"超时",RUNNING:"进行中",STALE:"已中断"};
 function secs(ms){ return ms==null?"":ms<1000?`${ms} ms`:`${(ms/1000).toFixed(1)} 秒`; }
-async function loadCalls(p,win){
+async function loadCalls(p,win,runId){
   const qs=new URLSearchParams(); if(p) qs.set("project",p); if(taskFilter) qs.set("task",taskFilter);
   if(win){ qs.set("since",win.since); qs.set("until",win.until); }
+  if(runId) qs.set("run",runId);
   const r=await fetch("/api/calls?"+qs,{headers:{"X-Token":TOKEN}}); if(!r.ok) return;
   const {calls}=await r.json(); const tb=document.getElementById("calls"); tb.innerHTML="";
   const f=document.getElementById("callFilter"); f.innerHTML="";
@@ -271,21 +326,62 @@ async function loadCalls(p,win){
   }
 }
 let openText={in:"",out:""};
+let lastFocus=null;
+function closeCallModal(){
+  document.getElementById("callBox").classList.remove("on");
+  if(lastFocus && lastFocus.focus) lastFocus.focus();
+}
 async function openCall(id){
   const r=await fetch("/api/calls/"+id,{headers:{"X-Token":TOKEN}}); if(!r.ok) return;
   const c=await r.json(); openText={in:c.input_text,out:c.output_text};
   document.getElementById("callTitle").textContent=`${ROLE[c.role]||c.role} · ${c.model||""} · ${CALLST[c.status]||c.status}${c.task_id?" · "+c.task_id:""}`;
   document.getElementById("callIn").textContent=c.input_text||"（空）";
   document.getElementById("callOut").textContent=c.output_text||"（空）";
+  lastFocus=document.activeElement;
   document.getElementById("callBox").classList.add("on");
+  document.getElementById("closeCall").focus();
 }
-document.getElementById("closeCall").onclick=()=>document.getElementById("callBox").classList.remove("on");
-document.getElementById("callBox").onclick=e=>{ if(e.target.id==="callBox") e.target.classList.remove("on"); };
-document.addEventListener("keydown",e=>{ if(e.key==="Escape") document.getElementById("callBox").classList.remove("on"); });
+document.getElementById("closeCall").onclick=closeCallModal;
+document.getElementById("callBox").onclick=e=>{ if(e.target.id==="callBox") closeCallModal(); };
+document.addEventListener("keydown",e=>{
+  const box=document.getElementById("callBox");
+  if(!box.classList.contains("on")) return;
+  if(e.key==="Escape"){ e.preventDefault(); closeCallModal(); return; }
+  if(e.key!=="Tab") return;
+  const f=[...box.querySelectorAll("button,[href],input,select,textarea,[tabindex]:not([tabindex='-1'])")]
+    .filter(x=>!x.disabled);
+  if(!f.length) return;
+  const first=f[0], last=f[f.length-1];
+  if(e.shiftKey && document.activeElement===first){ e.preventDefault(); last.focus(); }
+  else if(!e.shiftKey && document.activeElement===last){ e.preventDefault(); first.focus(); }
+});
 document.getElementById("copyIn").onclick=()=>navigator.clipboard.writeText(openText.in);
 document.getElementById("copyOut").onclick=()=>navigator.clipboard.writeText(openText.out);
 document.getElementById("project").onchange=()=>{ taskFilter=""; const u=new URL(location.href);
   u.searchParams.delete("run"); history.replaceState(null,"",u); load(); };
+function setView(v){
+  const cards=v==="cards";
+  document.body.classList.toggle("cards",cards);
+  for(const [id,on] of [["viewTable",!cards],["viewCards",cards]]){
+    const b=document.getElementById(id); b.classList.toggle("on",on);
+    b.setAttribute("aria-pressed",String(on));
+  }
+  localStorage.setItem("aidt.view",v);
+}
+document.getElementById("viewTable").onclick=()=>setView("table");
+document.getElementById("viewCards").onclick=()=>setView("cards");
+setView(localStorage.getItem("aidt.view") || (window.matchMedia("(max-width:720px)").matches?"cards":"table"));
+function connectEvents(){
+  if(!window.EventSource) return;
+  const t=new URLSearchParams(location.search).get("token")||"";
+  const es=new EventSource("/api/events/stream?token="+encodeURIComponent(t));
+  let timer=null;
+  es.addEventListener("change",()=>{
+    if(timer) return;
+    timer=setTimeout(()=>{ timer=null; if(document.visibilityState==="visible") load(); },300);
+  });
+}
+connectEvents();
 load(); setInterval(load,5000);
 </script>
 </body>

@@ -7,6 +7,7 @@ both win the same transition. LLMs never write here directly; the scheduler does
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import time
@@ -15,6 +16,12 @@ from collections.abc import Iterable
 
 from .db import Database
 from .domain import Claim, ReviewResult, TaskSpec, TaskStatus
+from .store.calls import CallStore
+from .store.errors import TransitionError
+from .store.plans import PlanStore
+from .store.runs import RunStore
+
+log = logging.getLogger(__name__)
 
 S = TaskStatus
 
@@ -61,14 +68,6 @@ ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
 }
 
 
-# A RUNNING model call older than this (seconds, per kind) is from a process that died.
-STALE_RUNNING_S: dict[str, int] = {"llm": 900, "opencode": 2100}
-
-
-class TransitionError(ValueError):
-    pass
-
-
 class DependencyError(ValueError):
     pass
 
@@ -102,9 +101,12 @@ def find_cycle(edges: dict[str, set[str]]) -> list[str] | None:
     return None
 
 
-class TaskRepository:
-    def __init__(self, db: Database):
+class TaskRepository(RunStore, CallStore, PlanStore):
+    def __init__(self, db: Database, run_id: str | None = None):
         self.db = db
+        # Set by a job process (via AI_DEV_TEAM_RUN_ID): every write it makes is tagged
+        # with that run, so history never has to be reconstructed from timestamps.
+        self.run_id = run_id
 
     # ------------------------------------------------------------------ setup
     def create_project(self, project_id: str, name: str, repo_path: str, branch: str = "main"):
@@ -127,6 +129,15 @@ class TaskRepository:
                    ON CONFLICT(id) DO UPDATE SET role=excluded.role, model_id=excluded.model_id""",
                 (agent_id, role, model_id),
             )
+
+    # ------------------------------------------------------------------- runs
+
+
+
+
+
+
+
 
     # ------------------------------------------------------------------ tasks
     def create_task(self, task: TaskSpec) -> None:
@@ -345,10 +356,11 @@ class TaskRepository:
             )
             execution_id = str(uuid.uuid4())
             conn.execute(
-                """INSERT INTO executions(id,task_id,worker_id,model_id,started_at,status)
-                   VALUES(?,?,?,?,datetime('now'),'ACTIVE')""",
-                (execution_id, row["id"], worker_id, model_id),
+                """INSERT INTO executions(id,task_id,run_id,worker_id,model_id,started_at,status)
+                   VALUES(?,?,?,?,?,datetime('now'),'ACTIVE')""",
+                (execution_id, row["id"], self.run_id, worker_id, model_id),
             )
+            self._tag_run_tasks(conn, self.run_id, [row["id"]])
             conn.execute("UPDATE agents SET status='BUSY' WHERE id=?", (worker_id,))
             deps = [r[0] for r in conn.execute(
                 "SELECT depends_on_task_id FROM task_dependencies WHERE task_id=?", (row["id"],))]
@@ -457,20 +469,28 @@ class TaskRepository:
                 done.append(r["id"])
         return done
 
-    def recover_expired_leases(self, now: float | None = None) -> list[str]:
+    def recover_expired_leases(self, now: float | None = None,
+                               project_id: str | None = None) -> list[str]:
         """Return tasks whose worker vanished (crash / restart / stop) to READY.
 
         A lease is stale when it expired **or** when the process that took it is
         gone (``lease_pid``), so a restart never waits out the lease timeout before
         a task looks claimable again. A lost lease is not counted as a rework
         attempt; the abandoned execution is kept.
+
+        ``project_id`` scopes the sweep. Starting a run for one project must not take
+        over another project's expired lease: its worker may still be alive (laptop
+        sleep, paused process) and writing to that task's worktree.
         """
         now = now or time.time()
         with self.db.transaction() as conn:
-            rows = conn.execute(
-                """SELECT id, lease_owner, lease_pid, lease_expires_at FROM tasks
-                   WHERE status IN ('ASSIGNED','RUNNING')"""
-            ).fetchall()
+            q = ("SELECT id, lease_owner, lease_pid, lease_expires_at FROM tasks "
+                 "WHERE status IN ('ASSIGNED','RUNNING')")
+            params: tuple = ()
+            if project_id:
+                q += " AND project_id=?"
+                params = (project_id,)
+            rows = conn.execute(q, params).fetchall()
             stale = [r for r in rows
                      if r["lease_expires_at"] is None or r["lease_expires_at"] < now
                      or (r["lease_pid"] is not None and not _pid_alive(r["lease_pid"]))]
@@ -544,6 +564,26 @@ class TaskRepository:
                 """UPDATE executions SET status='SUCCEEDED', finished_at=datetime('now'),
                    exit_code=0 WHERE id=?""", (claim.execution_id,))
             conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
+            if claim.task.contract_refs:
+                # Completing a contract task requires a passing CONTRACT_REPORT. The
+                # obsolete check already found every required symbol in the worktree,
+                # so record that evidence; without it the guard raises, the transaction
+                # rolls back and the task is re-claimed forever.
+                conn.execute(
+                    """INSERT INTO artifacts(id,task_id,artifact_type,metadata_json)
+                       VALUES(?,?,?,?)""",
+                    (str(uuid.uuid4()), claim.task.id, "CONTRACT_REPORT",
+                     json.dumps({
+                         "passed": True,
+                         "source": "obsolete",
+                         "reason": reason,
+                         "checks": [
+                             {"name": f"symbol:{name}", "kind": "symbol",
+                              "passed": True, "detail": reason}
+                             for name in claim.task.required_symbols
+                         ],
+                     }, ensure_ascii=False)),
+                )
             self._transition(
                 conn, claim.task.id, S.COMPLETED, expected=S.RUNNING,
                 reason=f"already done: {reason}",
@@ -720,7 +760,8 @@ class TaskRepository:
 
     def dashboard(self, project_id: str | None = None, event_limit: int = 60,
                   task_ids: Iterable[str] | None = None,
-                  since: str | None = None, until: str | None = None) -> dict:
+                  since: str | None = None, until: str | None = None,
+                  run_id: str | None = None) -> dict:
         """Read-only snapshot for the local dashboard.
 
         task_ids limits the board to one run's task batch; since/until
@@ -785,6 +826,9 @@ class TaskRepository:
             if until:
                 ev_where.append("e.created_at <= ?")
                 ev_params.append(until)
+            if run_id:
+                ev_where.append("e.run_id=?")
+                ev_params.append(run_id)
             ev_sql = ("WHERE " + " AND ".join(ev_where)) if ev_where else ""
             events = [dict(r) for r in conn.execute(
                 f"SELECT * FROM events e {ev_sql} ORDER BY e.id DESC LIMIT ?",
@@ -797,6 +841,9 @@ class TaskRepository:
             if until:
                 usage_where.append("created_at <= ?")
                 usage_params.append(until)
+            if run_id:
+                usage_where.append("run_id=?")
+                usage_params.append(run_id)
             usage_sql = ("WHERE " + " AND ".join(usage_where)) if usage_where else ""
             usage = [dict(r) for r in conn.execute(f"""
                 SELECT model_id, status, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens,
@@ -814,6 +861,9 @@ class TaskRepository:
             if until:
                 active_where.append("created_at <= ?")
                 active_params.append(until)
+            if run_id:
+                active_where.append("run_id=?")
+                active_params.append(run_id)
             if selected_ids:
                 active_where.append(
                     f"(task_id IS NULL OR task_id IN ({','.join('?' * len(selected_ids))}))")
@@ -888,225 +938,17 @@ class TaskRepository:
 
     # ------------------------------------------------------------- usage/events
     # ------------------------------------------------------------- acceptance (v3)
-    def save_plan(self, project_id: str, request: str, plan: dict,
-                  task_ids: list[str], contract: dict | None = None) -> str:
-        plan_id = str(uuid.uuid4())
-        with self.db.transaction() as conn:
-            # A new plan supersedes the previous one.  Close its unfinished tasks so
-            # a restart/re-issue starts from zero and old READY/BLOCKED work is never
-            # claimed again.  Completed history stays intact.
-            keep = set(task_ids)
-            superseded = (S.PENDING, S.READY, S.REWORK, S.BLOCKED, S.FAILED,
-                          S.TESTING, S.REVIEWING, S.MERGE_QUEUED)
-            placeholders = ",".join("?" * len(superseded))
-            params: list = [project_id, *(s.value for s in superseded)]
-            q = (f"SELECT id FROM tasks WHERE project_id=? AND status IN ({placeholders})")
-            if keep:
-                q += f" AND id NOT IN ({','.join('?' * len(keep))})"
-                params.extend(keep)
-            for row in conn.execute(q, params).fetchall():
-                self._transition(conn, row["id"], S.CANCELLED,
-                                 reason="superseded by a new plan")
 
-            conn.execute(
-                "INSERT INTO plans(id,project_id,request,plan_json,task_ids_json,"
-                "contract_json) VALUES(?,?,?,?,?,?)",
-                (plan_id, project_id, request, json.dumps(plan, ensure_ascii=False),
-                 json.dumps(task_ids), json.dumps(contract or {}, ensure_ascii=False)))
-            self._event(conn, "PLAN_SAVED", project_id=project_id, plan_id=plan_id,
-                        tasks=len(task_ids))
-        return plan_id
 
-    def latest_plan(self, project_id: str, before: float | None = None) -> dict | None:
-        """Newest saved plan, optionally only plans created before a run started."""
-        sql = "SELECT * FROM plans WHERE project_id=?"
-        params: list = [project_id]
-        if before is not None:
-            sql += " AND created_at <= ?"
-            params.append(time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(before)))
-        sql += " ORDER BY created_at DESC, rowid DESC LIMIT 1"
-        with self.db.connect() as conn:
-            r = conn.execute(sql, params).fetchone()
-        if r is None:
-            return None
-        d = dict(r)
-        d["plan"] = json.loads(d.pop("plan_json"))
-        d["task_ids"] = json.loads(d.pop("task_ids_json"))
-        d["contract"] = json.loads(d.pop("contract_json", "{}") or "{}")
-        return d
 
-    def contract_for_task(self, task_id: str) -> dict | None:
-        """The immutable contract of the plan that contains this task, if any."""
-        task = self.get_task(task_id)
-        plan = self.latest_plan(task["project_id"])
-        if plan and task_id in plan["task_ids"] and plan.get("contract"):
-            return plan["contract"]
-        return None
 
-    def add_acceptance(self, project_id: str, plan_id: str | None, stage: str, verdict: str,
-                       payload: dict, integration_sha: str | None = None) -> str:
-        aid = str(uuid.uuid4())
-        with self.db.transaction() as conn:
-            conn.execute(
-                "INSERT INTO acceptances(id,project_id,plan_id,stage,verdict,integration_sha,"
-                "payload_json) VALUES(?,?,?,?,?,?,?)",
-                (aid, project_id, plan_id, stage, verdict, integration_sha,
-                 json.dumps(payload, ensure_ascii=False)))
-            self._event(conn, f"ACCEPTANCE_{stage}", project_id=project_id, verdict=verdict,
-                        plan_id=plan_id)
-        return aid
+
 
     def add_event(self, event_type: str, project_id: str | None = None,
                   task_id: str | None = None, **payload) -> None:
         with self.db.transaction() as conn:
             self._event(conn, event_type, task_id=task_id, project_id=project_id, **payload)
 
-    def acceptances(self, project_id: str, plan_id: str | None = None) -> list[dict]:
-        q, params = "SELECT * FROM acceptances WHERE project_id=?", [project_id]
-        if plan_id:
-            q += " AND plan_id=?"
-            params.append(plan_id)
-        with self.db.connect() as conn:
-            rows = [dict(r) for r in conn.execute(q + " ORDER BY created_at, rowid", params)]
-        for r in rows:
-            r["payload"] = json.loads(r.pop("payload_json"))
-        return rows
-
-    def record_usage(self, model_id: str, input_tokens: int, output_tokens: int,
-                     status: str, task_id: str | None = None, cost: float | None = None) -> None:
-        with self.db.transaction() as conn:
-            conn.execute(
-                """INSERT INTO model_usage(id,task_id,model_id,input_tokens,output_tokens,
-                   estimated_cost,status) VALUES(?,?,?,?,?,?,?)""",
-                (str(uuid.uuid4()), task_id, model_id, input_tokens, output_tokens, cost, status))
-
-    CALL_TEXT_LIMIT = 200_000  # chars kept per input / output (tail for output)
-    # A RUNNING row older than this belongs to a process that died mid-call: it no longer
-    # counts as "thinking" and the board shows it as interrupted. LLM calls time out after
-    # timeout_s (plus rate-limit retries); OpenCode runs after command_timeout_seconds (1800).
-    STALE_RUNNING_S = STALE_RUNNING_S
-
-    def start_call(self, *, role: str, kind: str, model: str | None,
-                   task_id: str | None = None, project_id: str | None = None,
-                   input_text: str = "") -> int:
-        """Write a model call when it starts (status RUNNING); finish it with
-        ``record_call(call_id=...)`` or drop it with ``discard_call``."""
-        return self._insert_call(role=role, kind=kind, model=model, status="RUNNING",
-                                 input_text=input_text, task_id=task_id,
-                                 project_id=project_id, finished=False)
-
-    def record_call(self, *, role: str, kind: str, model: str | None, status: str,
-                    input_text: str = "", output_text: str = "", input_tokens: int = 0,
-                    output_tokens: int = 0, duration_ms: int | None = None,
-                    task_id: str | None = None, project_id: str | None = None,
-                    call_id: int | None = None) -> int:
-        """Keep one model call's full input and output so the board can show it.
-        With ``call_id`` the RUNNING row written by ``start_call`` is completed."""
-        lim = self.CALL_TEXT_LIMIT
-        if call_id is not None:
-            with self.db.transaction() as conn:
-                cur = conn.execute(
-                    """UPDATE model_calls SET status=?, model=COALESCE(?, model),
-                       input_text=CASE WHEN ?='' THEN input_text ELSE ? END, output_text=?,
-                       input_tokens=?, output_tokens=?, duration_ms=?,
-                       finished_at=CURRENT_TIMESTAMP
-                       WHERE id=? AND status='RUNNING'""",
-                    (status, model, input_text or "", (input_text or "")[:lim],
-                     (output_text or "")[-lim:], input_tokens or 0, output_tokens or 0,
-                     duration_ms, call_id))
-                if cur.rowcount == 1:
-                    return call_id
-        return self._insert_call(role=role, kind=kind, model=model, status=status,
-                                 input_text=input_text, output_text=output_text,
-                                 input_tokens=input_tokens, output_tokens=output_tokens,
-                                 duration_ms=duration_ms, task_id=task_id,
-                                 project_id=project_id)
-
-    def discard_call(self, call_id: int) -> None:
-        """Drop a RUNNING placeholder whose real calls were recorded another way."""
-        with self.db.transaction() as conn:
-            conn.execute("DELETE FROM model_calls WHERE id=? AND status='RUNNING'", (call_id,))
-
-    def _insert_call(self, *, role: str, kind: str, model: str | None, status: str,
-                     input_text: str = "", output_text: str = "", input_tokens: int = 0,
-                     output_tokens: int = 0, duration_ms: int | None = None,
-                     task_id: str | None = None, project_id: str | None = None,
-                     finished: bool = True) -> int:
-        lim = self.CALL_TEXT_LIMIT
-        if task_id and not project_id:
-            try:
-                project_id = self.get_task(task_id)["project_id"]
-            except KeyError:
-                project_id = None
-        with self.db.transaction() as conn:
-            cur = conn.execute(
-                f"""INSERT INTO model_calls(project_id,task_id,role,kind,model,status,input_text,
-                   output_text,input_tokens,output_tokens,duration_ms,finished_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,{"CURRENT_TIMESTAMP" if finished else "NULL"})""",
-                (project_id, task_id, role, kind, model, status, (input_text or "")[:lim],
-                 (output_text or "")[-lim:], input_tokens or 0, output_tokens or 0,
-                 duration_ms))
-            return int(cur.lastrowid)
-
-    def stale_running_calls(self, project_id: str | None = None) -> int:
-        """Close model calls left RUNNING by a previous app/worker process.
-
-        Called once at server startup.  Without this a killed OpenCode/LLM call
-        keeps the board saying "thinking" until the age threshold (up to 35 min).
-        """
-        with self.db.transaction() as conn:
-            q = ("UPDATE model_calls SET status='STALE', finished_at=CURRENT_TIMESTAMP, "
-                 "duration_ms=COALESCE(duration_ms, "
-                 "CAST((julianday('now') - julianday(created_at)) * 86400000 AS INTEGER)) "
-                 "WHERE status='RUNNING'")
-            params: tuple = ()
-            if project_id:
-                q += " AND project_id=?"
-                params = (project_id,)
-            return conn.execute(q, params).rowcount
-
-    def model_calls(self, project_id: str | None = None, task_id: str | None = None,
-                    limit: int = 100, since: str | None = None,
-                    until: str | None = None) -> list[dict]:
-        """Newest first, without the full texts (a short preview of each). A RUNNING call
-        whose process died long ago is reported as STALE."""
-        conds, params = [], []
-        if project_id:
-            conds.append("project_id=?")
-            params.append(project_id)
-        if task_id:
-            conds.append("task_id=?")
-            params.append(task_id)
-        if since:
-            conds.append("created_at >= ?")
-            params.append(since)
-        if until:
-            conds.append("created_at <= ?")
-            params.append(until)
-        where = ("WHERE " + " AND ".join(conds)) if conds else ""
-        with self.db.connect() as conn:
-            rows = [dict(r) for r in conn.execute(
-                f"""SELECT id, project_id, task_id, role, kind, model, status, input_tokens,
-                    output_tokens, duration_ms, created_at,
-                    length(input_text) AS input_chars, length(output_text) AS output_chars,
-                    substr(output_text, 1, 160) AS output_preview,
-                    CAST((julianday('now') - julianday(created_at)) * 86400 AS INTEGER)
-                        AS age_s
-                    FROM model_calls {where} ORDER BY id DESC LIMIT ?""",
-                (*params, limit))]
-        for r in rows:
-            age = r.pop("age_s") or 0
-            if r["status"] == "RUNNING":
-                if age > self.STALE_RUNNING_S.get(r["kind"], 900):
-                    r["status"] = "STALE"
-                else:
-                    r["elapsed_s"] = age
-        return rows
-
-    def model_call(self, call_id: int) -> dict | None:
-        with self.db.connect() as conn:
-            r = conn.execute("SELECT * FROM model_calls WHERE id=?", (call_id,)).fetchone()
-            return dict(r) if r else None
 
     def events(self, task_id: str | None = None) -> list[dict]:
         with self.db.connect() as conn:
@@ -1117,9 +959,10 @@ class TaskRepository:
                 rows = conn.execute("SELECT * FROM events ORDER BY id").fetchall()
             return [dict(r) for r in rows]
 
-    @staticmethod
-    def _event(conn, event_type: str, task_id: str | None = None,
+    def _event(self, conn, event_type: str, task_id: str | None = None,
                project_id: str | None = None, **payload) -> None:
         conn.execute(
-            "INSERT INTO events(project_id,task_id,event_type,payload_json) VALUES(?,?,?,?)",
-            (project_id, task_id, event_type, json.dumps(payload, ensure_ascii=False)))
+            "INSERT INTO events(project_id,task_id,run_id,event_type,payload_json) "
+            "VALUES(?,?,?,?,?)",
+            (project_id, task_id, self.run_id, event_type,
+             json.dumps(payload, ensure_ascii=False)))

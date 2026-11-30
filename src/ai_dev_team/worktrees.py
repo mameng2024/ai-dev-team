@@ -13,29 +13,121 @@ Rules
 """
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
+from typing import Self
 
 from .gitdiff import is_junk
 from .secrets import home_dir
 
 PROTECTED = {"main", "master", "develop", "trunk"}
-_REPO_LOCKS: dict[str, threading.RLock] = {}
+_REPO_LOCKS: dict[str, RepoLock] = {}
 _LOCKS_GUARD = threading.Lock()
-
-
-def repo_lock(repo: Path) -> threading.RLock:
-    """One lock per repository: git ref/worktree updates from the scheduler and the merge
-    queue never race on .git locks."""
-    with _LOCKS_GUARD:
-        return _REPO_LOCKS.setdefault(str(repo), threading.RLock())
 
 
 class GitError(RuntimeError):
     pass
+
+
+class RepoLock:
+    """One lock per repository, shared by threads *and* processes.
+
+    The desktop app and the CLI can point at the same checkout, so a threading lock
+    alone cannot stop two processes from merging/resetting the integration branch at
+    the same time (and a failed test in one process would wipe the other's merge).
+    An OS file lock makes the critical section global; a per-thread depth counter
+    keeps ``with wt.lock`` re-entrant like the RLock it replaces.
+    """
+
+    WAIT_SECONDS = 900.0
+
+    def __init__(self, repo: Path):
+        self._thread = threading.RLock()
+        self._depth = threading.local()
+        digest = hashlib.sha256(str(Path(repo).resolve()).encode("utf-8")).hexdigest()[:16]
+        self.path = home_dir() / "locks" / f"repo-{digest}.lock"
+        self._fd: int | None = None
+
+    def __enter__(self) -> Self:
+        self._thread.acquire()
+        depth = getattr(self._depth, "value", 0)
+        try:
+            if depth == 0:
+                self._lock_file()
+        except BaseException:
+            self._thread.release()
+            raise
+        self._depth.value = depth + 1
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        depth = getattr(self._depth, "value", 1) - 1
+        self._depth.value = depth
+        try:
+            if depth == 0:
+                self._unlock_file()
+        finally:
+            self._thread.release()
+
+    def _lock_file(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+        if os.name == "nt" and os.fstat(fd).st_size == 0:
+            os.write(fd, b"\0")           # msvcrt locks a byte range, not an empty file
+        deadline = time.monotonic() + self.WAIT_SECONDS
+        try:
+            while True:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise GitError(
+                            "另一个 ai-dev-team 进程正在操作这个仓库（锁超过 "
+                            f"{int(self.WAIT_SECONDS)} 秒未释放）：{self.path}") from None
+                    time.sleep(0.2)
+        except BaseException:
+            os.close(fd)
+            raise
+        self._fd = fd
+
+    def _unlock_file(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def repo_lock(repo: Path) -> RepoLock:
+    """The process-wide RepoLock for a checkout: git ref/worktree updates from the
+    scheduler and the merge queue never race on .git locks, in any process."""
+    key = str(Path(repo).resolve())
+    with _LOCKS_GUARD:
+        lock = _REPO_LOCKS.get(key)
+        if lock is None:
+            lock = _REPO_LOCKS[key] = RepoLock(Path(repo))
+        return lock
 
 
 def git(cwd: Path, *args: str, check: bool = True, timeout: int = 120) -> subprocess.CompletedProcess:
@@ -222,27 +314,31 @@ class WorktreeManager:
         conflicting merge is aborted so main is left exactly as it was. The merge commit
         uses the user's own git identity, not ai-dev-team's.
         """
-        if not self._branch_exists(self.integration_branch):
-            raise GitError(f"集成分支 {self.integration_branch} 不存在")
-        head = git(self.repo, "symbolic-ref", "--quiet", "--short", "HEAD",
-                   check=False).stdout.strip()
-        if head != self.default_branch:
-            raise GitError(f"{self.repo} 当前在分支 {head or '(detached)'}，"
-                           f"请先 git checkout {self.default_branch}")
-        dirty = git(self.repo, "status", "--porcelain", "--untracked-files=no").stdout.strip()
-        if dirty:
-            raise GitError(f"{self.repo} 有未提交的改动，请先提交或暂存（git stash）：\n{dirty[:400]}")
-        if not self.integration_log(1):
-            raise GitError("没有需要合并的提交，main 已经包含集成分支")
-        r = subprocess.run(
-            ["git", "-C", str(self.repo), "merge", "--no-ff", "--no-edit",
-             self.integration_branch], capture_output=True, text=True, timeout=300, check=False)
-        if r.returncode != 0:
-            subprocess.run(["git", "-C", str(self.repo), "merge", "--abort"],
-                           capture_output=True, text=True, timeout=60, check=False)
-            raise GitError("合并有冲突，已取消，main 没有变化：\n"
-                           + (r.stdout + r.stderr).strip()[:800])
-        return git(self.repo, "rev-parse", "--short", "HEAD").stdout.strip()
+        with self.lock:
+            if not self._branch_exists(self.integration_branch):
+                raise GitError(f"集成分支 {self.integration_branch} 不存在")
+            head = git(self.repo, "symbolic-ref", "--quiet", "--short", "HEAD",
+                       check=False).stdout.strip()
+            if head != self.default_branch:
+                raise GitError(f"{self.repo} 当前在分支 {head or '(detached)'}，"
+                               f"请先 git checkout {self.default_branch}")
+            dirty = git(self.repo, "status", "--porcelain",
+                        "--untracked-files=no").stdout.strip()
+            if dirty:
+                raise GitError(f"{self.repo} 有未提交的改动，请先提交或暂存（git stash）："
+                               f"\n{dirty[:400]}")
+            if not self.integration_log(1):
+                raise GitError("没有需要合并的提交，main 已经包含集成分支")
+            r = subprocess.run(
+                ["git", "-C", str(self.repo), "merge", "--no-ff", "--no-edit",
+                 self.integration_branch], capture_output=True, text=True, timeout=300,
+                check=False)
+            if r.returncode != 0:
+                subprocess.run(["git", "-C", str(self.repo), "merge", "--abort"],
+                               capture_output=True, text=True, timeout=60, check=False)
+                raise GitError("合并有冲突，已取消，main 没有变化：\n"
+                               + (r.stdout + r.stderr).strip()[:800])
+            return git(self.repo, "rev-parse", "--short", "HEAD").stdout.strip()
 
     def integration_log(self, limit: int = 20) -> list[str]:
         if not self._branch_exists(self.integration_branch):

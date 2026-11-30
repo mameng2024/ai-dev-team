@@ -6,6 +6,7 @@ its output kept in memory for the page. One mutating job per project at a time.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import signal
@@ -15,6 +16,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,6 +25,7 @@ TASK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 MUTATING = {"plan", "run", "merge", "review", "acceptance", "accept", "reject",
             "merge_main"}
+RUN_KINDS = {"plan", "run"}
 
 LABELS = {
     "init": "初始化", "project_add": "添加项目", "plan": "规划", "run": "运行",
@@ -30,6 +33,9 @@ LABELS = {
     "review": "重新审核", "config_check": "检查配置", "opencode_check": "检查 OpenCode",
     "acceptance": "Manager 验收", "accept": "人工验收通过", "reject": "人工验收打回",
 }
+
+
+log = logging.getLogger(__name__)
 
 
 class JobError(ValueError):
@@ -147,11 +153,60 @@ class Job:
 
 
 class JobManager:
-    def __init__(self, env: dict[str, str] | None = None, python: str = sys.executable):
+    def __init__(self, env: dict[str, str] | None = None, python: str = sys.executable,
+                 db_path: Path | None = None, on_finish: Callable[[], None] | None = None):
         self.python = python
         self.env = env
+        self.db_path = Path(db_path) if db_path is not None else None
+        self.on_finish = on_finish
         self.jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
+        self._runs_lock = threading.Lock()
+        self._run_repo = None
+
+    # ------------------------------------------------------------- run history
+    def _runs(self):
+        """Repository used only to persist run rows; None when there is no database."""
+        if self.db_path is None or not self.db_path.exists():
+            return None
+        with self._runs_lock:
+            if self._run_repo is None:
+                from .db import Database
+                from .repository import TaskRepository
+                db = Database(self.db_path)
+                db.initialize()
+                self._run_repo = TaskRepository(db)
+            return self._run_repo
+
+    def _record_start(self, job: Job) -> None:
+        if job.kind not in RUN_KINDS or not job.project:
+            return
+        try:
+            repo = self._runs()
+            if repo is None or repo.get_project(job.project) is None:
+                return
+            repo.start_run(job.id, job.kind, project_id=job.project,
+                           label=LABELS.get(job.kind, job.kind), argv=job.argv)
+        except Exception:
+            log.warning("could not record run start for %s", job.id, exc_info=True)
+
+    def _record_finish(self, job: Job, status: str | None = None) -> None:
+        if job.kind not in RUN_KINDS or not job.project:
+            return
+        try:
+            repo = self._runs()
+            if repo is not None:
+                repo.finish_run(job.id, status or job.status, job.exit_code)
+        except Exception:
+            log.warning("could not record run finish for %s", job.id, exc_info=True)
+
+    def _notify_finished(self) -> None:
+        if self.on_finish is None:
+            return
+        try:
+            self.on_finish()
+        except Exception:
+            log.warning("job finish callback failed", exc_info=True)
 
     def running(self) -> list[Job]:
         return [j for j in self.jobs.values() if j.finished is None]
@@ -166,23 +221,40 @@ class JobManager:
                                        "等它结束或先停止它")
             job = Job(uuid.uuid4().hex[:12], kind, argv, project)
             env = {**(self.env or os.environ), "PYTHONUNBUFFERED": "1", "NO_COLOR": "1",
-                   "TERM": "dumb", "COLUMNS": "140"}
-            job.proc = subprocess.Popen(
-                [self.python, "-m", "ai_dev_team", *argv], stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
-                start_new_session=True, text=True, encoding="utf-8", errors="replace",
-                bufsize=1)
+                   "TERM": "dumb", "COLUMNS": "140", "AI_DEV_TEAM_RUN_ID": job.id}
+            # Record the run before the child starts: its first claim/event may
+            # otherwise arrive before the run row exists and be missed.
+            self._record_start(job)
+            try:
+                job.proc = subprocess.Popen(
+                    [self.python, "-m", "ai_dev_team", *argv], stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
+                    start_new_session=True, text=True, encoding="utf-8", errors="replace",
+                    bufsize=1)
+            except OSError as exc:
+                self._record_finish(job, "failed")
+                raise JobError(f"无法启动任务：{exc}") from exc
             self.jobs[job.id] = job
         threading.Thread(target=self._pump, args=(job,), daemon=True).start()
         return job
 
     def _pump(self, job: Job) -> None:
         assert job.proc and job.proc.stdout
-        for line in job.proc.stdout:
-            job.lines.append(line.rstrip("\n"))
-            job.total += 1
-        job.exit_code = job.proc.wait()
-        job.finished = time.time()
+        exit_code = -1
+        try:
+            for line in job.proc.stdout:
+                job.lines.append(line.rstrip("\n"))
+                job.total += 1
+            exit_code = job.proc.wait()
+        except Exception:
+            log.exception("job %s: output pump failed", job.id)
+        finally:
+            # Without this a crashed pump leaves the job "running" forever and blocks
+            # every later mutating job for the project.
+            job.exit_code = exit_code
+            job.finished = time.time()
+            self._record_finish(job)
+            self._notify_finished()
 
     def stop(self, job_id: str, grace: float = 8.0) -> Job:
         job = self.jobs.get(job_id)

@@ -144,6 +144,21 @@ LOOK = AcceptanceCheck(criterion="dark mode looks right", kind="manual",
                        how_to_verify="open Settings, switch theme")
 
 
+def test_acceptance_progress_reports_the_running_step(proj):
+    repo = proj[0]
+    assert repo.acceptance_progress("p1")["running"] is False
+    repo.add_event("ACCEPTANCE_STARTED", project_id="p1")
+    repo.add_event("ACCEPTANCE_STEP", project_id="p1", step="tests")
+    progress = repo.acceptance_progress("p1")
+    assert progress["running"] is True
+    assert progress["step"] == "tests" and progress["since"]
+
+    repo.add_event("ACCEPTANCE_STEP", project_id="p1", step="manager")
+    assert repo.acceptance_progress("p1")["step"] == "manager"
+    repo.add_event("ACCEPTANCE_ENDED", project_id="p1")
+    assert repo.acceptance_progress("p1")["running"] is False
+
+
 def test_acceptance_refuses_until_tasks_done(proj):
     repo, wt, _ = proj
     with pytest.raises(AcceptanceError, match="no saved plan"):

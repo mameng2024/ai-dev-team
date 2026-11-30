@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import shlex
 import shutil
 import sqlite3
@@ -22,7 +23,9 @@ def _repo(settings: Settings | None = None) -> tuple[Settings, TaskRepository]:
     settings = settings or Settings.load()
     db = Database(settings.database_path)
     db.initialize()
-    return settings, TaskRepository(db)
+    # Background jobs export the id of the run that started them; every write this
+    # process makes is then attached to that run instead of a time window.
+    return settings, TaskRepository(db, run_id=os.getenv("AI_DEV_TEAM_RUN_ID") or None)
 
 
 @app.command()
@@ -78,6 +81,17 @@ def status():
     for s, n in sorted(by_status.items()):
         table.add_row(f"tasks.{s}", str(n))
     print(table)
+
+
+@app.command("prune-calls")
+def prune_calls(days: int = typer.Option(30, min=0, help="保留天数；0 表示不删除")):
+    """Delete model call bodies older than N days (default 30; 0 keeps all)."""
+    _, repo = _repo()
+    if days <= 0:
+        print("Retention disabled; nothing deleted.")
+        return
+    n = repo.prune_calls(days)
+    print(f"Deleted {n} model call(s) older than {days} day(s).")
 
 
 @app.command()
@@ -201,7 +215,8 @@ def _plan(project_id: str, request: str, save: bool, ctx: str = "") -> None:
     if save:
         repo.create_tasks(specs)
         repo.save_plan(project_id, request, plan_obj.model_dump(), [s.id for s in specs],
-                       contract=contract.model_dump() if contract else None)
+                       contract=contract.model_dump() if contract else None,
+                       worktrees=worktrees)
         promoted = repo.promote_ready(project_id)
         print(f"[green]Saved {len(specs)} tasks[/green]; {len(promoted)} READY now.")
 
@@ -287,7 +302,7 @@ def run(project_id: str,
         src_db = settings.database_path
         with sqlite3.connect(src_db) as src, sqlite3.connect(copy) as dst:
             src.backup(dst)
-        repo = TaskRepository(Database(copy))
+        repo = TaskRepository(Database(copy), run_id=os.getenv("AI_DEV_TEAM_RUN_ID") or None)
         print("[dim]Dry run on a copy of the database; real task states are not changed.[/dim]")
         executor = DryRunExecutor()
         workspace_fn = lambda claim: Path(".")
@@ -325,6 +340,9 @@ def run(project_id: str,
     scope_ids = latest["task_ids"] if latest else None
     if scope_ids is not None:
         print(f"Scoped to latest plan {latest['id'][:8]}: {len(scope_ids)} task(s)")
+        if repo.run_id:
+            # The whole plan belongs to this run, including tasks resumed from TESTING.
+            repo.add_run_tasks(repo.run_id, scope_ids)
     sched = DurableScheduler(
         repo, executor, devs, workspace_fn, on_testing=on_testing,
         routing=reg.developer_routing,

@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 8
 
 # Columns added after v0.1.0, applied to existing databases by `initialize()`.
 MIGRATIONS_V2 = [
@@ -19,6 +19,15 @@ MIGRATIONS_V2 = [
     ("tasks", "owned_files_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("tasks", "required_symbols_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("tasks", "contract_refs_json", "TEXT NOT NULL DEFAULT '[]'"),
+    # v7: runs are a first-class record; every write made by a job carries its id.
+    ("plans", "run_id", "TEXT"),
+    ("executions", "run_id", "TEXT"),
+    ("model_calls", "run_id", "TEXT"),
+    ("model_usage", "run_id", "TEXT"),
+    ("events", "run_id", "TEXT"),
+    ("acceptances", "run_id", "TEXT"),
+    # v8: large model-call bodies are stored as gzip files; the row keeps a preview.
+    ("model_calls", "payload_ref", "TEXT"),
 ]
 
 SCHEMA = """
@@ -80,6 +89,7 @@ CREATE TABLE IF NOT EXISTS task_dependencies (
 CREATE TABLE IF NOT EXISTS executions (
     id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL REFERENCES tasks(id),
+    run_id TEXT,
     worker_id TEXT NOT NULL REFERENCES agents(id),
     model_id TEXT,
     started_at TEXT NOT NULL,
@@ -118,6 +128,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
 CREATE TABLE IF NOT EXISTS model_usage (
     id TEXT PRIMARY KEY,
     task_id TEXT REFERENCES tasks(id),
+    run_id TEXT,
     model_id TEXT NOT NULL,
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -130,6 +141,7 @@ CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id TEXT,
     task_id TEXT,
+    run_id TEXT,
     event_type TEXT NOT NULL,
     payload_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -139,6 +151,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status_priority ON tasks(status, priority D
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS idx_exec_task ON executions(task_id);
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id);
+CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, id);
 -- At most one ACTIVE execution per task and per worker (rule 2: single claim).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_exec_active_task
     ON executions(task_id) WHERE status = 'ACTIVE';
@@ -152,6 +165,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_merge_artifact
 CREATE TABLE IF NOT EXISTS plans (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id),
+    run_id TEXT,
     request TEXT NOT NULL,
     plan_json TEXT NOT NULL,
     task_ids_json TEXT NOT NULL DEFAULT '[]',
@@ -163,6 +177,7 @@ CREATE TABLE IF NOT EXISTS acceptances (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id),
     plan_id TEXT REFERENCES plans(id),
+    run_id TEXT,
     stage TEXT NOT NULL CHECK(stage IN ('MANAGER','HUMAN')),
     verdict TEXT NOT NULL CHECK(verdict IN ('READY_FOR_HUMAN','GAPS','APPROVED','REJECTED')),
     integration_sha TEXT,
@@ -171,17 +186,48 @@ CREATE TABLE IF NOT EXISTS acceptances (
 );
 CREATE INDEX IF NOT EXISTS idx_acceptances_project ON acceptances(project_id);
 
+-- v7: one row per background job (plan/run/...), kept across restarts.
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT REFERENCES projects(id),
+    plan_id TEXT REFERENCES plans(id),
+    kind TEXT NOT NULL,
+    label TEXT,
+    status TEXT NOT NULL DEFAULT 'running',
+    argv_json TEXT NOT NULL DEFAULT '[]',
+    exit_code INTEGER,
+    started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at);
+
+-- Explicit run/task membership; never inferred from updated_at windows.
+CREATE TABLE IF NOT EXISTS run_tasks (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(run_id, task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_run_tasks_task ON run_tasks(task_id);
+
+CREATE INDEX IF NOT EXISTS idx_exec_run ON executions(run_id);
+CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id);
+CREATE INDEX IF NOT EXISTS idx_usage_run ON model_usage(run_id);
+
 -- v4: every model call's input and output (LLM roles and OpenCode developers), for the board.
 CREATE TABLE IF NOT EXISTS model_calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id TEXT,
     task_id TEXT,
+    run_id TEXT,
     role TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('llm','opencode')),
     model TEXT,
     status TEXT NOT NULL,
     input_text TEXT NOT NULL DEFAULT '',
     output_text TEXT NOT NULL DEFAULT '',
+    payload_ref TEXT,
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
     duration_ms INTEGER,
@@ -192,6 +238,7 @@ CREATE INDEX IF NOT EXISTS idx_calls_task ON model_calls(task_id);
 CREATE INDEX IF NOT EXISTS idx_calls_project ON model_calls(project_id);
 -- v5: calls still in progress (RUNNING) are read by the board's live team view.
 CREATE INDEX IF NOT EXISTS idx_calls_status ON model_calls(status);
+CREATE INDEX IF NOT EXISTS idx_calls_run ON model_calls(run_id);
 
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 """

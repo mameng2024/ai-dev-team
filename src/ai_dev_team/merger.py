@@ -45,7 +45,10 @@ class MergeQueue:
         return out
 
     def process(self, task_id: str) -> TaskStatus:
-        with self._lock:
+        # Hold the repository lock from `before` through tests and reset/complete: the
+        # tests run *after* the merge, so another process merging in that window would
+        # have its commit wiped by this task's `reset --hard before` (or merge --abort).
+        with self._lock, self.wt.lock:
             status = self.repo.status_of(task_id)
             if status != TaskStatus.MERGE_QUEUED:
                 return status
@@ -55,21 +58,18 @@ class MergeQueue:
             if self.wt.is_merged(task_id):
                 return self._complete(task_id, git(integ, "rev-parse", "HEAD").stdout.strip())
             before = git(integ, "rev-parse", "HEAD").stdout.strip()
-            with self.wt.lock:
-                m = git(integ, "merge", "--no-ff", "--no-edit", "-m",
-                        f"Merge {task_id} ({head_task[:10]})", self.wt.branch_for(task_id),
-                        check=False)
-                if m.returncode != 0:
-                    files = self._conflicts(integ)
-                    git(integ, "merge", "--abort", check=False)
-                    git(integ, "reset", "--hard", before, check=False)
+            m = git(integ, "merge", "--no-ff", "--no-edit", "-m",
+                    f"Merge {task_id} ({head_task[:10]})", self.wt.branch_for(task_id),
+                    check=False)
             if m.returncode != 0:
+                files = self._conflicts(integ)
+                git(integ, "merge", "--abort", check=False)
+                git(integ, "reset", "--hard", before, check=False)
                 return self._conflict_rework(task_id, files)
             report = self.tester.run_checks(integ)
             self.repo.add_artifact(task_id, "REGRESSION_REPORT", report.model_dump())
             if not report.passed:
-                with self.wt.lock:
-                    git(integ, "reset", "--hard", before)
+                git(integ, "reset", "--hard", before)
                 return self.repo.merge_failed(task_id, [
                     ("The change passed on its own branch but broke the integration branch "
                      "after merging (it conflicts in behaviour with work merged earlier). "
@@ -86,7 +86,11 @@ class MergeQueue:
                 self.wt.remove_task(task_id)
             except GitError as exc:  # cleanup failure never undoes a merge
                 log.warning("cleanup of %s failed: %s", task_id, exc)
-        self.repo.promote_ready()
+        # Scope the unlock to the merged task's project and plan: an unscoped sweep
+        # marks other projects' (and superseded plans') PENDING tasks READY.
+        project_id = self.repo.get_task(task_id)["project_id"]
+        plan = self.repo.latest_plan(project_id)
+        self.repo.promote_ready(project_id, task_ids=plan["task_ids"] if plan else None)
         return TaskStatus.COMPLETED
 
     def _clean_integration(self, integ: Path) -> None:

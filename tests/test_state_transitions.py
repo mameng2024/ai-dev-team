@@ -1,3 +1,6 @@
+import json
+from contextlib import nullcontext
+
 import pytest
 
 from ai_dev_team.domain import ReviewResult, TaskSpec
@@ -54,6 +57,35 @@ def test_ready_requires_completed_dependencies(repo):
     assert repo.promote_ready() == ["a"]
     with pytest.raises(DependencyError):
         repo.transition("b", S.READY)
+
+
+def test_save_plan_cancels_review_and_cleans_up(repo):
+    repo.create_task(spec("t1"))
+    to_reviewing(repo, "t1")
+    cid = repo.start_call(role="reviewer", kind="llm", model="m", task_id="t1",
+                          project_id="p1")
+    with pytest.raises(TransitionError, match="模型调用"):
+        repo.save_plan("p1", "new", {}, [])
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE model_calls SET created_at=datetime('now','-1 day') "
+                     "WHERE id=?", (cid,))
+
+    class FakeWorktrees:
+        lock = nullcontext()
+
+        def __init__(self):
+            self.removed = []
+
+        def remove_task(self, tid):
+            self.removed.append(tid)
+
+    wt = FakeWorktrees()
+    repo.save_plan("p1", "new", {}, [], worktrees=wt)
+    assert repo.status_of("t1") == S.CANCELLED
+    assert repo.model_call(cid)["status"] == "STALE"
+    assert wt.removed == ["t1"]
+    saved = [e for e in repo.events() if e["event_type"] == "PLAN_SAVED"][-1]
+    assert json.loads(saved["payload_json"])["cancelled"] == ["t1"]
 
 
 def test_merge_queue_requires_pass(repo):

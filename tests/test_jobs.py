@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from ai_dev_team.jobs import JobError, JobManager, build_argv
+from ai_dev_team.jobs import Job, JobError, JobManager, build_argv
 from ai_dev_team.settings_server import make_handler
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +57,57 @@ def test_job_output_stop_and_single_mutating_job(tmp_path, monkeypatch):
     assert j.status == "stopped"
     jm.start("merge", {"project": "p"})                 # free again
     jm.stop_all()
+
+
+def test_start_maps_popen_failure_to_job_error(monkeypatch):
+    def boom(*args, **kwargs):
+        raise OSError("no interpreter")
+
+    monkeypatch.setattr("ai_dev_team.jobs.subprocess.Popen", boom)
+    with pytest.raises(JobError, match="无法启动"):
+        JobManager().start("init", {})
+
+
+def test_pump_marks_the_job_finished_when_reading_fails():
+    class BrokenStdout:
+        def __iter__(self):
+            raise OSError("pipe broke")
+
+    class Proc:
+        stdout = BrokenStdout()
+
+        def wait(self, timeout=None):
+            return 3
+
+    job = Job("j1", "run", ["run", "p"], "p")
+    job.proc = Proc()
+    JobManager()._pump(job)
+    assert job.finished is not None
+    assert job.status == "failed"          # never stuck in "running"
+
+
+def test_job_manager_persists_run_history(tmp_path):
+    """The run row is written before the child starts and finished with its status."""
+    from ai_dev_team.db import Database
+    from ai_dev_team.repository import TaskRepository
+
+    db = tmp_path / "jobs.sqlite3"
+    database = Database(db)
+    database.initialize()
+    TaskRepository(database).create_project("p1", "demo", str(tmp_path))
+    fake = tmp_path / "ok"
+    fake.write_text("#!/bin/sh\necho done\n")
+    fake.chmod(0o755)
+    manager = JobManager(python=str(fake), db_path=db)
+    job = manager.start("run", {"project": "p1", "mode": "dry"})
+    for _ in range(100):
+        if job.finished:
+            break
+        time.sleep(0.02)
+    assert job.status == "succeeded"
+    stored = TaskRepository(Database(db)).run(job.id)
+    assert stored["status"] == "succeeded" and stored["kind"] == "run"
+    assert stored["exit_code"] == 0
 
 
 def call(base, path, body=None):

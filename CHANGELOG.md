@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- Live updates: `GET /api/events/stream` streams new SQLite events over SSE (one
+  tailer thread, `Last-Event-ID` replay, heartbeat, subscriber cap). The app and board
+  refresh on a change; the existing polling stays as a fallback. No external assets.
+- 看板: table/卡片 view toggle (persisted), responsive cards under 720 px, keyboard-
+  focusable rows/cards, labelled status, a focus trap and focus return for the call
+  dialog, and a dark colour-scheme variant.
+- Large model-call bodies (>32k chars) are gzip files under `~/.ai-dev-team/call-text/`
+  (mode 600); the row keeps a 2k-char preview. `prune-calls` and
+  `AI_DEV_TEAM_CALL_RETENTION_DAYS` (default 30, 0 keeps all) delete old rows and files.
+  Reviewer prompts and the acceptance Manager report included.
+- `repository.py` is split into `store/` aggregates (runs, calls, plans) with
+  `TaskRepository` as the facade; existing imports are unchanged.
+- Playwright smoke test for the board (card view, mobile width, keyboard row selection);
+  it uses installed Chrome and skips if unavailable.
+
+- Correctness: completing an "already done" contract task now writes the
+  `CONTRACT_REPORT` the completion guard requires (it used to be re-claimed forever);
+  repository Git operations take an OS file lock, so the CLI and the desktop app cannot
+  merge/reset the integration branch at the same time; the scheduler claims only when a
+  concurrency slot is free (no lease without a heartbeat); lease recovery is scoped to
+  one project; and a merged task unlocks only its own project/plan.
+- Run history is durable (schema v7: `runs`, `run_tasks`, and `run_id` on executions,
+  calls, events, plans, usage and acceptances). The board still shows and switches past
+  runs after an app restart; membership comes from explicit run/task rows, not
+  `updated_at` time windows. Calls and usage are filtered by run id.
+- Saving a new plan refuses while a task still has an ACTIVE execution, instead of
+  cancelling work that a worker is still writing.
+- `/api/overview` caches each project's git/acceptance snapshot for 10 s and invalidates
+  it when a job starts or finishes; a hidden page stops polling. Acceptance reports its
+  current step (tests → commands → contract → Manager) to the page.
+
 - New preset `zhipu-free` (智谱 BigModel, China mainland, one key `ZHIPU_API_KEY`): Manager,
   Architect and Developers on the free GLM-4.7-Flash, Reviewer on the free GLM-4.6V-Flash
   (Manager and Reviewer may not share a model) with GLM-4-Flash-250414 as its fallback;

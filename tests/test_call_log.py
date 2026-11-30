@@ -43,6 +43,30 @@ def test_llm_calls_are_recorded_with_prompt_and_reply(monkeypatch, config_path, 
     assert repo.model_call(calls[1]["id"])["output_text"] == "not json"
 
 
+def test_large_call_bodies_are_externalized_and_pruned(tmp_path, monkeypatch, repo):
+    monkeypatch.setenv("AI_DEV_TEAM_HOME", str(tmp_path / "home"))
+    cid = repo.record_call(role="manager", kind="llm", model="m", status="OK",
+                           input_text="I" * 40_000, output_text="O" * 40_000,
+                           project_id="p1")
+    call = repo.model_call(cid)
+    assert call["input_text"] == "I" * 40_000
+    assert call["output_text"] == "O" * 40_000
+    ref = Path(call["payload_ref"])
+    assert ref.exists() and (ref.stat().st_mode & 0o777) == 0o600
+    with repo.db.connect() as conn:
+        sizes = conn.execute(
+            "SELECT length(input_text), length(output_text) FROM model_calls WHERE id=?",
+            (cid,)).fetchone()
+    assert sizes[0] < 40_000 and sizes[1] < 40_000
+
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE model_calls SET created_at=datetime('now','-31 days') "
+                     "WHERE id=?", (cid,))
+    assert repo.prune_calls(30) == 1
+    assert repo.model_call(cid) is None
+    assert not ref.exists()
+
+
 def test_startup_marks_orphan_running_calls_stale(repo):
     cid = repo.start_call(role="developer-a", kind="opencode", model="m",
                           task_id="p1:T1", project_id="p1")

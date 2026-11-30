@@ -244,6 +244,7 @@ function showTab(tab){
 
 // ---------- overview
 async function refresh(){
+  if(document.visibilityState==="hidden") return;   // don't spawn git just for a hidden tab
   try { ov = await api("/api/overview"); } catch(e){ return; }
   const ready = $("ready");
   if(ov.problems.length){ ready.className="pill warn"; ready.textContent=`还差 ${ov.problems.length} 项设置`; }
@@ -361,6 +362,11 @@ function acceptanceCard(p, running, planned){
   const acc = p.acceptance || {status:"NO_PLAN"};
   const card = el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"③ 整体验收", planned?"":lockBadge()),
     el("div",{class:"mini"}, el("span",{},ACC[acc.status]||acc.status), acc.stale? el("span",{style:"color:#b26a00"},"集成分支有新改动，需要重新验收"):""));
+  if(acc.progress?.running){
+    const STEP={tests:"跑测试",commands:"跑验收命令",contract:"校验契约",changes:"汇总改动",manager:"Manager 逐条对照",report:"生成报告"};
+    const since = acc.progress.since ? new Date(acc.progress.since.replace(" ","T")+"Z").toLocaleTimeString("zh-CN",{hour12:false}) : "";
+    card.append(el("div",{class:"hint"},"正在进行："+(STEP[acc.progress.step]||"准备中")+(since?" · 开始于 "+since:"")));
+  }
   if(acc.status==="NO_PLAN"){ card.append(el("div",{class:"hint"}, planned ? "用“规划并保存任务”后，这里会列出完成标准和检查方式。" : "先完成第①步：规划并保存任务，这里才会显示验收标准。")); return card; }
   if(acc.status==="IN_PROGRESS"){ card.append(el("div",{class:"hint"},`还有 ${acc.pending.length} 个任务没完成：${acc.pending.join(", ")}`)); return card; }
   card.append(el("div",{class:"hint"},"先由程序在集成分支跑检查命令和全部测试，Manager 再逐条对照完成标准；没证据的不会算通过，看不出来的交给你。"));
@@ -557,6 +563,19 @@ window.addEventListener("resize", ()=>flowData && renderEdges(flowData));
 document.addEventListener("visibilitychange", pollFlow);
 setInterval(pollFlow, 1500);
 
+function connectEvents(){
+  if(!window.EventSource) return;
+  const t=new URLSearchParams(location.search).get("token")||"";
+  const es=new EventSource("/api/events/stream?token="+encodeURIComponent(t));
+  let timer=null;
+  es.addEventListener("change",()=>{
+    if(timer) return;
+    timer=setTimeout(()=>{ timer=null; if(document.visibilityState==="visible"){
+      refresh(); loadJobs(); pollFlow();
+    }},300);
+  });
+}
+connectEvents();
 refresh(); loadJobs();
 setInterval(()=>{ refresh(); loadJobs(); }, 4000);
 pollFlow();

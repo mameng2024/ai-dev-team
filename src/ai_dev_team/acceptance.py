@@ -265,10 +265,13 @@ class ManagerAcceptance:
 
         integ = self.wt.ensure_integration()
         sha = git(integ, "rev-parse", "HEAD").stdout.strip()
+        self._step(project_id, "tests")
         tests: TestReport = self.tester.run_checks(integ)
+        self._step(project_id, "commands")
         outcomes = run_command_checks(integ, plan.checks(), self.check_timeout_s)
         contract_report = None
         contract_data = rec.get("contract") or {}
+        self._step(project_id, "contract")
         if contract_data.get("artifacts") or contract_data.get("symbols") \
                 or contract_data.get("commands"):
             from .contract import RequirementContract
@@ -276,9 +279,11 @@ class ManagerAcceptance:
             contract = RequirementContract.model_validate(contract_data)
             report = ContractVerifier().verify_plan(integ, contract)
             contract_report = report.model_dump()
+        self._step(project_id, "changes")
         shots = collect_screenshots(integ)
         changes = self._changes()
 
+        self._step(project_id, "manager")
         judgement, model_ok = None, True
         try:
             judgement = self.llm.complete_json(
@@ -314,9 +319,14 @@ class ManagerAcceptance:
                      "Manager model unavailable; only the program checks were judged."),
             follow_ups=follow_ups, human_focus=judgement.human_focus if judgement else [],
             screenshots=shots, manager_model_ok=model_ok)
+        self._step(project_id, "report")
         self.repo.add_acceptance(project_id, rec["id"], "MANAGER", report.verdict,
                                  report.model_dump(), integration_sha=sha)
         return report
+
+    def _step(self, project_id: str, step: str) -> None:
+        """Report progress so the page can say what acceptance is doing right now."""
+        self.repo.add_event("ACCEPTANCE_STEP", project_id=project_id, step=step)
 
     def _changes(self) -> str:
         try:
@@ -370,7 +380,8 @@ def state(repo: TaskRepository, project_id: str, wt: WorktreeManager | None = No
     return {"status": status, "plan_id": rec["id"], "request": rec["request"],
             "plan_summary": rec["plan"].get("summary", ""), "pending": pending,
             "contract": rec.get("contract") or None,
-            "stale": stale, "manager": manager, "human": human}
+            "stale": stale, "manager": manager, "human": human,
+            "progress": repo.acceptance_progress(project_id)}
 
 
 def decide(repo: TaskRepository, project_id: str, wt: WorktreeManager | None, approve: bool,

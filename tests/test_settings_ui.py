@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import threading
 import types
@@ -248,6 +249,37 @@ def test_dashboard_api(tmp_path, repo):
         assert zero["active"] == []
     finally:
         srv.shutdown()
+
+
+def test_overview_caches_git_reads(tmp_path, monkeypatch):
+    """Polling the page must not spawn three git commands per project every 4 s."""
+    from ai_dev_team import settings_server as ss
+    from ai_dev_team.db import Database
+    from ai_dev_team.repository import TaskRepository
+    from ai_dev_team.worktrees import WorktreeManager
+
+    project = tmp_path / "project"
+    project.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(project)], check=True)
+    db = tmp_path / "overview.sqlite3"
+    Database(db).initialize()
+    TaskRepository(Database(db)).create_project("p1", "demo", str(project))
+    cfg = tmp_path / "agents.yaml"
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
+
+    calls: list[int] = []
+    real = WorktreeManager.integration_log
+    monkeypatch.setattr(WorktreeManager, "integration_log",
+                        lambda self, limit=20: calls.append(1) or real(self, limit))
+    monkeypatch.setattr(ss, "GIT_CACHE_TTL_S", 60.0)
+    ss._git_cache_clear()
+
+    ss.overview(cfg, db)
+    ss.overview(cfg, db)
+    assert len(calls) == 1                         # second poll hit the cache
+    ss._git_cache_clear()
+    ss.overview(cfg, db)
+    assert len(calls) == 2
 
 
 CATALOG_RAW = [

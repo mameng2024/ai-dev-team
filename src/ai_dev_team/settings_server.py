@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
@@ -27,6 +27,7 @@ from pydantic import ValidationError
 
 from .config import ModelRegistry
 from .domain import AgentRole
+from .event_hub import EventHub
 from .secrets import delete_secret, secret_source, set_secret
 
 HEADER = """# AI Dev Team - per-agent model configuration (edited by `ai-dev-team ui`)
@@ -222,7 +223,6 @@ def overview(config_path: Path, db_path: Path | None) -> dict:
     if db_path is not None and Path(db_path).exists():
         from .db import Database
         from .repository import TaskRepository
-        from .worktrees import GitError, WorktreeManager
 
         repo = TaskRepository(Database(Path(db_path)))
         snap = repo.dashboard()
@@ -231,18 +231,9 @@ def overview(config_path: Path, db_path: Path | None) -> dict:
             counts: dict[str, int] = {}
             for t in tasks:
                 counts[t["status"]] = counts.get(t["status"], 0) + 1
-            entry = {**p, "counts": counts, "total": len(tasks), "integration": None,
+            entry = {**p, "counts": counts, "total": len(tasks),
                      "repo_ok": Path(p["repo_path"], ".git").exists()}
-            if entry["repo_ok"]:
-                try:
-                    wt = WorktreeManager(Path(p["repo_path"]), p["id"], p["default_branch"])
-                    entry["integration"] = {"branch": wt.integration_branch,
-                                            "commits": wt.integration_log(30),
-                                            "merge_cmd": f"git -C '{wt.repo}' merge --no-ff "
-                                                         f"{wt.integration_branch}"}
-                except (GitError, OSError):
-                    pass
-            entry["acceptance"] = _acceptance(repo, p, entry["repo_ok"])
+            entry.update(_git_snapshot(repo, p, entry["repo_ok"]))
             projects.append(entry)
     return {"projects": projects, "problems": problems,
             "db_ready": bool(db_path and Path(db_path).exists()),
@@ -256,41 +247,132 @@ def _utc(ts: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts))
 
 
+def _epoch(value) -> float:
+    if value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return datetime.fromisoformat(str(value)).replace(tzinfo=UTC).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _run_view(row: dict, live: dict | None = None) -> dict:
+    """Normalize a durable run row or an in-memory job into the board's run shape."""
+    live = live or {}
+    if "started_at" in row:
+        return {"id": row.get("id"), "kind": row.get("kind"),
+                "project": row.get("project_id"), "label": row.get("label"),
+                "status": live.get("status") or row.get("status") or "running",
+                "exit_code": row.get("exit_code"),
+                "started": _epoch(row.get("started_at")),
+                "finished": _epoch(row.get("finished_at")) or None,
+                "persisted": True}
+    return {"id": row.get("id"), "kind": row.get("kind"),
+            "project": row.get("project"), "label": row.get("label"),
+            "status": live.get("status") or row.get("status") or "running",
+            "exit_code": row.get("exit_code"),
+            "started": float(row.get("started") or 0),
+            "finished": row.get("finished"), "persisted": False}
+
+
 def run_dashboard(repo, jobs, project_id: str | None = None,
                   run_id: str | None = None) -> dict:
-    """A board scoped to the latest plan/run started in this app session.
+    """A board scoped to one durable plan/run.
 
-    The job list lives in memory, so a fresh app shows zeros until the first run;
-    older runs stay available through the history picker.
+    Membership comes from ``run_tasks`` (written when a plan is saved or a task is
+    claimed), so a restart or a later task update cannot change an old run. The
+    in-memory job list only supplies live status and a fallback for databases from
+    before runs were persisted.
     """
-    runs = [dict(j) for j in jobs.list()
-            if j.get("kind") in RUN_KINDS and (not project_id or j.get("project") == project_id)]
-    runs.sort(key=lambda j: j.get("started") or 0, reverse=True)
-    selected = next((j for j in runs if j.get("id") == run_id), runs[0] if runs else None)
+    memory = [dict(j) for j in jobs.list()
+              if j.get("kind") in RUN_KINDS
+              and (not project_id or j.get("project") == project_id)]
+    live = {j.get("id"): j for j in memory}
+    try:
+        durable = repo.runs(project_id, kinds=RUN_KINDS, limit=50)
+    except Exception:  # noqa: BLE001 - an older DB without runs still loads the page
+        durable = []
+    runs = [_run_view(row, live.get(row["id"])) for row in durable]
+    seen = {r["id"] for r in runs}
+    runs.extend(_run_view(job, job) for job in memory if job.get("id") not in seen)
+    runs.sort(key=lambda r: r.get("started") or 0, reverse=True)
+    selected = next((r for r in runs if r.get("id") == run_id), runs[0] if runs else None)
     if selected is None:
         snap = repo.dashboard(project_id)
         snap.update({"tasks": [], "counts": {}, "events": [], "usage": [],
                      "active": [], "runs": [], "run": None, "window": None})
         return snap
+
     run_project = selected.get("project") or project_id
-    end = selected.get("finished") or time.time()
-    ids = set(repo.task_ids_touched(run_project, selected.get("started") or 0, end))
-    if selected.get("kind") == "run" and run_project:
-        plan = repo.latest_plan(run_project, before=selected.get("started") or 0)
-        if plan:
-            ids.update(plan["task_ids"])
-    since, until = _utc(selected.get("started") or 0), _utc(end + 1)
-    snap = repo.dashboard(run_project, task_ids=sorted(ids), since=since, until=until)
-    run = {**selected, "started_iso": since, "finished_iso": None if not selected.get("finished")
-           else _utc(selected["finished"])}
-    snap.update({"runs": runs[:12], "run": run,
-                 "window": {"since": since, "until": until}})
-    plan = repo.latest_plan(
-        run_project, before=None if selected.get("kind") == "plan" else selected.get("started"))
+    record = repo.run(selected["id"]) if selected.get("persisted") else None
+    window = None
+    if record is not None:
+        ids = set(record.get("task_ids") or [])
+        snap = repo.dashboard(run_project, task_ids=sorted(ids), run_id=selected["id"])
+    else:
+        # Legacy in-memory run (or a database from before v7): infer once.
+        end = selected.get("finished") or time.time()
+        ids = set(repo.task_ids_touched(run_project, selected.get("started") or 0, end))
+        if selected.get("kind") == "run" and run_project:
+            plan = repo.latest_plan(run_project, before=selected.get("started") or 0)
+            if plan:
+                ids.update(plan["task_ids"])
+        since, until = _utc(selected.get("started") or 0), _utc(end + 1)
+        snap = repo.dashboard(run_project, task_ids=sorted(ids), since=since, until=until)
+        window = {"since": since, "until": until}
+
+    plan = repo.plan_by_id(record["plan_id"]) if record and record.get("plan_id") else None
+    if plan is None:
+        plan = repo.latest_plan(
+            run_project,
+            before=None if selected.get("kind") == "plan" else selected.get("started"))
     if plan:
         snap["contract"] = plan.get("contract") or None
         snap["plan_id"] = plan["id"]
+
+    run = {**selected, "started_iso": _utc(selected.get("started") or 0),
+           "finished_iso": None if not selected.get("finished")
+           else _utc(selected["finished"])}
+    snap.update({"runs": runs[:12], "run": run, "window": window})
     return snap
+
+
+_GIT_CACHE: dict[tuple, tuple[float, dict]] = {}
+_GIT_CACHE_LOCK = threading.Lock()
+GIT_CACHE_TTL_S = 10.0
+
+
+def _git_cache_clear() -> None:
+    with _GIT_CACHE_LOCK:
+        _GIT_CACHE.clear()
+
+
+def _git_snapshot(repo, project: dict, repo_ok: bool) -> dict:
+    """Integration log + acceptance state, cached briefly: each read spawns git."""
+    key = (str(getattr(repo.db, "path", "")), project["id"], project["repo_path"],
+           project.get("default_branch") or "main")
+    now = time.monotonic()
+    with _GIT_CACHE_LOCK:
+        hit = _GIT_CACHE.get(key)
+        if hit is not None and now - hit[0] < GIT_CACHE_TTL_S:
+            return hit[1]
+    entry = {"integration": None, "acceptance": _acceptance(repo, project, repo_ok)}
+    if repo_ok:
+        from .worktrees import GitError, WorktreeManager
+        try:
+            wt = WorktreeManager(Path(project["repo_path"]), project["id"],
+                                 project["default_branch"])
+            entry["integration"] = {"branch": wt.integration_branch,
+                                    "commits": wt.integration_log(30),
+                                    "merge_cmd": f"git -C '{wt.repo}' merge --no-ff "
+                                                 f"{wt.integration_branch}"}
+        except (GitError, OSError):
+            pass
+    with _GIT_CACHE_LOCK:
+        _GIT_CACHE[key] = (now, entry)
+    return entry
 
 
 def _acceptance(repo, project: dict, repo_ok: bool) -> dict:
@@ -359,7 +441,7 @@ def pick_folder() -> str | None:
 
 
 def make_handler(config_path: Path, token: str, db_path: Path | None = None,
-                 jobs=None, on_shutdown=None):
+                 jobs=None, on_shutdown=None, hub: EventHub | None = None):
     from .jobs import JobError, JobManager
 
     files = resources.files("ai_dev_team")
@@ -367,6 +449,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
     page = files.joinpath("settings.html").read_text(encoding="utf-8")
     board = files.joinpath("dashboard.html").read_text(encoding="utf-8")
     jobs = jobs or JobManager()
+    hub = hub or EventHub(None)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # quiet
@@ -402,6 +485,8 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 return self._send(403, {"error": "forbidden: open the URL printed by the CLI"})
             route = urlparse(self.path).path
             q = parse_qs(urlparse(self.path).query)
+            if route == "/api/events/stream":
+                return self._stream(hub)
             if route == "/":
                 return self._send(200, shell, "text/html")
             if route == "/settings":
@@ -452,6 +537,56 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 return self._integration_diff((q.get("project") or [""])[0])
             return self._send(404, {"error": "not found"})
 
+        def _stream(self, hub: EventHub):
+            """Long-lived SSE connection; the data is only a wake-up signal."""
+            from queue import Empty
+
+            sub = hub.subscribe()
+            if sub is None:
+                return self._send(503, {"error": "too many event streams"})
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                self.wfile.write(b"retry: 3000\n\n")
+                self.wfile.flush()
+                sent = 0
+                raw_last = self.headers.get("Last-Event-ID")
+                if raw_last:  # only a reconnect asks for missed events
+                    try:
+                        last = int(raw_last)
+                    except ValueError:
+                        last = 0
+                    for event in hub.replay(last):
+                        self._sse(event)
+                        sent = max(sent, event["id"])
+                while True:
+                    try:
+                        item = sub.get(timeout=15)
+                    except Empty:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                        continue
+                    if item is None:
+                        break
+                    if item["id"] <= sent:
+                        continue
+                    sent = item["id"]
+                    self._sse(item)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                hub.unsubscribe(sub)
+
+        def _sse(self, event: dict):
+            data = json.dumps(event, ensure_ascii=False)
+            self.wfile.write(
+                f"id: {event['id']}\nevent: change\ndata: {data}\n\n".encode())
+            self.wfile.flush()
+
         def _integration_diff(self, project_id: str):
             """Diff of the integration branch against main, for step ④."""
             if db_path is None or not Path(db_path).exists():
@@ -500,7 +635,8 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                         (q.get("project") or [None])[0] or None,
                         (q.get("task") or [None])[0] or None,
                         since=(q.get("since") or [None])[0] or None,
-                        until=(q.get("until") or [None])[0] or None)})
+                        until=(q.get("until") or [None])[0] or None,
+                        run_id=(q.get("run") or [None])[0] or None)})
                 tail = route.rsplit("/", 1)[-1]
                 call = repo.model_call(int(tail)) if tail.isdigit() else None
             except sqlite3.OperationalError:  # database from before v0.7: no call log yet
@@ -517,6 +653,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 body = self._body()
                 if route == "/api/jobs":
                     job = jobs.start(body.get("kind", ""), body.get("args") or {})
+                    _git_cache_clear()
                     return self._send(200, job.view())
                 if route.startswith("/api/jobs/") and route.endswith("/stop"):
                     return self._send(200, jobs.stop(route.split("/")[3]).view())
@@ -546,6 +683,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     return self._send(200, {"errors": errors, "warnings": warnings})
                 if route == "/api/save":
                     backup = save(config_path, body["config"], bool(body.get("backup", True)))
+                    _git_cache_clear()
                     return self._send(200, {**state(config_path),
                                             "backup": str(backup) if backup else None})
                 if route == "/api/test":
@@ -556,6 +694,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                         delete_secret(body["name"])
                     else:
                         set_secret(body["name"], body["value"])
+                    _git_cache_clear()
                     st = state(config_path)
                     if isinstance(body.get("config"), dict):
                         # A provider added on the page but not saved yet still gets its status.
@@ -587,6 +726,12 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
         try:
             repo = TaskRepository(Database(Path(db_path)))
             repo.recover_expired_leases()
+            repo.close_orphan_runs()
+            try:
+                retention_days = int(os.getenv("AI_DEV_TEAM_CALL_RETENTION_DAYS", "30"))
+            except ValueError:
+                retention_days = 30
+            repo.prune_calls(retention_days)
             # A restart means no in-process call can still be running.  Close those
             # rows now instead of leaving "thinking" on screen until they age out.
             repo.stale_running_calls()
@@ -594,8 +739,10 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
             print(f"lease recovery skipped: {exc}", file=sys.stderr)
 
     token = pysecrets.token_urlsafe(24)
-    jobs = JobManager()
-    handler = make_handler(config_path, token, db_path, jobs, on_shutdown=on_shutdown)
+    jobs = JobManager(db_path=db_path, on_finish=_git_cache_clear)
+    hub = EventHub(db_path)
+    hub.start()
+    handler = make_handler(config_path, token, db_path, jobs, on_shutdown=on_shutdown, hub=hub)
     server = None
     for candidate in [port, *range(port + 1, port + 11)] if port else [0]:
         try:
@@ -604,12 +751,17 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
         except OSError:
             continue
     if server is None:
+        hub.close()
         raise SystemExit(f"ports {port}-{port + 10} are all in use")
+    server.event_hub = hub
     url = f"http://127.0.0.1:{server.server_port}/?token={token}"
     return server, url, jobs
 
 
 def stop_server(server, jobs) -> None:
+    hub = getattr(server, "event_hub", None)
+    if hub is not None:
+        hub.close()
     jobs.stop_all()
     server.shutdown()
     server.server_close()

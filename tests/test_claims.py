@@ -140,3 +140,45 @@ def test_release_process_leases_spares_other_workers(repo):
     repo.claim_next("developer-a", "m", 3600)
     assert repo.release_process_leases(pid=os.getpid() + 12345) == []  # another process
     assert repo.status_of("t0") == S.ASSIGNED
+
+
+def test_recover_expired_leases_is_project_scoped(repo):
+    """Starting one project's run must not steal another project's stale lease."""
+    make(repo, 1)
+    assert repo.claim_next("developer-a", "m", 60) is not None
+    later = time.time() + 120                      # lease expired
+    assert repo.recover_expired_leases(now=later, project_id="p2") == []
+    assert repo.status_of("t0") == S.ASSIGNED
+    assert repo.recover_expired_leases(now=later, project_id="p1") == ["t0"]
+    assert repo.status_of("t0") == S.READY
+
+
+def test_claim_tags_the_execution_and_run_membership(repo):
+    make(repo, 1)
+    repo.start_run("r1", "run", project_id="p1")
+    scoped = TaskRepository(Database(repo.db.path), run_id="r1")
+    claim = scoped.claim_next("developer-a", "m", 60)
+    assert claim is not None
+    with repo.db.connect() as conn:
+        row = conn.execute("SELECT run_id FROM executions WHERE id=?",
+                           (claim.execution_id,)).fetchone()
+    assert row["run_id"] == "r1"
+    assert repo.run("r1")["task_ids"] == ["t0"]
+
+    scoped.mark_running(claim)
+    scoped.finish_execution(claim, success=True, exit_code=0)
+    with repo.db.connect() as conn:
+        row = conn.execute(
+            "SELECT run_id FROM events WHERE task_id='t0' AND event_type='TASK_TRANSITION' "
+            "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row["run_id"] == "r1"
+
+
+def test_new_plan_refuses_while_a_task_is_running(repo):
+    make(repo, 1)
+    claim = repo.claim_next("developer-a", "m", 60)
+    assert claim is not None
+    repo.mark_running(claim)
+    with pytest.raises(TransitionError, match="正在执行"):
+        repo.save_plan("p1", "new", {"tasks": []}, [])
+    assert repo.status_of("t0") == S.RUNNING

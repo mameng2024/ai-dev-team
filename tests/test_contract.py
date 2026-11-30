@@ -267,3 +267,19 @@ def test_prose_words_are_not_commands():
     c = extract_contract("请 make sure 测试通过，go ahead。\nUse uv to run it.\n"
                          "验收：`pytest -q tests`\nmake test")
     assert c.commands == [["pytest", "-q", "tests"], ["make", "test"]]
+
+
+def test_contract_for_task_finds_the_plan_that_owns_it(repo):
+    """A task still in flight when a new plan is saved keeps its own contract."""
+    repo.create_tasks([
+        TaskSpec(id="p1:T1", project_id="p1", title="one", description="d",
+                 acceptance_criteria=["ok"]),
+        TaskSpec(id="p1:T2", project_id="p1", title="two", description="d",
+                 acceptance_criteria=["ok"]),
+    ])
+    repo.save_plan("p1", "first", {"tasks": []}, ["p1:T1"],
+                   contract={"artifacts": ["a.py"]})
+    repo.save_plan("p1", "second", {"tasks": []}, ["p1:T2"],
+                   contract={"artifacts": ["b.py"]})
+    assert repo.contract_for_task("p1:T1")["artifacts"] == ["a.py"]
+    assert repo.contract_for_task("p1:T2")["artifacts"] == ["b.py"]

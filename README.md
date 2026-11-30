@@ -224,6 +224,13 @@ Developer's work. A merge left half done on integration is aborted first. A work
 that was deleted or broken is rebuilt from its branch. To do these steps by hand:
 `ai-dev-team recover` (leases), `ai-dev-team review <task>` and `ai-dev-team merge <project>`.
 
+看板的历史运行记录保存在 SQLite 中（`runs` / `run_tasks`），重启 App 后仍可切换查看；
+每次运行包含哪些任务是显式记录的，不再依赖 `updated_at` 时间窗口推断。看板支持表格/卡片
+两种视图，窄屏自动使用卡片；模型调用的大段正文放在 `~/.ai-dev-team/call-text/`，默认保留
+30 天（`AI_DEV_TEAM_CALL_RETENTION_DAYS=0` 表示永久保留，`ai-dev-team prune-calls --days N`
+可手动清理）。前端冒烟测试：先 `uv run playwright install chromium`（或使用本机 Chrome），
+再运行 `uv run pytest tests/test_ui_smoke.py`。
+
 ## Final acceptance
 
 Each completion criterion in the plan has a check: a command (exit code 0 means met) or a

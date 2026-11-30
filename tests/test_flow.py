@@ -207,13 +207,13 @@ def test_old_database_is_migrated(tmp_path):
     db.initialize()
     with db.connect() as c:
         cols = {r[1] for r in c.execute("PRAGMA table_info(model_calls)")}
-        assert "finished_at" in cols
+        assert "finished_at" in cols and "payload_ref" in cols
         task_cols = {r[1] for r in c.execute("PRAGMA table_info(tasks)")}
         assert {"owned_files_json", "required_symbols_json", "contract_refs_json"} <= task_cols
         plan_cols = {r[1] for r in c.execute("PRAGMA table_info(plans)")}
         assert "contract_json" in plan_cols
         assert c.execute("SELECT version FROM schema_version").fetchone()[0] == SCHEMA_VERSION
-    assert SCHEMA_VERSION == 6
+    assert SCHEMA_VERSION == 8
 
 
 def test_flow_api(tmp_path, repo):

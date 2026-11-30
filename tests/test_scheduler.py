@@ -171,3 +171,47 @@ def test_failed_execution_is_retried(repo):
     assert [t for t, _ in report.claimed] == ["x", "x"]
     assert repo.status_of("x").value == "TESTING"
     assert repo.get_task("x")["retry_count"] == 1
+
+
+def test_obsolete_task_with_contract_is_completed(repo, tmp_path):
+    """The completion guard needs a CONTRACT_REPORT; the obsolete path must write it."""
+    (tmp_path / "textstats").mkdir()
+    (tmp_path / "textstats" / "readability.py").write_text(
+        "def sentence_count(text):\n    return 1\n")
+    repo.create_tasks([
+        TaskSpec(id="x", project_id="p1", title="Implement readability",
+                 description="Implement sentence_count", acceptance_criteria=["works"],
+                 owned_files=["textstats/readability.py"],
+                 required_symbols=["sentence_count"],
+                 contract_refs=["textstats/readability.py"]),
+        TaskSpec(id="y", project_id="p1", title="Next", description="after x",
+                 acceptance_criteria=["works"], dependencies=["x"]),
+    ])
+    sched = DurableScheduler(repo, DryRunExecutor(), WORKERS, lambda c: tmp_path,
+                             poll_seconds=0.01)
+    report = asyncio.run(sched.run_until_idle())
+    assert report.outcomes["x"] == "COMPLETED"
+    assert repo.status_of("x").value == "COMPLETED"
+    assert repo.latest_execution("x")["status"] == "SUCCEEDED"
+    checked = repo.latest_artifact("x", "CONTRACT_REPORT")
+    assert checked["metadata"]["passed"] is True
+    assert checked["metadata"]["source"] == "obsolete"
+    assert repo.get_task("y")["status"] == "TESTING"      # dependents were unlocked
+
+
+def test_claim_waits_for_a_free_slot(repo):
+    """No second claim exists (leased, no heartbeat) while the only slot is busy."""
+    repo.create_tasks(specs({"a": [], "b": []}))
+    seen: dict[str, str] = {}
+
+    class Slow(DryRunExecutor):
+        async def execute(self, task, *args, **kwargs):
+            seen[task.id] = repo.status_of("b").value
+            return await super().execute(task, *args, **kwargs)
+
+    sched = DurableScheduler(repo, Slow(0.3), WORKERS, lambda c: Path("."),
+                             max_concurrency=1, poll_seconds=0.01)
+    report = asyncio.run(sched.run_until_idle())
+    assert seen["a"] == "READY"            # b was not claimed while a held the slot
+    assert report.peak_concurrency == 1
+    assert set(report.outcomes.values()) == {"TESTING"}
