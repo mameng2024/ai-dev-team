@@ -117,6 +117,7 @@ def test_developer_is_thinking_while_opencode_runs(repo):
     assert seen[0]["thinking"] and seen[0]["count"] == 1
     assert seen[0]["active"][0]["id"] == "developer-a"
     assert seen[0]["task_id"] == "p1:T1"
+    assert seen[0]["task_title"] == "t"
     [call] = repo.model_calls(task_id="p1:T1")  # the RUNNING row was completed, not duplicated
     assert call["status"] == "OK" and repo.model_call(call["id"])["input_text"] == "DO IT"
     assert flow_state(repo.db.path, "p1")["roles"]["developer"]["thinking"] is False

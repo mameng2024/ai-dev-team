@@ -84,6 +84,10 @@
   .diff-body { flex:1; overflow:auto; margin:0; font:12px/1.5 ui-monospace,Menlo,monospace; background:#fafaf8; border:1px solid var(--line); border-radius:8px; padding:8px; white-space:pre; }
   .diff-body .a { background:#e6f6ec; color:#14532d; display:block; } .diff-body .d { background:#fdecec; color:#7f1d1d; display:block; }
   .diff-body .h { color:#2f5bea; display:block; } .diff-body .f { font-weight:600; display:block; margin-top:8px; }
+  #errList details { font-size:12px; }
+  #errList summary { cursor:pointer; color:#c62828; }
+  #errList pre { margin:4px 0 0; font:11px/1.4 ui-monospace,Menlo,monospace;
+                 white-space:pre-wrap; max-height:140px; overflow:auto; }
   .linkish { background:none; border:0; padding:0; color:var(--accent); cursor:pointer; font:inherit; text-decoration:underline; }
 
   /* ---------- 团队协作: live team view */
@@ -124,6 +128,7 @@
     .agent.thinking::before, .agent.thinking .state::before { animation:none; }
     .edge.on { animation:none; stroke-dasharray:none; }
   }
+  html[data-theme="dark"] #errList summary { color:#ff9a9a; }
 </style>
 </head>
 <body>
@@ -178,6 +183,10 @@
       <h3>操作记录</h3>
       <div class="jobs" id="jobs"></div>
     </div>
+    <div class="card" id="errCard" hidden>
+      <h3>最近错误</h3>
+      <div class="col" id="errList" style="gap:6px"></div>
+    </div>
     <div class="card logcard">
       <div class="loghead"><b id="logTitle">日志</b><span class="spacer"></span><button class="btn danger" id="stop" disabled>停止</button></div>
       <pre id="log">选择一条操作记录查看输出。</pre>
@@ -192,7 +201,7 @@
   <div class="diff-dialog" role="dialog" aria-modal="true" aria-labelledby="diffTitle">
     <div class="head"><h2 id="diffTitle">集成分支 diff</h2><button class="btn" id="diffClose">关闭</button></div>
     <div class="diff-files" id="diffFiles"></div>
-    <pre class="diff-body" id="diffBody">加载中…</pre>
+    <pre class="diff-body" id="diffBody" tabindex="0">加载中…</pre>
   </div>
 </div>
 <div class="quit-mask" id="quitMask" hidden>
@@ -331,10 +340,32 @@ function renderDetail(){
     ] : el("div",{class:"empty"}, planned ? (integ ? "集成分支没有未合并到 main 的提交。" : "还没有完成合并的任务。") : "先完成第①步：规划并保存任务，然后开始开发。")));
 }
 
+function trapFocus(mask, onEscape){
+  const prev = document.activeElement;
+  const items = () => [...mask.querySelectorAll('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])')].filter(x=>!x.disabled);
+  (items()[0] || mask).focus();
+  const onKey = (e) => {
+    if(e.key === "Escape"){ e.preventDefault(); onEscape(); return; }
+    if(e.key !== "Tab") return;
+    const f = items(); if(!f.length) return;
+    const first = f[0], last = f[f.length-1];
+    if(e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); }
+    else if(!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
+  };
+  document.addEventListener("keydown", onKey);
+  return () => { document.removeEventListener("keydown", onKey);
+    if(prev && prev.focus) prev.focus(); };
+}
+let diffRelease=null;
+function closeDiff(){
+  $("diffMask").hidden=true;
+  if(diffRelease){ diffRelease(); diffRelease=null; }
+}
 async function showIntegrationDiff(p){
   const mask=$("diffMask"), files=$("diffFiles"), body=$("diffBody");
   $("diffTitle").textContent = `${p.integration.branch} → ${p.default_branch||"main"}`;
   files.innerHTML=""; body.textContent="加载中…"; mask.hidden=false;
+  diffRelease = trapFocus(mask, closeDiff);
   let d;
   try { d = await api("/api/integration/diff?project="+encodeURIComponent(p.id)); }
   catch(e){ body.textContent = "读取失败：" + e.message; return; }
@@ -350,9 +381,8 @@ async function showIntegrationDiff(p){
   }
   if(d.truncated) body.append(el("div",{class:"h"},"…太长，只显示了前一部分。"));
 }
-$("diffClose").onclick = ()=>{ $("diffMask").hidden=true; };
-$("diffMask").onclick = (e)=>{ if(e.target.id==="diffMask") $("diffMask").hidden=true; };
-document.addEventListener("keydown", e=>{ if(e.key==="Escape") $("diffMask").hidden=true; });
+$("diffClose").onclick = closeDiff;
+$("diffMask").onclick = (e)=>{ if(e.target.id==="diffMask") closeDiff(); };
 
 const ACC = {NO_PLAN:"还没有保存的规划", IN_PROGRESS:"任务还没全部完成", NEEDS_MANAGER_CHECK:"可以开始 Manager 验收",
   GAPS:"Manager 发现缺口", AWAITING_HUMAN:"等你人工验收", APPROVED:"你已验收通过", REJECTED:"你已打回", ERROR:"读取验收状态出错"};
@@ -427,10 +457,23 @@ async function start(kind, args={}){
   try { const j = await api("/api/jobs",{kind,args}); selectJob(j.id); await loadJobs(); return j; }
   catch(e){ toast(e.message); return null; }
 }
+async function loadErrors(){
+  let d; try { d = await api("/api/errors"); } catch(e){ return; }
+  const rows=[...(d.failed_jobs||[]).map(j=>({
+      label:`${j.label}${j.project?" · "+j.project:""} 失败（退出码 ${j.exit_code}）`,
+      detail:(j.tail||[]).join("\n")})),
+    ...(d.errors||[]).map(e=>({label:`${e.level} ${e.logger}: ${e.message}`,
+      detail:e.run_id?"运行 "+e.run_id:""}))];
+  $("errCard").hidden = !rows.length;
+  const box=$("errList"); box.innerHTML="";
+  for(const r of rows.slice(0,8)) box.append(el("details",{},
+    el("summary",{},r.label), el("pre",{},r.detail||"（无输出）")));
+}
 async function loadJobs(){
   try { jobsCache = (await api("/api/jobs")).jobs; } catch(e){ return; }
   const box=$("jobs"); box.innerHTML="";
   renderAll();
+  loadErrors();
   if(!jobsCache.length) box.append(el("div",{class:"empty"},"还没有操作。"));
   for(const j of jobsCache){
     const t=new Date(j.started*1000).toLocaleTimeString();
@@ -459,17 +502,15 @@ function askQuit(running, labels=[]){
     const detail = labels.length ? `（${labels.join("、")}）` : "";
     $("quitText").textContent = `还有 ${running} 个操作正在运行${detail}。内部的经理、架构师、开发或审核角色可能仍在工作，退出会立即停止它们。确定关闭吗？`;
     mask.hidden = false;
-    cancel.focus();
     const finish = (v) => {
       mask.hidden = true;
       ok.onclick = null; cancel.onclick = null;
-      document.removeEventListener("keydown", onKey);
+      release();
       resolve(v);
     };
-    const onKey = (e) => { if(e.key === "Escape") finish(false); };
+    const release = trapFocus(mask, () => finish(false));
     ok.onclick = () => finish(true);
     cancel.onclick = () => finish(false);
-    document.addEventListener("keydown", onKey);
   });
 }
 
@@ -508,11 +549,11 @@ function renderAgents(d){
     const st = box.querySelector(".state"); st.textContent = state; st.title = state;
     const m = box.querySelector(".model"); m.textContent = info.model ? "模型 " + shortModel(info.model) : "模型 未配置"; m.title = info.model || "";
     const t = box.querySelector(".task");
-    t.textContent = info.thinking ? (info.activity || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中"))) : "当前没有任务";
+    t.textContent = info.thinking ? (info.activity || info.task_title || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中"))) : "当前没有任务";
     t.title = t.textContent;
     if(r==="developer"){
       const b = box.querySelector(".badges"); b.innerHTML = "";
-      for(const a of info.active||[]) b.append(el("span",{title:(a.model||"")+(a.task_id?" · "+a.task_id:"")}, `${a.id}${a.task_id?" · "+a.task_id.split(":").pop():""}`));
+      for(const a of info.active||[]) b.append(el("span",{title:(a.model||"")+(a.task_title?" · "+a.task_title:(a.task_id?" · "+a.task_id:""))}, `${a.id}${a.task_title?" · "+a.task_title:(a.task_id?" · "+a.task_id.split(":").pop():"")}`));
     }
   }
 }

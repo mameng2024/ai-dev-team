@@ -172,6 +172,9 @@ def _run_module(argv: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .obs import setup_logging
+
+    setup_logging()
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["-m"]:
         return _run_module(argv[1:])

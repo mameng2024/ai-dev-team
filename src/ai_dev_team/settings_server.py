@@ -442,7 +442,7 @@ def pick_folder() -> str | None:
 
 def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                  jobs=None, on_shutdown=None, hub: EventHub | None = None):
-    from .jobs import JobError, JobManager
+    from .jobs import LABELS, JobError, JobManager
 
     files = resources.files("ai_dev_team")
     shell = files.joinpath("app.html").read_text(encoding="utf-8")
@@ -495,6 +495,16 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 return self._send(200, overview(config_path, db_path))
             if route == "/api/jobs":
                 return self._send(200, {"jobs": jobs.list()})
+            if route == "/api/errors":
+                from .obs import RING
+                failed = sorted((j for j in jobs.jobs.values() if j.status == "failed"),
+                                key=lambda j: j.finished or 0, reverse=True)[:10]
+                return self._send(200, {
+                    "errors": list(RING.rows),
+                    "failed_jobs": [{"id": j.id, "label": LABELS.get(j.kind, j.kind),
+                                     "project": j.project, "exit_code": j.exit_code,
+                                     "finished": j.finished,
+                                     "tail": list(j.lines)[-6:]} for j in failed]})
             if route.startswith("/api/jobs/"):
                 job = jobs.jobs.get(route.rsplit("/", 1)[-1])
                 if job is None:
@@ -717,7 +727,9 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
     calls ``stop_server`` when done.
     """
     from .jobs import JobManager
+    from .obs import setup_logging
 
+    setup_logging()
     if db_path is not None and Path(db_path).exists():
         # Startup: reclaim tasks whose worker process is gone (app quit/crash/stopped
         # run) so they show READY at once instead of "开发中" until the lease expires.

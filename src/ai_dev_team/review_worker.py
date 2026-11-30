@@ -18,6 +18,9 @@ from .reviewer import ModelVerdict, ReviewInput, ReviewOutput, render_prompt
 
 
 def main() -> int:
+    from .obs import setup_logging
+
+    setup_logging()
     inp = ReviewInput.model_validate_json(sys.stdin.read())
     fake = os.getenv("AI_DEV_TEAM_REVIEW_FAKE")
     if fake:

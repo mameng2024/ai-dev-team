@@ -7,6 +7,8 @@ import re
 import shlex
 import subprocess
 import sys
+import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -74,6 +76,51 @@ _PLAN_PRESERVE = re.compile(
 def function_names(source: str) -> list[str]:
     """Public inventory helper for plans and developer prompts."""
     return sorted(_functions(source))
+
+
+@lru_cache(maxsize=512)
+def _function_bodies_cached(source: str) -> tuple[tuple[str, str], ...]:
+    # Content-addressed like _function_names_cached: repeat audits of an unchanged
+    # file skip the AST walk; a changed file is a new key.
+    return tuple(_functions(source).items())
+
+
+_REF_TTL_S = 10.0
+_ref_sha_cache: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+def _base_sha(workspace: Path, ref: str) -> str:
+    """Resolve a branch/tag to a sha, cached briefly so a moved base is noticed."""
+    key = (str(workspace), ref)
+    now = time.monotonic()
+    hit = _ref_sha_cache.get(key)
+    if hit is not None and now - hit[0] < _REF_TTL_S:
+        return hit[1]
+    proc = subprocess.run(
+        ["git", "-C", str(workspace), "rev-parse", "--verify", ref],
+        capture_output=True, text=True, check=False, timeout=30)
+    if proc.returncode != 0:
+        raise RuntimeError(f"git rev-parse {ref} failed: {proc.stderr.strip()}")
+    sha = proc.stdout.strip()
+    _ref_sha_cache[key] = (now, sha)
+    return sha
+
+
+@lru_cache(maxsize=512)
+def _base_source_cached(workspace: str, sha: str, path: str) -> str | None:
+    """File at an immutable sha; None when the path is new at that commit.
+
+    Keyed by sha, not by branch: the content cannot change under a fixed sha, and a
+    moved base branch resolves to a new sha (see _base_sha) and misses this cache.
+    """
+    proc = subprocess.run(
+        ["git", "-C", workspace, "show", f"{sha}:{path}"],
+        capture_output=True, text=True, check=False, timeout=30)
+    if proc.returncode == 0:
+        return proc.stdout
+    if "does not exist" in proc.stderr or "exists on disk, but not in" in proc.stderr:
+        return None
+    raise RuntimeError(f"git show {sha}:{path} failed: {proc.stderr.strip()}")
 
 
 def audit_plan(workspace: Path, contract: RequirementContract,
@@ -380,18 +427,17 @@ class ContractVerifier:
                          base_ref: str) -> ContractCheck:
         label = f"unchanged-functions:{path}"
         try:
-            old = subprocess.run(
-                ["git", "-C", str(workspace), "show", f"{base_ref}:{path}"],
-                capture_output=True, text=True, check=False, timeout=30,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            sha = _base_sha(workspace, base_ref)
+            old = _base_source_cached(str(workspace), sha, path)
+        except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
             return ContractCheck(name=label, kind="constraint", passed=False, detail=str(exc))
-        if old.returncode != 0:
+        if old is None:
             return ContractCheck(name=label, kind="constraint", passed=True,
                                  detail="new file; no existing functions")
         try:
-            before = _functions(old.stdout)
-            after = _functions((workspace / path).read_text(encoding="utf-8"))
+            before = dict(_function_bodies_cached(old))
+            after = dict(_function_bodies_cached(
+                (workspace / path).read_text(encoding="utf-8")))
         except (OSError, SyntaxError, UnicodeDecodeError) as exc:
             return ContractCheck(name=label, kind="constraint", passed=False,
                                  detail=f"cannot compare functions: {exc}")

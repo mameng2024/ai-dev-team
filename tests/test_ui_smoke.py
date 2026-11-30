@@ -45,6 +45,34 @@ def ui_server(tmp_path):
         srv.server_close()
 
 
+def test_app_dialog_focus_trap_and_escape(ui_server):
+    with sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(headless=True)
+        except Exception:  # noqa: BLE001 - try the installed Chrome next
+            try:
+                browser = p.chromium.launch(channel="chrome", headless=True)
+            except Exception as exc:  # noqa: BLE001 - no browser on this machine
+                pytest.skip(f"Chrome/Chromium unavailable: {exc}")
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto(f"{ui_server}/?token={TOKEN}")
+        page.evaluate("document.getElementById('quit').focus()")
+        page.evaluate("""() => { const m=document.getElementById('diffMask');
+            m.hidden=false; diffRelease=trapFocus(m, closeDiff); }""")
+        assert page.evaluate("document.activeElement.id") == "diffClose"
+        page.keyboard.press("Tab")
+        page.keyboard.press("Tab")  # second Tab wraps back inside the dialog
+        assert page.evaluate(
+            "document.getElementById('diffMask').contains(document.activeElement)")
+        page.keyboard.press("Escape")
+        assert page.evaluate("document.getElementById('diffMask').hidden")
+        assert page.evaluate("document.activeElement.id") == "quit"
+        assert not errors
+        browser.close()
+
+
 def test_dashboard_cards_mobile_and_keyboard(ui_server):
     with sync_playwright() as p:
         try:
@@ -66,6 +94,8 @@ def test_dashboard_cards_mobile_and_keyboard(ui_server):
         page.click("#viewTable")
         assert page.locator("#viewTable").get_attribute("aria-pressed") == "true"
         assert page.locator("#tableView").is_visible()
+        assert page.evaluate(
+            "getComputedStyle(document.querySelector('#tasks td')).position") == "sticky"
 
         row = page.locator("#tasks tr").first
         row.focus()

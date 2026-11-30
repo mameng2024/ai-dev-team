@@ -89,7 +89,8 @@ def _iso(ts: str | None) -> str | None:
 
 def empty_flow(note: str | None = None) -> dict:
     out = {"window_s": WINDOW_S,
-           "roles": {r: {"thinking": False, "model": None, "task_id": None, "since": None,
+           "roles": {r: {"thinking": False, "model": None, "task_id": None,
+                         "task_title": None, "since": None,
                          "elapsed_s": None} for r in ROLES},
            "edges": [{"from": f, "to": t, "label": lbl, "active": False, "last_at": None,
                       "age_s": None} for f, t, lbl in EDGES]}
@@ -140,13 +141,14 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
         if r is None:
             continue
         info = {"id": c["role"], "model": c["model"], "task_id": c["task_id"],
-                "since": _iso(c["created_at"]), "elapsed_s": max(0, int(c["age_s"]))}
+                "task_title": c["task_title"], "since": _iso(c["created_at"]),
+                "elapsed_s": max(0, int(c["age_s"]))}
         if r == "developer":
             devs.append(info)
         if not roles[r]["thinking"]:
             roles[r].update(thinking=True, model=c["model"] or roles[r]["model"],
-                            task_id=c["task_id"], since=info["since"],
-                            elapsed_s=info["elapsed_s"])
+                            task_id=c["task_id"], task_title=c["task_title"],
+                            since=info["since"], elapsed_s=info["elapsed_s"])
     roles["developer"].update(count=len(devs), active=devs)
 
     # Manager acceptance: busy from ACCEPTANCE_STARTED to ACCEPTANCE_ENDED, including
@@ -207,14 +209,17 @@ AGE = "(julianday('now') - julianday({col})) * 86400"
 
 
 def _read(conn: sqlite3.Connection, project_id: str | None):
-    pc, pp = ("AND project_id=?", (project_id,)) if project_id else ("", ())
+    pc, pp = ("AND c.project_id=?", (project_id,)) if project_id else ("", ())
     running = [dict(r) for r in conn.execute(
-        f"""SELECT role, kind, model, task_id, created_at, {AGE.format(col='created_at')} AS age_s
-            FROM model_calls WHERE status='RUNNING' {pc} ORDER BY id""", pp)]
+        f"""SELECT c.role, c.kind, c.model, c.task_id, t.title AS task_title,
+            c.created_at, {AGE.format(col='c.created_at')} AS age_s
+            FROM model_calls c LEFT JOIN tasks t ON t.id = c.task_id
+            WHERE c.status='RUNNING' {pc} ORDER BY c.id""", pp)]
     recent = [dict(r) for r in conn.execute(
-        f"""SELECT role, kind, model, task_id, status, created_at, finished_at,
-            {AGE.format(col='finished_at')} AS finished_age_s
-            FROM model_calls WHERE status<>'RUNNING' {pc} ORDER BY id DESC LIMIT 200""", pp)]
+        f"""SELECT c.role, c.kind, c.model, c.task_id, c.status, c.created_at,
+            c.finished_at, {AGE.format(col='c.finished_at')} AS finished_age_s
+            FROM model_calls c WHERE c.status<>'RUNNING' {pc}
+            ORDER BY c.id DESC LIMIT 200""", pp)]
     if project_id:
         ev_where, ev_params = "WHERE e.project_id=? OR t.project_id=?", (project_id, project_id)
     else:

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Logging: every entry point (CLI, desktop app, reviewer process, UI server) writes
+  WARNING+ to stderr with the job run id as a correlation id;
+  `AI_DEV_TEAM_LOG_JSON=1` switches to one JSON object per line and
+  `AI_DEV_TEAM_LOG_LEVEL` sets the level. The app shows a 最近错误 card with recent
+  server warnings/errors and failed jobs' last output lines (`GET /api/errors`).
+- 看板: the table's first column is sticky while scrolling and long error/rework text
+  expands in place instead of being cut at 300 characters.
+- App dialogs (diff, quit) trap Tab focus and return focus to the opener on close; the
+  diff body is keyboard-scrollable.
+- 团队协作: a busy agent shows its task title, not only the task id.
+- Contract checks cache `git show <base-sha>:<path>` (resolved ref cached for 10 s) and
+  AST function bodies by content, so repeated checks of an unchanged worktree skip the
+  subprocess/AST work; a moved base branch resolves to a new sha and misses the cache.
 - Live updates: `GET /api/events/stream` streams new SQLite events over SSE (one
   tailer thread, `Last-Event-ID` replay, heartbeat, subscriber cap). The app and board
   refresh on a change; the existing polling stays as a fallback. No external assets.
