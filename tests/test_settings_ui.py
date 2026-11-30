@@ -133,6 +133,7 @@ def test_model_test_button(server, monkeypatch):
     res = json.loads(call(base, "/api/test", {"config": data,
                                               "model": "deepseek/deepseek-v4-pro"})[1])
     assert res["ok"] is False and "DEEPSEEK_API_KEY" in res["error"]   # no key yet
+    assert res["cause"] == "missing_key" and "API Key" in res["hint"]
     call(base, "/api/key", {"name": "DEEPSEEK_API_KEY", "value": "sk-x"})
     res = json.loads(call(base, "/api/test", {"config": data,
                                               "model": "deepseek/deepseek-v4-pro"})[1])
@@ -159,7 +160,20 @@ def test_model_test_button_retries_rate_limit(monkeypatch, tmp_path):
     data = yaml.safe_load((ROOT / "tests" / "fixtures" / "agents.yaml").read_text())
     res = settings_server.test_model(data, "deepseek/deepseek-v4-pro")
     assert res["ok"] is False and len(calls) == 3
+    assert res["cause"] == "rate_limit"
     assert "已自动重试 2 次" in res["error"] and "RateLimitError" in res["error"]
+
+
+@pytest.mark.parametrize("exc, cause", [
+    (type("AuthenticationError", (Exception,), {"status_code": 401})("bad key"), "auth"),
+    (type("NotFoundError", (Exception,), {"status_code": 404})("model_not_found"), "model_not_found"),
+    (type("APIConnectionError", (Exception,), {})("connection error"), "endpoint"),
+    (RuntimeError("something odd"), "other"),
+])
+def test_model_test_button_names_the_failure_cause(exc, cause):
+    """A failed 测试 says whether it is the key, the model id, the endpoint or the network."""
+    from ai_dev_team.settings_server import _test_failure
+    assert _test_failure(exc)["cause"] == cause
 
 
 def test_model_test_button_zhipu(monkeypatch):
@@ -363,6 +377,9 @@ def test_settings_page_has_model_picker(server):
     base, _ = server
     html = call(base, "/settings")[1]
     assert "attachPicker(model" in html and "/api/model-catalog" in html
+    # 推荐 applies the strongest free model that suits the role; 清理历史 prunes old rows.
+    assert "function applyRecommended" in html and "推荐" in html
+    assert 'id="prune"' in html and "/api/prune" in html
 
 
 def test_add_provider_uses_inline_input_not_prompt(server):

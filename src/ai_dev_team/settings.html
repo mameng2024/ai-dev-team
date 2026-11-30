@@ -208,8 +208,27 @@ async function testModel(model, reasoning, out){
   out.className="result"; out.textContent="测试中… "+model;
   try { const r=await api("/api/test",{config:cfg, model, reasoning});
     if(r.ok){ out.className="result ok"; out.textContent=`✓ ${model}  ${r.latency_ms} ms  in ${r.input_tokens} / out ${r.output_tokens} tokens`; }
-    else { out.className="result err"; out.textContent=`✕ ${model}\n${r.error}`; } }
+    else { out.className="result err";
+      const CAUSE={missing_key:"缺少 API Key",auth:"API Key 无效",model_not_found:"模型不存在",
+        rate_limit:"限流 / 服务暂不可用",endpoint:"连不上 API Base",other:"调用失败"};
+      out.textContent=`✕ ${model} · ${CAUSE[r.cause]||"调用失败"}`
+        + (r.hint?`\n${r.hint}`:"") + `\n${r.error}`; } }
   catch(e){ out.className="result err"; out.textContent="✕ "+e.message; }
+}
+
+// One click: the strongest free OpenRouter model that suits this role's output needs.
+async function applyRecommended(a, out){
+  const role=(a.role||"").toUpperCase();
+  if(!isOpenRouter((a.model||"").split("/")[0]||a.provider)){
+    toast("推荐模型来自 OpenRouter；当前厂商没有在线列表，请直接输入 ID"); return;
+  }
+  out.className="result"; out.textContent="正在挑选推荐模型…";
+  const all=await loadCatalog();
+  const hit=all.find(m=>m.free && suits(m, role));
+  if(!hit){ out.className="result err"; out.textContent="没有可用的免费模型（检查网络或稍后再试）"; return; }
+  a.model=hit.id; a.provider="openrouter"; changed(); renderAll();
+  out.className="result ok"; out.textContent=`✓ 已套用推荐模型 ${hit.id}`;
+  toast("已套用推荐模型");
 }
 
 // ---- model picker: click a main-model box -> free models first, strongest first ----
@@ -296,7 +315,8 @@ function renderAgents(){
       el("div",{class:"hint"},ROLE_CN[a.role]||"", a.executor==="opencode"?"；模型通过 OpenCode --model 传入":""),
       el("div",{class:"row"},el("label",{},"厂商"),prov,el("label",{},"推理强度"),reas),
       el("div",{class:"row"},el("label",{},"主模型（优先）"),model,
-        el("button",{onclick:()=>testModel(a.model,a.reasoning,out)},"测试")),
+        el("button",{onclick:()=>testModel(a.model,a.reasoning,out)},"测试"),
+        el("button",{title:"选择能力最强的免费 OpenRouter 模型",onclick:()=>applyRecommended(a,out)},"推荐")),
       el("div",{class:"row"},el("label",{},"备用模型"),fb),
       el("div",{class:"row"},el("button",{onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out);}},"依次测试全部"),out)
     ));

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- 模型设置 → 测试 now names the failure cause (缺少 Key / Key 无效 / 模型不存在 /
+  限流 / 连不上 API Base) with a fix hint, next to latency and tokens. Each main-model row
+  has a 推荐 button that applies the strongest free OpenRouter model matching that role's
+  output needs (JSON for Manager/Architect/Reviewer, tool calls for Developer).
+- The browser smoke test now checks the step gating: with no project ① is the only step,
+  with a project but no saved plan ② is enabled and ③ offers no button, and once every
+  task is COMPLETED ③ offers 开始 Manager 验收 (and ④ stays without a merge target until
+  integration has commits).
 - Errors now carry a code the page shows (`TRANSIENT`, `CONFIG`, `ENVIRONMENT`,
   `STATE`, `PROGRAMMING`, `CRASH`) with a one-line hint: a failed job's 日志 header and
   the 最近错误 card include it, and the run summary prints fatal ones. A programming

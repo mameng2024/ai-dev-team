@@ -111,6 +111,38 @@ def save(path: Path, data: dict, backup_old: bool = True) -> Path | None:
     return backup
 
 
+def _test_failure(exc: Exception) -> dict:
+    """Why a test call failed and what to change (the page shows cause + hint)."""
+    from .llm import is_transient
+
+    name = type(exc).__name__
+    text = f"{name}: {exc}".lower()
+    status = getattr(exc, "status_code", None)
+    if "not set for" in text or "api_key" in text or "no api key" in text:
+        return {"cause": "missing_key",
+                "hint": "这个厂商还没有 API Key：在下方粘贴 Key 后重试。"}
+    if name in ("AuthenticationError", "PermissionDeniedError") or status in (401, 403) \
+            or "invalid api key" in text or "incorrect api key" in text \
+            or "unauthorized" in text:
+        return {"cause": "auth",
+                "hint": "Key 被拒绝：确认粘贴完整，且属于这个厂商（不要用别家的 Key）。"}
+    if status == 404 or any(m in text for m in (
+            "model_not_found", "model not found", "does not exist", "invalid model",
+            "not a valid model", "unknown model", "no such model")):
+        return {"cause": "model_not_found",
+                "hint": "模型 ID 不存在：点模型框从列表里选，或核对厂商文档里的 ID。"}
+    if name in ("APIConnectionError", "ConnectionError", "SSLError", "ConnectError") \
+            or any(m in text for m in ("getaddrinfo", "name or service",
+                                       "connection refused", "connection error")):
+        return {"cause": "endpoint",
+                "hint": "连不上这个地址：检查 API Base 是否写错，或本机网络/代理。"}
+    if is_transient(exc):
+        return {"cause": "rate_limit",
+                "hint": "限流或服务暂时不可用（已自动重试 2 次）。配置本身没问题，"
+                        "正式运行时会重试更久并切换备用模型。"}
+    return {"cause": "other", "hint": ""}
+
+
 def test_model(data: dict, model: str, reasoning: str = "low") -> dict:
     """One tiny completion to prove the model ID + key + base URL work."""
     from .llm import LiteLLMClient
@@ -125,10 +157,10 @@ def test_model(data: dict, model: str, reasoning: str = "low") -> dict:
         return {"ok": True, "latency_ms": int((time.monotonic() - start) * 1000),
                 "reply": text[:200], **usage}
     except Exception as exc:  # noqa: BLE001 - shown to the user verbatim
-        from .llm import is_transient
-        hint = ("限流或服务暂时不可用（已自动重试 2 次）。配置本身没问题，正式运行时会自动"
-                "重试更久并切换备用模型。\n") if is_transient(exc) else ""
-        return {"ok": False, "error": f"{hint}{type(exc).__name__}: {str(exc)[:500]}"}
+        why = _test_failure(exc)
+        prefix = (why["hint"] + "\n") if why["hint"] else ""
+        return {"ok": False, "cause": why["cause"], "hint": why["hint"],
+                "error": f"{prefix}{type(exc).__name__}: {str(exc)[:500]}"}
 
 
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
