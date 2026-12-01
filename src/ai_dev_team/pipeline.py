@@ -267,10 +267,16 @@ def resume_stuck(repo: TaskRepository, project_id: str, pipeline: ReviewPipeline
     out: dict[str, str] = {}
     for t in repo.list_tasks(project_id):
         st = t["status"]
-        if st in (TaskStatus.TESTING.value, TaskStatus.REVIEWING.value):
-            st = pipeline.process(t["id"]).value
-        if st == TaskStatus.MERGE_QUEUED.value:
-            st = merger.process(t["id"]).value
+        try:
+            if st in (TaskStatus.TESTING.value, TaskStatus.REVIEWING.value):
+                st = pipeline.process(t["id"]).value
+            if st == TaskStatus.MERGE_QUEUED.value:
+                st = merger.process(t["id"]).value
+        except Exception:
+            # One unrecoverable task must not strand the rest of the queue.
+            log.exception("resume_stuck: could not resume %s; continuing",
+                          t["id"])
+            continue
         if st != t["status"]:
             out[t["id"]] = st
     return out

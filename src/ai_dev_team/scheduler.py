@@ -169,9 +169,17 @@ class DurableScheduler:
                 idle = 0
                 self.report.outcomes[claim.task.id] = status.value
                 if status == TaskStatus.TESTING and self.on_testing:
-                    await self.on_testing(claim.task.id)
-                    self.report.outcomes[claim.task.id] = self.repo.status_of(
-                        claim.task.id).value
+                    # The callback runs the test/review/merge pipeline. A failure
+                    # there must not take down the whole run: the task stays in
+                    # TESTING and resume_stuck can pick it up after a restart.
+                    try:
+                        await self.on_testing(claim.task.id)
+                        self.report.outcomes[claim.task.id] = self.repo.status_of(
+                            claim.task.id).value
+                    except Exception:
+                        log.exception(
+                            "on_testing failed for %s; task left in TESTING",
+                            claim.task.id)
             finally:
                 if claim is not None:
                     self._inflight -= 1
