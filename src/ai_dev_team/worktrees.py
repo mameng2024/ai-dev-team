@@ -268,20 +268,32 @@ class WorktreeManager:
         return git(self.repo, "merge-base", "--is-ancestor", self.branch_for(task_id),
                    self.integration_branch, check=False).returncode == 0
 
-    def remove_task(self, task_id: str, delete_branch: bool = True) -> None:
+    def remove_task(self, task_id: str, delete_branch: bool = True,
+                    force_branch: bool = False) -> None:
         path, branch = self.path_for(task_id), self.branch_for(task_id)
         self._guard(branch)
         with self.lock:
-            self._remove_locked(task_id, path, branch, delete_branch)
+            self._remove_locked(task_id, path, branch, delete_branch, force_branch)
 
-    def _remove_locked(self, task_id, path, branch, delete_branch) -> None:
+    def _remove_locked(self, task_id, path, branch, delete_branch,
+                       force_branch: bool = False) -> None:
         if path.exists():
             git(self.repo, "worktree", "remove", "--force", str(path), check=False)
             shutil.rmtree(path, ignore_errors=True)
         git(self.repo, "worktree", "prune", check=False)
-        if delete_branch and self._branch_exists(branch) and self.is_merged(task_id):
+        if delete_branch and self._branch_exists(branch) and (force_branch or self.is_merged(task_id)):
             git(self.repo, "branch", "-D", branch, check=False)
 
+    def prune_superseded(self, task_ids) -> list[str]:
+        """Delete leftover worktrees/branches for cancelled (superseded) tasks."""
+        cleaned: list[str] = []
+        for tid in task_ids:
+            branch = self.branch_for(tid)
+            existed = self.path_for(tid).exists() or self._branch_exists(branch)
+            self.remove_task(tid, delete_branch=True, force_branch=True)
+            if existed:
+                cleaned.append(tid)
+        return cleaned
     def integration_diff(self, max_chars: int = 400_000) -> dict:
         """What merging the integration branch would bring into the default branch.
 

@@ -414,10 +414,11 @@ def run(project_id: str,
         if repo.run_id:
             # The whole plan belongs to this run, including tasks resumed from TESTING.
             repo.add_run_tasks(repo.run_id, scope_ids)
+    eff_concurrency, _ = reg.effective_concurrency()
     sched = DurableScheduler(
         repo, executor, devs, workspace_fn, on_testing=on_testing,
         routing=reg.developer_routing,
-        max_concurrency=min(reg.defaults.max_concurrency, len(devs)),
+        max_concurrency=eff_concurrency,
         lease_seconds=reg.defaults.lease_seconds,
         timeout_seconds=settings.command_timeout_seconds, project_id=project_id,
         task_ids=scope_ids)
@@ -429,6 +430,8 @@ def run(project_id: str,
         stopped = repo.release_process_leases()
         if stopped:
             print(f"Leases released on stop: {', '.join(stopped)}")
+        if not dry_run and review is not False:
+            merger.cleanup_superseded(project_id, async_run=False)
     if report.recovered:
         print(f"Recovered after restart: {', '.join(report.recovered)}")
     for tid, worker in report.claimed:

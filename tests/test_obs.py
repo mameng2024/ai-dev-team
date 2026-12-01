@@ -53,3 +53,32 @@ def test_api_errors_returns_the_ring(tmp_path, monkeypatch):
         srv.server_close()
     assert body["errors"][0]["message"] == "disk full"
     assert body["failed_jobs"] == []
+
+
+def test_api_errors_includes_child_error_log(tmp_path, monkeypatch):
+    from ai_dev_team.jobs import JobManager
+
+    monkeypatch.setenv("AI_DEV_TEAM_HOME", str(tmp_path / "home"))
+    cfg = tmp_path / "agents.yaml"
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
+    db_path = tmp_path / "db.sqlite3"
+    jobs = JobManager(db_path=db_path)
+    monkeypatch.setenv("AI_DEV_TEAM_ERROR_LOG", str(jobs.error_log))
+    monkeypatch.setenv("AI_DEV_TEAM_RUN_ID", "child-99")
+    RING.rows.clear()
+    RING.handle(logging.makeLogRecord({"name": "scheduler", "levelno": logging.WARNING,
+                                       "levelname": "WARNING", "msg": "child timeout"}))
+    RING.rows.clear()  # simulate child process exit (not in server's in-memory RING)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, TOKEN, db_path, jobs=jobs))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{srv.server_port}/api/errors",
+            headers={"X-Token": TOKEN})
+        with OPENER.open(req) as r:
+            body = json.loads(r.read())
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert any(e["message"] == "child timeout" and e["run_id"] == "child-99"
+               for e in body["errors"])

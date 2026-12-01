@@ -59,6 +59,8 @@ def test_shared_assets_and_vocabulary(server):
     code, body = call(base, "/i18n.js", token=None)
     assert code == 200
     assert "AIDT.label" in body and "MERGE_QUEUED" in body
+    code, css = call(base, "/ui.css", token=None)
+    assert code == 200 and "--bg: #f6f6f4" in css and 'html[data-theme="dark"]' in css
     for page in ("/", "/dashboard", "/settings"):
         html = call(base, f"{page}?token={TOKEN}", token=None)[1]
         assert '<script src="/i18n.js"></script>' in html, page
@@ -434,3 +436,23 @@ def test_settings_page_autosaves(server):
     base, _ = server
     html = _page_and_js(base)
     assert "function autoSave" in html and "function removeProvider" in html and 'id="save"' not in html and 'id="reload"' not in html
+
+
+def test_diff_backups_and_restore(server):
+    base, _ = server
+    data = json.loads(call(base, "/api/state")[1])["config"]
+    edited = json.loads(json.dumps(data))
+    edited["defaults"]["max_concurrency"] = 3
+    code, body = call(base, "/api/diff", {"config": edited})
+    assert code == 200 and "max_concurrency: 3" in json.loads(body)["diff"]
+
+    code, body = call(base, "/api/save", {"config": edited, "backup": True})
+    assert code == 200 and json.loads(body)["backup"]
+    code, body = call(base, "/api/backups")
+    backups = json.loads(body)["backups"]
+    assert code == 200 and len(backups) == 1
+
+    code, body = call(base, "/api/restore", {"name": backups[0]["name"]})
+    assert code == 200 and json.loads(body)["config"]["defaults"]["max_concurrency"] == 2
+    code, _ = call(base, "/api/restore", {"name": "../evil.yaml"})
+    assert code == 400

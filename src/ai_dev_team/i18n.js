@@ -40,7 +40,7 @@
       rate_limit: "限流 / 服务暂不可用", endpoint: "连不上 API Base", other: "调用失败"
     }
   };
-  var COLORS = { met: "#2e7d32", unmet: "#c62828", needs_human: "#b26a00" };
+  var COLORS = { met: "var(--green)", unmet: "var(--red)", needs_human: "var(--warn)" };
 
   function label(kind, key) {
     var group = WORDS[kind] || {};

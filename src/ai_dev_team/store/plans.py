@@ -104,6 +104,13 @@ class PlanStore:
         with self.db.connect() as conn:
             r = conn.execute(sql, params).fetchone()
         return self._plan_dict(r) if r is not None else None
+    def superseded_task_ids(self, project_id: str) -> list[str]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM tasks WHERE project_id=? AND status='CANCELLED'",
+                (project_id,),
+            ).fetchall()
+        return [r["id"] for r in rows]
     @staticmethod
     def _plan_dict(row) -> dict:
         d = dict(row)

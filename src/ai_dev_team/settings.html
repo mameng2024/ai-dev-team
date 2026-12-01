@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Dev Team · 模型设置</title>
+<link rel="stylesheet" href="/ui.css">
 <link rel="stylesheet" href="/settings.css">
 <script src="/i18n.js"></script>
 <script src="/theme.js"></script>
@@ -19,39 +20,51 @@
   <a id="navBoard" href="#" style="color:var(--mute);text-decoration:none">看板 →</a>
 </header>
 <main>
-  <div class="card" id="checkbox"><div class="title"><b>检查结果</b><span id="saveState" class="hint">修改会自动保存</span></div><ul id="checks"></ul></div>
+  <div class="card" id="checkbox"><div class="title"><b>检查结果</b><span id="saveState" class="hint">修改会自动保存</span><span style="flex:1"></span><button class="btn-sm" id="previewDiff" disabled>变更预览</button><button class="btn-sm" id="restoreBackup" hidden>恢复上次备份</button></div><ul id="checks"></ul><details id="diffWrap" class="diffbox" hidden><summary>与磁盘配置差异</summary><pre id="cfgDiff"></pre></details></div>
   <div class="card" id="liveCard" style="display:none"><div class="title"><b>当前运行</b><span class="hint">实时</span></div><div class="row" id="liveModels"></div></div>
 
   <h2>Agent 模型</h2>
   <div class="hint" style="margin:-4px 0 10px">运行时优先使用每个 Agent 的主模型。Manager / Architect / Reviewer 失败后按备用模型顺序降级；Developer 使用自己卡片里的主模型。</div>
+  <div class="card compare-card" id="agentCompare"></div>
   <div class="grid" id="agents"></div>
 
-  <details class="adv">
-    <summary>Developer 复杂度路由（可选，覆盖主模型）</summary>
-    <div class="card" id="routing"></div>
-  </details>
-
-  <h2>OpenCode（Developer 执行器）</h2>
-  <div class="card" id="opencode"></div>
+  <div class="settings-pair">
+    <div>
+      <h2>Developer 复杂度路由</h2>
+      <details class="adv">
+        <summary>可选，按任务复杂度覆盖主模型</summary>
+        <div class="card" id="routing"></div>
+      </details>
+    </div>
+    <div>
+      <h2>OpenCode（Developer 执行器）</h2>
+      <div class="card" id="opencode"></div>
+    </div>
+  </div>
 
   <h2>厂商与 API Key</h2>
   <div class="card">
-    <div class="tablewrap"><table><thead><tr><th>厂商（模型前缀）</th><th>Key 变量名</th><th>API Base</th><th>Key 状态</th><th></th></tr></thead>
+    <div class="tablewrap"><table><thead><tr><th>厂商（模型前缀）</th><th>Key 变量名</th><th>API Base</th><th>并发上限</th><th>Key 状态</th><th></th></tr></thead>
       <tbody id="providers"></tbody></table></div>
-    <div class="row"><input id="newProvider" placeholder="厂商名，例如 openrouter、openai、moonshot" autocomplete="off" style="width:260px">
+    <div class="row"><input id="newProvider" placeholder="厂商名，例如 openrouter、openai、moonshot" autocomplete="off" style="width:290px">
       <button id="addProvider">+ 添加厂商</button>
       <span class="hint">Key 只保存在本机 ~/.ai-dev-team/secrets.env（权限 600），页面不会回显；环境变量优先。</span></div>
   </div>
 
-  <h2>运行参数</h2>
-  <div class="card" id="defaults"></div>
-
-  <h2>历史数据</h2>
-  <div class="card">
-    <div class="row">
-      <label>保留最近 <input type="number" id="keepDays" value="30" min="0" style="width:80px"> 天</label>
-      <button id="prune">清理历史</button>
-      <span class="hint" id="pruneHint">0 表示不清理。删除更早的事件、模型用量和模型调用正文（含大段正文文件）。</span>
+  <div class="settings-pair">
+    <div>
+      <h2>运行参数</h2>
+      <div class="card" id="defaults"></div>
+    </div>
+    <div>
+      <h2>历史数据</h2>
+      <div class="card">
+        <div class="row">
+          <label>保留最近 <input type="number" id="keepDays" value="30" min="0" style="width:80px"> 天</label>
+          <button id="prune">清理历史</button>
+          <span class="hint" id="pruneHint">0 表示不清理。删除更早的事件、模型用量和模型调用正文（含大段正文文件）。</span>
+        </div>
+      </div>
     </div>
   </div>
 </main>

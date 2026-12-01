@@ -50,7 +50,10 @@ def test_free_presets_make_concurrency_semantics_explicit():
         reg = ModelRegistry.load(PRESET.with_name(name))
         developers = len(reg.by_role("DEVELOPER"))
         assert min(reg.defaults.max_concurrency, developers) == 1
-
+        eff, cap = reg.effective_concurrency()
+        assert eff == 1 and cap == 1
+        reg.defaults.max_concurrency = 4
+        assert reg.effective_concurrency()[0] == 1
 
 def test_repo_default_is_openrouter_free_preset():
     root = Path(__file__).parents[1]

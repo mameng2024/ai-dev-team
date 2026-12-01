@@ -33,3 +33,19 @@ def test_publish_does_not_block_on_a_full_queue(repo):
         hub.publish({"id": i, "event_type": "E"})
     assert q.qsize() <= 200
     hub.close()
+
+
+def test_event_hub_wakes_on_model_call_changes(repo):
+    hub = EventHub(repo.db.path, poll_s=0.05)
+    hub.start()
+    sub = hub.subscribe()
+    assert sub is not None
+    cid = repo.start_call(role="architect", kind="llm", model="m1", project_id="p1")
+    ev1 = sub.get(timeout=3)
+    assert ev1["event_type"] == "CALL_STATE"
+    repo.record_call(role="architect", kind="llm", model="m1", status="OK",
+                     output_text="ok", call_id=cid)
+    ev2 = sub.get(timeout=3)
+    assert ev2["event_type"] == "CALL_STATE"
+    hub.unsubscribe(sub)
+    hub.close()

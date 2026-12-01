@@ -25,11 +25,13 @@ class EventHub:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_id = 0
+        self._call_state: tuple[int, int, str] | None = None
 
     def start(self) -> None:
         if self._thread is not None or self.db_path is None:
             return
         self._last_id = self._max_id()
+        self._call_state = self._call_watermark()
         self._thread = threading.Thread(target=self._tail, name="event-hub", daemon=True)
         self._thread.start()
 
@@ -41,6 +43,17 @@ class EventHub:
         except (sqlite3.Error, OSError):
             return 0
 
+    def _call_watermark(self) -> tuple[int, int, str] | None:
+        try:
+            with sqlite3.connect(self.db_path, timeout=2.0) as conn:
+                r = conn.execute(
+                    """SELECT COALESCE(MAX(id), 0),
+                              COALESCE(SUM(CASE WHEN status='RUNNING' THEN 1 ELSE 0 END), 0),
+                              COALESCE(MAX(finished_at), '')
+                       FROM model_calls""").fetchone()
+                return (int(r[0]), int(r[1]), str(r[2])) if r else (0, 0, "")
+        except (sqlite3.Error, OSError):
+            return None
     @staticmethod
     def _event(row) -> dict:
         try:
@@ -65,7 +78,11 @@ class EventHub:
             for row in rows:
                 self._last_id = row["id"]
                 self.publish(self._event(row))
-
+            call_state = self._call_watermark()
+            if call_state is not None and call_state != self._call_state:
+                self._call_state = call_state
+                self.publish({"id": 0, "project_id": None, "task_id": None,
+                              "event_type": "CALL_STATE", "created_at": "", "payload": {}})
     def replay(self, after_id: int, limit: int = 200) -> list[dict]:
         """Events after ``after_id`` for an EventSource reconnect (Last-Event-ID)."""
         if self.db_path is None:

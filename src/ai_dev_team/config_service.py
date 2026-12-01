@@ -1,0 +1,259 @@
+"""Configuration validation, YAML persistence, backups, diffing, and OpenRouter catalog."""
+from __future__ import annotations
+
+import difflib
+import json
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+from pydantic import ValidationError
+
+from .config import ModelRegistry
+from .domain import AgentRole
+from .secrets import secret_source
+
+HEADER = """# AI Dev Team - per-agent model configuration (edited by `ai-dev-team ui`)
+# Model IDs use LiteLLM format "<provider>/<model-id>". Verify IDs in your provider console.
+# API keys are NOT stored here: environment variables or ~/.ai-dev-team/secrets.env.
+"""
+
+ZH = {
+    "Manager and Reviewer must not use the same provider and model":
+        "Manager 和 Reviewer 不能用同一个模型",
+    "Reviewer must not fall back to the Manager's model":
+        "Reviewer 的备用模型不能是 Manager 的模型",
+    "exactly one MANAGER and one REVIEWER are required": "必须正好有一个 Manager 和一个 Reviewer",
+}
+
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+_catalog_cache: dict = {"at": 0.0, "data": None}
+
+
+def load_raw(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
+def _zh(msg: str) -> str:
+    for en, zh in ZH.items():
+        if en in msg:
+            return zh
+    return msg
+
+
+def _vendor(model: str) -> str:
+    """Model maker: 'openrouter/qwen/x' -> 'qwen', 'deepseek/x' -> 'deepseek'."""
+    parts = model.split("/")
+    return parts[1] if parts[0] == "openrouter" and len(parts) > 2 else parts[0]
+
+
+def check(data: dict) -> tuple[list[str], list[str]]:
+    """Return (errors, warnings) for a config dict, without saving."""
+    try:
+        reg = ModelRegistry.model_validate(json.loads(json.dumps(data)))
+    except ValidationError as exc:
+        return [_zh(f"{'.'.join(str(x) for x in e['loc']) or 'config'}: {e['msg']}")
+                if e.get("loc") else _zh(e["msg"]) for e in exc.errors()], []
+    except ValueError as exc:
+        return [_zh(str(exc))], []
+    warnings: list[str] = []
+    m = reg.by_role(AgentRole.MANAGER)[0]
+    r = reg.by_role(AgentRole.REVIEWER)[0]
+    if _vendor(m.model) == _vendor(r.model):
+        warnings.append(f"Manager 和 Reviewer 都用 {_vendor(m.model)} 的模型，建议用不同厂商保持审核独立")
+    if r.model in m.fallbacks:
+        warnings.append("Manager 的备用模型和 Reviewer 主模型相同：Manager 降级时两者会是同一个模型")
+    if r.fallbacks:
+        warnings.append("Reviewer 配了备用模型：主模型不可用时会换模型审核（不会降级到 Manager 的模型）")
+    for a in reg.agents.values():
+        for model in [a.model, *a.fallbacks]:
+            prefix = model.split("/", 1)[0]
+            if prefix not in reg.providers:
+                warnings.append(f"{a.id}: 模型 {model} 的前缀 '{prefix}' 不是已配置的厂商，"
+                                "将不带 API Key 调用")
+    for name, p in reg.providers.items():
+        used = any(a.provider == name or any(f.startswith(name + "/") for f in a.fallbacks)
+                   for a in reg.agents.values())
+        if used and not secret_source(p.api_key_env):
+            warnings.append(f"{name}: 还没有设置 {p.api_key_env}")
+    return [], warnings
+
+
+def dump_yaml(data: dict) -> str:
+    return HEADER + "\n" + yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+
+
+def save(path: Path, data: dict, backup_old: bool = True) -> Path | None:
+    errors, _ = check(data)
+    if errors:
+        raise ValueError("; ".join(errors))
+    backup = None
+    if backup_old and path.exists():
+        bdir = path.parent / "backups"
+        bdir.mkdir(exist_ok=True)
+        backup = bdir / f"{path.stem}-{datetime.now():%Y%m%d-%H%M%S-%f}.yaml"
+        backup.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(dump_yaml(data), encoding="utf-8")
+    tmp.replace(path)
+    return backup
+
+
+def diff_config(path: Path, data: dict) -> str:
+    """Unified YAML diff between the saved file on disk and proposed ``data``."""
+    old = yaml.safe_dump(load_raw(path), sort_keys=False, allow_unicode=True).splitlines() if path.exists() else []
+    new = yaml.safe_dump(data, sort_keys=False, allow_unicode=True).splitlines()
+    return "\n".join(difflib.unified_diff(
+        old, new, fromfile=f"{path.name} (已保存)", tofile=f"{path.name} (当前修改)", lineterm=""))
+
+
+def list_backups(path: Path, limit: int = 10) -> list[dict]:
+    bdir = path.parent / "backups"
+    if not bdir.is_dir():
+        return []
+    files = sorted((p for p in bdir.glob(f"{path.stem}-*.yaml") if p.is_file()),
+                   key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+    return [{"name": p.name, "mtime": p.stat().st_mtime} for p in files]
+
+
+def restore_backup(path: Path, name: str) -> dict:
+    if not name or Path(name).name != name:
+        raise ValueError("非法的备份文件名")
+    bdir = (path.parent / "backups").resolve()
+    src = (bdir / name).resolve()
+    if not src.is_file() or not src.is_relative_to(bdir):
+        raise ValueError("找不到该备份文件")
+    data = yaml.safe_load(src.read_text(encoding="utf-8")) or {}
+    errors, _ = check(data)
+    if errors:
+        raise ValueError("备份配置无效：" + "; ".join(errors))
+    backup = save(path, data, backup_old=True)
+    return {**state(path), "restored": name, "backup": str(backup) if backup else None}
+
+
+def _test_failure(exc: Exception) -> dict:
+    """Why a test call failed and what to change (the page shows cause + hint)."""
+    from .llm import is_transient
+
+    name = type(exc).__name__
+    text = f"{name}: {exc}".lower()
+    status = getattr(exc, "status_code", None)
+    if "not set for" in text or "api_key" in text or "no api key" in text:
+        return {"cause": "missing_key",
+                "hint": "这个厂商还没有 API Key：在下方粘贴 Key 后重试。"}
+    if name in ("AuthenticationError", "PermissionDeniedError") or status in (401, 403) \
+            or "invalid api key" in text or "incorrect api key" in text \
+            or "unauthorized" in text:
+        return {"cause": "auth",
+                "hint": "Key 被拒绝：确认粘贴完整，且属于这个厂商（不要用别家的 Key）。"}
+    if status == 404 or any(m in text for m in (
+            "model_not_found", "model not found", "does not exist", "invalid model",
+            "not a valid model", "unknown model", "no such model")):
+        return {"cause": "model_not_found",
+                "hint": "模型 ID 不存在：点模型框从列表里选，或核对厂商文档里的 ID。"}
+    if name in ("APIConnectionError", "ConnectionError", "SSLError", "ConnectError") \
+            or any(m in text for m in ("getaddrinfo", "name or service",
+                                       "connection refused", "connection error")):
+        return {"cause": "endpoint",
+                "hint": "连不上这个地址：检查 API Base 是否写错，或本机网络/代理。"}
+    if is_transient(exc):
+        return {"cause": "rate_limit",
+                "hint": "限流或服务暂时不可用（已自动重试 2 次）。配置本身没问题，"
+                        "正式运行时会重试更久并切换备用模型。"}
+    return {"cause": "other", "hint": ""}
+
+
+def test_model(data: dict, model: str, reasoning: str = "low") -> dict:
+    """One tiny completion to prove the model ID + key + base URL work."""
+    from .llm import LiteLLMClient
+
+    reg = ModelRegistry.model_validate(json.loads(json.dumps(data)))
+    client = LiteLLMClient(reg, timeout_s=60, transient_retries=2, backoff_s=3.0)
+    start = time.monotonic()
+    try:
+        text, usage = client._call_with_backoff(model, "Reply with JSON only.",
+                                                'Return {"ok": true}.', reasoning, None)
+        return {"ok": True, "latency_ms": int((time.monotonic() - start) * 1000),
+                "reply": text[:200], **usage}
+    except Exception as exc:  # noqa: BLE001 - shown to the user verbatim
+        why = _test_failure(exc)
+        prefix = (why["hint"] + "\n") if why["hint"] else ""
+        return {"ok": False, "cause": why["cause"], "hint": why["hint"],
+                "error": f"{prefix}{type(exc).__name__}: {str(exc)[:500]}"}
+
+
+def _price(pricing: dict | None) -> tuple[float, float] | None:
+    try:
+        return float(pricing["prompt"]), float(pricing["completion"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def build_catalog(raw: list[dict]) -> list[dict]:
+    """OpenRouter /models -> picker rows, free first, then strongest first."""
+    by_id = {m.get("id"): m for m in raw if m.get("id")}
+    rows = []
+    for mid, m in by_id.items():
+        params = set(m.get("supported_parameters") or [])
+        free = mid.endswith(":free")
+        own = _price(m.get("pricing"))
+        twin = _price((by_id.get(mid[:-5]) or {}).get("pricing")) if free else None
+        ref = twin if free else own
+        rows.append({
+            "id": "openrouter/" + mid, "name": m.get("name") or mid, "free": free,
+            "context": int(m.get("context_length") or 0),
+            "json": bool({"response_format", "structured_outputs"} & params),
+            "tools": "tools" in params,
+            "price_in": ref[0] * 1e6 if ref else None,
+            "price_out": ref[1] * 1e6 if ref else None,
+            "twin": bool(twin),
+        })
+    rows.sort(key=lambda r: (not r["free"], -((r["price_in"] or 0) + (r["price_out"] or 0)),
+                             -r["context"], r["id"]))
+    return rows
+
+
+def _fetch_openrouter() -> list[dict]:
+    import ssl
+    import urllib.request
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        ctx = ssl.create_default_context()
+    req = urllib.request.Request(OPENROUTER_MODELS_URL, headers={"User-Agent": "ai-dev-team"})
+    with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+        return json.loads(r.read().decode("utf-8")).get("data") or []
+
+
+def model_catalog(fetch=None, ttl_s: float = 600) -> dict:
+    """Cached for 10 minutes; a failure returns the last good list with an error."""
+    now = time.monotonic()
+    if _catalog_cache["data"] is not None and now - _catalog_cache["at"] < ttl_s:
+        return {"models": _catalog_cache["data"], "source": OPENROUTER_MODELS_URL}
+    ss = sys.modules.get("ai_dev_team.settings_server")
+    fetcher = fetch or getattr(ss, "_fetch_openrouter", _fetch_openrouter)
+    try:
+        raw = fetcher()
+        data = build_catalog(raw)
+        _catalog_cache.update(at=now, data=data)
+        return {"models": data, "source": OPENROUTER_MODELS_URL}
+    except Exception as exc:  # noqa: BLE001 - offline etc.: the page still works by typing
+        return {"models": _catalog_cache["data"] or [], "source": OPENROUTER_MODELS_URL,
+                "error": f"无法获取 OpenRouter 模型列表：{type(exc).__name__}: {str(exc)[:200]}"}
+
+
+def key_status(data: dict) -> dict:
+    """Whether each provider's key is set (env or file), never the key itself."""
+    return {name: {"env": p.get("api_key_env"), "source": secret_source(p.get("api_key_env") or "")}
+            for name, p in (data.get("providers") or {}).items()}
+
+
+def state(path: Path) -> dict:
+    data = load_raw(path)
+    errors, warnings = check(data)
+    keys = key_status(data)
+    return {"config": data, "errors": errors, "warnings": warnings, "keys": keys,
+            "path": str(path.resolve())}

@@ -194,6 +194,6 @@ def test_calls_api(tmp_path, repo):
         assert one["input_text"] == "IN" and one["output_text"] == "OUT"
         req = urllib.request.Request(base + "/dashboard?token=tk")
         with OPENER.open(req, timeout=5) as r:
-            assert "模型调用记录" in r.read().decode()
+            assert "调用记录" in r.read().decode()
     finally:
         srv.shutdown()

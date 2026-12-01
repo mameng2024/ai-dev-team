@@ -1,10 +1,14 @@
 const TOKEN = new URLSearchParams(location.search).get("token");
+const IN_IFRAME = !!new URLSearchParams(location.search).get("embed") && window.parent !== window;
 if (new URLSearchParams(location.search).get("embed")) document.body.classList.add("embed");
 document.getElementById("navSettings").href = "/settings?token=" + encodeURIComponent(TOKEN);
+function isPageVisible(){
+  return document.visibilityState === "visible" && (!window.frameElement || window.frameElement.offsetParent !== null);
+}
 const ORDER = ["RUNNING","ASSIGNED","TESTING","REVIEWING","REWORK","MERGE_QUEUED","READY","PENDING","BLOCKED","FAILED","MERGED","COMPLETED","CANCELLED"];
 const CN = AIDT.words.status;
 function el(tag, attrs={}, ...kids){ const e=document.createElement(tag);
-  for (const [k,v] of Object.entries(attrs)) { if(k==="class") e.className=v; else if(v!=null) e.setAttribute(k,v); }
+  for (const [k,v] of Object.entries(attrs)) { if(k==="class") e.className=v; else if(k.startsWith("on") && typeof v==="function") e[k]=v; else if(v!=null) e.setAttribute(k,v); }
   for (const k of kids.flat()) e.append(k?.nodeType ? k : document.createTextNode(k ?? "")); return e; }
 function ago(ts){ if(!ts) return ""; const d=new Date(ts.replace(" ","T")+"Z"); const s=(Date.now()-d)/1000;
   if(s<60) return `${Math.max(0,s|0)} 秒前`;
@@ -12,37 +16,72 @@ function ago(ts){ if(!ts) return ""; const d=new Date(ts.replace(" ","T")+"Z"); 
   if(s<86400) return `${s/3600|0} 小时前`;
   const mm=String(d.getMonth()+1).padStart(2,"0"), dd=String(d.getDate()).padStart(2,"0");
   return d.getFullYear()===new Date().getFullYear()?`${mm}/${dd}`:`${d.getFullYear()}/${mm}/${dd}`; }
-function longText(cls, short, full){
+function longText(cls, short, full, detKey){
   return full.length <= 120 ? el("div",{class:cls},short)
-    : el("details",{}, el("summary",{class:cls},short+" …（展开）"),
+    : el("details",detKey?{"data-det-key":detKey}:{}, el("summary",{class:cls},short+" …（展开）"),
         el("div",{class:cls},full));
 }
-let projectsLoaded=false;
+function saveOpenDetails(root){
+  return new Set([...root.querySelectorAll("details[data-det-key][open]")].map(d=>d.dataset.detKey));
+}
+function restoreOpenDetails(root, open){
+  if(!open.size) return;
+  for(const d of root.querySelectorAll("details[data-det-key]")) if(open.has(d.dataset.detKey)) d.open = true;
+}
+let projectsLoaded=false, lastLoadAt=0, sseOpen=false, netErrs=0;
+let initialProject = new URLSearchParams(location.search).get("project") || "";
 async function load(){
-  const p=document.getElementById("project").value;
+  lastLoadAt = Date.now();
+  const pSel=document.getElementById("project");
+  const p=pSel.value || (!projectsLoaded ? initialProject : "");
   const picked=new URLSearchParams(location.search).get("run")||"";
   const qs=new URLSearchParams(); if(p) qs.set("project",p); if(picked) qs.set("run",picked);
-  const r=await fetch("/api/dashboard?"+qs,{headers:{"X-Token":TOKEN}});
-  if(!r.ok){ document.body.innerHTML="<p style='padding:24px'>无法加载，请用命令行打印的完整链接打开。</p>"; return; }
+  let r;
+  try { r=await fetch("/api/dashboard?"+qs,{headers:{"X-Token":TOKEN}}); }
+  catch(e){ netErrs++; document.getElementById("connBanner").hidden = netErrs < 2; return; }
+  if(r.status===403){ document.body.innerHTML="<p style='padding:24px'>无法加载，请用命令行打印的完整链接打开。</p>"; return; }
+  if(!r.ok){ netErrs++; document.getElementById("connBanner").hidden = netErrs < 2; return; }
+  netErrs = 0; document.getElementById("connBanner").hidden = true;
   const d=await r.json();
-  if(!projectsLoaded){ const sel=document.getElementById("project");
-    d.projects.forEach(x=>sel.append(el("option",{value:x.id},x.name||x.id))); projectsLoaded=true; }
+  if(!projectsLoaded){
+    d.projects.forEach(x=>pSel.append(el("option",{value:x.id},x.name||x.id)));
+    if(initialProject && d.projects.some(x=>x.id===initialProject)) pSel.value = initialProject;
+    projectsLoaded=true;
+  }
   const counts=d.counts||{};
+  const allTasks = d.tasks||[];
+  const taskMap = new Map(allTasks.map(x=>[x.id, x]));
+  const inProg = (counts.RUNNING||0)+(counts.ASSIGNED||0)+(counts.TESTING||0)+(counts.REVIEWING||0)+(counts.REWORK||0)+(counts.MERGE_QUEUED||0);
+  const blkFail = (counts.BLOCKED||0)+(counts.FAILED||0);
+  const doneClosed = (counts.COMPLETED||0)+(counts.MERGED||0)+(counts.CANCELLED||0);
   const c=document.getElementById("counts"); c.innerHTML="";
-  const total=(d.tasks||[]).length;
-  const picks=[["全部任务",total,""],["就绪",counts.READY||0,"READY"],
-               ["等待依赖",counts.PENDING||0,"PENDING"],["阻塞",counts.BLOCKED||0,"BLOCKED"],
-               ["完成",counts.COMPLETED||0,"COMPLETED"]];
-  for(const pair of picks) c.append(el("div",{class:"chip"},el("b",{},String(pair[1])),
-    pair[2]?el("span",{class:"st "+pair[2]},pair[0]):pair[0]));
+  const total=allTasks.length;
+  const picks=[["全部任务",total,""],["进行中",inProg,"IN_PROGRESS"], ["就绪",counts.READY||0,"READY"],
+               ["等待依赖",counts.PENDING||0,"PENDING"], ["阻塞/失败",blkFail,"BLOCKED_OR_FAILED"],
+               ["完成",doneClosed,"DONE_OR_CLOSED"]];
+  for(const [lbl,num,key] of picks){
+    const title = key==="DONE_OR_CLOSED" ? "包含已合并和已关闭任务" : key==="IN_PROGRESS" ? "包含待合并任务" : "";
+    const btn = el("button",{type:"button",class:"chip"+(statusFilter===key?" on":""),title,
+      onclick:()=>{ statusFilter = statusFilter===key ? "" : key; load(); }},
+      el("b",{},String(num)), el("span",{},lbl));
+    c.append(btn);
+  }
   if(d.note) c.append(el("div",{class:"chip mute"},d.note));
   renderRuns(d);
-  const tb=document.getElementById("tasks"); tb.innerHTML="";
-  const cv=document.getElementById("cardView"); cv.innerHTML="";
-  const tasks=[...(d.tasks||[])].sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
+  const tb=document.getElementById("tasks"); const openTbl=saveOpenDetails(tb); tb.innerHTML="";
+  const cv=document.getElementById("cardView"); const openCards=saveOpenDetails(cv); cv.innerHTML="";
+  const q = searchQuery.trim().toLowerCase();
+  const tasks=[...allTasks].filter(t=>{
+    if(statusFilter==="IN_PROGRESS" && !["RUNNING","ASSIGNED","TESTING","REVIEWING","REWORK","MERGE_QUEUED"].includes(t.status)) return false;
+    if(statusFilter==="BLOCKED_OR_FAILED" && !["BLOCKED","FAILED"].includes(t.status)) return false;
+    if(statusFilter==="DONE_OR_CLOSED" && !["COMPLETED","MERGED","CANCELLED"].includes(t.status)) return false;
+    if(statusFilter && !["IN_PROGRESS","BLOCKED_OR_FAILED","DONE_OR_CLOSED"].includes(statusFilter) && t.status!==statusFilter) return false;
+    if(q && !(`${t.id} ${t.title||""} ${t.assigned_worker||""}`).toLowerCase().includes(q)) return false;
+    return true;
+  }).sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
   document.getElementById("runHint").textContent=d.run?"":"（本次启动还没有运行）";
   if(!tasks.length) tb.append(el("tr",{},el("td",{colspan:7,class:"mute"},
-    d.run?"这次运行还没有产生任务，等待调度器领取。":"本次启动还没有运行。点「项目与运行」开始一次规划或开发，计数会从 0 开始。")));
+    d.run?"没有匹配当前筛选的任务。":"本次启动还没有运行。点「项目与运行」开始一次规划或开发，计数会从 0 开始。")));
   for(const t of tasks){
     const notes=t.rework_notes||[]; const lastNote=notes.length?notes[notes.length-1]:"";
     const rv=(t.last_review||"").trim();
@@ -50,13 +89,14 @@ async function load(){
       :rv.startsWith("PASS")?"review-pass"
       :(rv.startsWith("REWORK")||rv.startsWith("BLOCKED"))?"review-rework":"review-warn";
     const rvText=rv|| (t.retry_count?"无审核记录（看返工原因）":"未审核");
-    const row=el("tr",{class:"click"+(t.id===taskFilter?" sel":""),title:"点击只看这个任务的模型调用"},
+    const isBlk = t.status==="BLOCKED" || t.status==="FAILED";
+    const row=el("tr",{class:"click"+(t.id===taskFilter?" sel":"")+(isBlk?" is-blocked":""),title:"点击查看详情与模型调用"},
       el("td",{},el("span",{class:"st "+t.status},CN[t.status]||t.status)),
       el("td",{},el("div",{class:"mono"},t.id),el("div",{},t.title),
          t.branch_name?el("div",{class:"mono mute"},t.branch_name):"",
-         lastNote?longText("rework","最近返工："+lastNote,notes.join("\n")):"",
-         t.last_error?longText("err",t.last_error.slice(0,80),t.last_error):""),
-      el("td",{class:"mono"},t.depends_on||""),
+         lastNote?longText("rework","最近返工："+lastNote,notes.join("\n"),"tbl:"+t.id+":rework"):"",
+         t.last_error?longText("err",t.last_error.slice(0,80),t.last_error,"tbl:"+t.id+":err"):""),
+      el("td",{}, renderDeps(t.depends_on, taskMap)),
       el("td",{},el("div",{},t.assigned_worker||""),
         (()=>{ const m=t.active_model||t.assigned_model; if(!m) return "";
           const who=t.active_model&&t.active_role&&t.active_role!==t.assigned_worker
@@ -73,20 +113,22 @@ async function load(){
     row.onclick=openTask;
     row.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); openTask(); } };
     tb.append(row);
-    const card=el("article",{class:"taskcard",tabindex:"0",role:"button",
+    const card=el("article",{class:"taskcard"+(t.id===taskFilter?" sel":"")+(isBlk?" is-blocked":""),tabindex:"0",role:"button",
         "aria-label":`${CN[t.status]||t.status}：${t.title||t.id}`},
       el("div",{class:"meta"},el("span",{class:"st "+t.status},CN[t.status]||t.status),
         t.active_model?el("span",{"class":"modelchip"},
           (ROLE[t.active_role]||t.active_role||"")+" · "+modelLabel(t.active_model)):""),
       el("h3",{},t.title||t.id),
       el("div",{class:"mono meta"},t.id+(t.assigned_worker?" · "+t.assigned_worker:"")),
-      lastNote?el("details",{},el("summary",{},"最近返工"),el("div",{class:"rework"},lastNote)):"",
-      t.last_error?el("details",{},el("summary",{},"最近错误"),el("div",{class:"err"},t.last_error)):"",
+      lastNote?el("details",{"data-det-key":"card:"+t.id+":rework"},el("summary",{},"最近返工"),el("div",{class:"rework"},notes.join("\n"))):"",
+      t.last_error?el("details",{"data-det-key":"card:"+t.id+":err"},el("summary",{},"最近错误"),el("div",{class:"err"},t.last_error)):"",
       el("div",{class:"meta"},`依赖 ${t.depends_on||"—"} · 返工 ${t.retry_count}/${t.max_retries} · ${ago(t.updated_at)}`));
     card.onclick=openTask;
     card.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); openTask(); } };
     cv.append(card);
   }
+  restoreOpenDetails(tb, openTbl);
+  restoreOpenDetails(cv, openCards);
   const ev=document.getElementById("events"); ev.innerHTML="";
   for(const e of d.events){ let pl=""; try{ const o=JSON.parse(e.payload_json||"{}");
       pl=Object.entries(o).map(pair=>pair[0]+"="+(typeof pair[1]==="object"?JSON.stringify(pair[1]):pair[1])).join(" "); }catch(err){}
@@ -96,8 +138,9 @@ async function load(){
   for(const u of d.usage) us.append(el("tr",{},el("td",{class:"mono"},u.model_id+(u.status!=="OK"?" ("+u.status+")":"")),
     el("td",{},String(u.calls)),el("td",{},String(u.input_tokens||0)),el("td",{},String(u.output_tokens||0))));
   if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:4,class:"mute"},"暂无调用")));
+  renderTaskDrawer(taskMap.get(taskFilter), taskMap);
   await loadCalls(p,d.window,d.run&&d.run.persisted?d.run.id:null);
-  document.getElementById("stamp").textContent="每 5 秒刷新 · "+new Date().toLocaleTimeString("zh-CN",{hour12:false});
+  document.getElementById("stamp").textContent=((sseOpen||IN_IFRAME)?"实时同步 · ":"每 5 秒刷新 · ")+new Date().toLocaleTimeString("zh-CN",{hour12:false});
 }
 const RUNST={running:"进行中",succeeded:"完成",failed:"失败",stopped:"已停止"};
 function runTime(ts){ return ts?new Date(ts*1000).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}):"—"; }
@@ -115,7 +158,7 @@ function renderLive(d, box){
   box.append(row);
 }
 function runStatusClass(s){ return s==="running"?"RUNNING":s==="succeeded"?"COMPLETED":"BLOCKED"; }
-function selectRun(id){ const u=new URL(location.href); u.searchParams.set("run",id); location.href=u.toString(); }
+function selectRun(id){ const u=new URL(location.href); u.searchParams.set("run",id); history.replaceState(null,"",u); taskFilter=""; load(); }
 function renderRuns(d){
   const box=document.getElementById("runbar"); const wasOpen=document.querySelector(".history")?.open;
   box.innerHTML=""; const runs=d.runs||[];
@@ -145,6 +188,62 @@ function renderRuns(d){
   renderLive(d, box);
 }
 let taskFilter="";
+let statusFilter="";
+let searchQuery="";
+function renderDeps(raw, taskMap){
+  const ids = Array.isArray(raw) ? raw : String(raw||"").split(/[\s,]+/).filter(Boolean);
+  if(!ids.length) return el("span",{class:"mute"},"—");
+  const wrap = el("div",{class:"dep-list"});
+  for(const id of ids){
+    const dep = taskMap?.get(id);
+    const st = dep?.status;
+    const cls = (st==="COMPLETED"||st==="MERGED") ? " ok" : ((st==="BLOCKED"||st==="FAILED") ? " bad" : "");
+    const icon = cls===" ok" ? "✓ " : (cls===" bad" ? "✕ " : "");
+    wrap.append(el("span",{class:"dep-chip"+cls, title: dep ? `${id} (${CN[st]||st})` : id}, icon+id));
+  }
+  return wrap;
+}
+function renderTaskDrawer(t, taskMap){
+  const box = document.getElementById("taskDrawer");
+  if(!box) return;
+  if(!t){ box.hidden = true; box.innerHTML = ""; return; }
+  box.hidden = false;
+  box.innerHTML = "";
+  const notes = t.rework_notes || [];
+  box.append(
+    el("div",{class:"drawer-head"},
+      el("span",{class:"st "+t.status},CN[t.status]||t.status),
+      el("h3",{},`${t.id} · ${t.title||""}`),
+      el("span",{class:"spacer"}),
+      el("button",{type:"button",class:"btn btn-sm",onclick:()=>{ taskFilter=""; load(); }},"关闭")),
+    el("div",{class:"drawer-grid"},
+      el("div",{class:"drawer-block"},
+        el("h4",{},"依赖与执行"),
+        el("div",{class:"mute",style:"margin-bottom:6px"},`执行者：${t.assigned_worker||"—"} · 返工：${t.retry_count}/${t.max_retries}`),
+        renderDeps(t.depends_on, taskMap)),
+      el("div",{class:"drawer-block"},
+        el("h4",{},"错误与返工记录"),
+        (t.last_error||notes.length)
+          ? el("div",{class:"drawer-note"}, [t.last_error, ...notes].filter(Boolean).join("\n\n"))
+          : el("div",{class:"mute"},"暂无错误或返工记录"))));
+}
+const searchEl = document.getElementById("taskSearch");
+if(searchEl) searchEl.oninput = () => { searchQuery = searchEl.value; load(); };
+for(const btn of document.querySelectorAll(".details-tabs button[data-dtab]")){
+  btn.onclick = () => {
+    const k = btn.dataset.dtab;
+    for(const b of document.querySelectorAll(".details-tabs button[data-dtab]")){
+      const on = b.dataset.dtab === k;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", String(on));
+    }
+    for(const p of document.querySelectorAll(".dtab-pane")){
+      const on = p.id === "pane-"+k;
+      p.classList.toggle("on", on);
+      p.hidden = !on;
+    }
+  };
+}
 const ROLE={manager:AIDT.label("role","manager"),architect:AIDT.label("role","architect"),
   reviewer:AIDT.label("role","reviewer")};
 const KIND={llm:"",opencode:"OpenCode"};
@@ -158,7 +257,7 @@ async function loadCalls(p,win,runId){
   const {calls}=await r.json(); const tb=document.getElementById("calls"); tb.innerHTML="";
   const f=document.getElementById("callFilter"); f.innerHTML="";
   if(taskFilter){ const b=el("button",{class:"btn"},"显示全部"); b.onclick=()=>{taskFilter=""; load();};
-    f.append(`只看任务 ${taskFilter} `, b); }
+    f.append(el("span",{class:"filter-pill"},`只看任务 ${taskFilter}`, b)); }
   if(!calls.length) tb.append(el("tr",{},el("td",{colspan:8,class:"mute"},"暂无记录。规划、开发、审核、验收时每次调用模型都会记在这里。")));
   for(const c of calls){
     const row=el("tr",{class:"click",title:"点击查看完整输入和输出"},
@@ -197,11 +296,15 @@ document.addEventListener("keydown",e=>{
   if(e.key==="Escape"){ e.preventDefault(); closeCallModal(); return; }
   if(e.key!=="Tab") return;
   const f=[...box.querySelectorAll("button,[href],input,select,textarea,[tabindex]:not([tabindex='-1'])")]
-    .filter(x=>!x.disabled);
+    .filter(x=>!x.disabled && x.offsetParent!==null);
   if(!f.length) return;
   const first=f[0], last=f[f.length-1];
-  if(e.shiftKey && document.activeElement===first){ e.preventDefault(); last.focus(); }
-  else if(!e.shiftKey && document.activeElement===last){ e.preventDefault(); first.focus(); }
+  if(e.shiftKey && (document.activeElement===first || !box.contains(document.activeElement))){ e.preventDefault(); last.focus(); }
+  else if(!e.shiftKey && (document.activeElement===last || !box.contains(document.activeElement))){ e.preventDefault(); first.focus(); }
+});
+document.addEventListener("focusin",e=>{
+  const box=document.getElementById("callBox");
+  if(box.classList.contains("on") && !box.contains(e.target)) document.getElementById("closeCall").focus();
 });
 document.getElementById("copyIn").onclick=()=>navigator.clipboard.writeText(openText.in);
 document.getElementById("copyOut").onclick=()=>navigator.clipboard.writeText(openText.out);
@@ -220,14 +323,40 @@ document.getElementById("viewTable").onclick=()=>setView("table");
 document.getElementById("viewCards").onclick=()=>setView("cards");
 setView(localStorage.getItem("aidt.view") || (window.matchMedia("(max-width:720px)").matches?"cards":"table"));
 function connectEvents(){
+  if(IN_IFRAME){
+    sseOpen = true;
+    window.addEventListener("message",e=>{
+      if(e.origin!==location.origin || !e.data) return;
+      if(e.data.type==="aidt-change" && isPageVisible()) load();
+      if(e.data.type==="aidt-project"){
+        const next = e.data.project || "";
+        const sel = document.getElementById("project");
+        if(sel.value !== next){
+          sel.value = next; taskFilter = "";
+          const u = new URL(location.href); u.searchParams.delete("run");
+          history.replaceState(null,"",u);
+          load();
+        }
+      }
+    });
+    return;
+  }
   if(!window.EventSource) return;
   const t=new URLSearchParams(location.search).get("token")||"";
   const es=new EventSource("/api/events/stream?token="+encodeURIComponent(t));
+  es.onopen=()=>{ sseOpen=true; };
+  es.onerror=()=>{ sseOpen=false; };
   let timer=null;
   es.addEventListener("change",()=>{
     if(timer) return;
-    timer=setTimeout(()=>{ timer=null; if(document.visibilityState==="visible") load(); },300);
+    timer=setTimeout(()=>{ timer=null; if(isPageVisible()) load(); },300);
   });
 }
+document.addEventListener("visibilitychange",()=>{ if(isPageVisible()) load(); });
 connectEvents();
-load(); setInterval(load,5000);
+load();
+setInterval(()=>{
+  if(!isPageVisible()) return;
+  const period = (sseOpen || IN_IFRAME) ? 30000 : 5000;
+  if(Date.now() - lastLoadAt >= period) load();
+}, 1000);

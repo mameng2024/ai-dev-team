@@ -205,7 +205,14 @@ def test_dashboard_cards_mobile_and_keyboard(ui_server):
         page.goto(f"{ui_server}/dashboard?token={TOKEN}")
         page.wait_for_selector("#cardView .taskcard")
         assert page.locator("#cardView").is_visible()
+        assert page.locator("#counts button").count() == 6
+        assert page.locator(".chips").evaluate("el => getComputedStyle(el).display") == "grid"
         assert page.locator("#viewCards").get_attribute("aria-pressed") == "true"
+        ready_filter = page.locator("#counts button").filter(has_text="就绪")
+        ready_filter.click()
+        page.wait_for_function("document.querySelectorAll('#tasks tr.click').length === 0")
+        ready_filter.click()
+        page.wait_for_function("document.querySelectorAll('#tasks tr.click').length === 1")
 
         page.set_viewport_size({"width": 1280, "height": 900})
         page.click("#viewTable")
@@ -219,5 +226,107 @@ def test_dashboard_cards_mobile_and_keyboard(ui_server):
         page.keyboard.press("Enter")
         page.wait_for_function(
             "document.getElementById('callFilter').textContent.includes('p1:T1')")
+        assert not errors
+        browser.close()
+
+
+def test_single_sse_preserved_details_and_responsive_stack(ui_server):
+    with sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 900, "height": 800})
+        errors = []
+        sse_urls = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("request", lambda req: sse_urls.append(req.url) if "/api/events/stream" in req.url else None)
+
+        page.goto(f"{ui_server}/?token={TOKEN}")
+        page.wait_for_selector("#runView .left")
+        # Narrow screen (<1040px) stacks .left and .mid vertically without squeezing.
+        stacked = page.evaluate("""() => {
+            const l = document.querySelector('#runView .left').getBoundingClientRect();
+            const m = document.querySelector('#runView .mid').getBoundingClientRect();
+            return m.top >= l.bottom - 1 && document.documentElement.scrollWidth <= window.innerWidth + 1;
+        }""")
+        assert stacked
+        # Embedded board reuses parent's SSE rather than opening a second EventSource.
+        page.click("button[data-tab='board']")
+        page.wait_for_selector("#boardFrame")
+        frame = page.frame_locator("#boardFrame")
+        frame.locator("#tasks tr").first.wait_for()
+        assert frame.locator("#themeMode").is_hidden()
+        assert len(sse_urls) == 1
+        assert not errors
+        browser.close()
+
+
+def test_dashboard_preserves_details_and_traps_callbox_focus(tmp_path):
+    srv, url = _server(tmp_path / "det", project=True, plan=True, completed=True)
+    db = Database(tmp_path / "det" / "ui.sqlite3")
+    with db.transaction() as conn:
+        conn.execute("UPDATE tasks SET last_error=? WHERE id='p1:T1'", ("E" * 160,))
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page(viewport={"width": 1280, "height": 900})
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.goto(f"{url}/dashboard?token={TOKEN}")
+            det = page.locator("#tasks details[data-det-key='tbl:p1:T1:err']")
+            det.wait_for()
+            det.locator("summary").click()
+            assert det.evaluate("el => el.open") is True
+            page.evaluate("() => load()")
+            page.wait_for_timeout(150)
+            assert page.locator("#tasks details[data-det-key='tbl:p1:T1:err']").evaluate("el => el.open") is True
+            page.locator("#tasks tr.click").first.click()
+            page.wait_for_function("document.getElementById('callFilter').textContent.includes('p1:T1')")
+            page.evaluate("selectRun('missing-run')")
+            page.wait_for_function("document.getElementById('callFilter').textContent === ''")
+            # Verify openCall modal focus trap with #callIn/#callOut keyboard focusability.
+            page.evaluate("""() => {
+                document.getElementById('callTitle').textContent = 'test';
+                document.getElementById('callIn').textContent = 'in';
+                document.getElementById('callOut').textContent = 'out';
+                document.getElementById('callBox').classList.add('on');
+                document.getElementById('closeCall').focus();
+            }""")
+            for _ in range(6):
+                page.keyboard.press("Tab")
+                assert page.evaluate("document.getElementById('callBox').contains(document.activeElement)")
+            page.keyboard.press("Escape")
+            assert page.evaluate("!document.getElementById('callBox').classList.contains('on')")
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_project_sync_and_picker_keyboard_navigation(ui_server):
+    with sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto(f"{ui_server}/?token={TOKEN}")
+        page.wait_for_selector("#projects .proj")
+        page.click("button[data-tab='board']")
+        page.wait_for_selector("#boardFrame")
+        frame = page.frame_locator("#boardFrame")
+        frame.locator("#project").wait_for()
+        frame.locator("#tasks tr").first.wait_for()
+        assert frame.locator("#project").input_value() == "p1"
+
+        page.goto(f"{ui_server}/settings?token={TOKEN}")
+        page.wait_for_selector("#agents input.model")
+        inp = page.locator("#agents input.model").first
+        inp.click()
+        page.wait_for_selector(".picker .pi[data-val]")
+        inp.press("ArrowDown")
+        assert page.locator(".picker .pi.active[data-val]").count() == 1
+        chosen = page.locator(".picker .pi.active[data-val]").get_attribute("data-val")
+        inp.press("Enter")
+        assert inp.input_value() == chosen
+        assert page.locator(".picker").count() == 0
         assert not errors
         browser.close()

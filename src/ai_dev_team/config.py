@@ -29,6 +29,7 @@ class ProviderConfig(BaseModel):
     litellm_provider: str | None = None
     # Where to create a key; shown when the key is missing.
     key_url: str | None = None
+    max_concurrency: int | None = Field(default=None, ge=1)
 
     def litellm_model(self, model: str) -> str:
         route = self.litellm_provider
@@ -143,6 +144,20 @@ class ModelRegistry(BaseModel):
 
     def provider_of_model(self, model: str) -> ProviderConfig | None:
         return self.providers.get(model.split("/", 1)[0])
+
+    def effective_concurrency(self) -> tuple[int, int | None]:
+        """Effective developer concurrency = min(defaults, developers, provider caps)."""
+        devs = self.by_role(AgentRole.DEVELOPER)
+        dev_count = len(devs) or 1
+        used_providers = {a.provider for a in devs}
+        caps = [self.providers[p].max_concurrency for p in used_providers
+                if p in self.providers and self.providers[p].max_concurrency is not None]
+        provider_cap = (sum(caps) if len(caps) == len(used_providers) and caps
+                        else min(caps) if caps else None)
+        parts = [self.defaults.max_concurrency, dev_count]
+        if provider_cap is not None:
+            parts.append(provider_cap)
+        return max(1, min(parts)), provider_cap
 
     @classmethod
     def load(cls, path: Path | None = None) -> ModelRegistry:

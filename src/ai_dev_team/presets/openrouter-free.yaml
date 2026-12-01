@@ -13,6 +13,7 @@ providers:
   openrouter:
     api_key_env: OPENROUTER_API_KEY
     api_base: https://openrouter.ai/api/v1
+    max_concurrency: 1
 
 agents:
   manager:

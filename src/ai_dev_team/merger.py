@@ -42,8 +42,37 @@ class MergeQueue:
         for t in self.repo.list_tasks(project_id):
             if t["status"] == TaskStatus.MERGE_QUEUED.value:
                 out[t["id"]] = self.process(t["id"]).value
+        if project_id and self.cleanup:
+            self.cleanup_superseded(project_id, async_run=True)
         return out
 
+    def cleanup_superseded(self, project_id: str, *, async_run: bool = True) -> list[str]:
+        """Clean leftover branches/worktrees for CANCELLED tasks once merge queue is empty."""
+        prune = getattr(self.wt, "prune_superseded", None)
+        if prune is None:
+            return []
+        tasks = self.repo.list_tasks(project_id)
+        if any(t["status"] == TaskStatus.MERGE_QUEUED.value for t in tasks):
+            return []
+        cancelled = [t["id"] for t in tasks if t["status"] == TaskStatus.CANCELLED.value]
+        if not cancelled:
+            return []
+
+        def run_cleanup() -> list[str]:
+            try:
+                cleaned = prune(cancelled)
+                if cleaned:
+                    log.info("cleaned superseded worktrees/branches for %s: %s",
+                             project_id, ", ".join(cleaned))
+                return cleaned
+            except GitError as exc:
+                log.warning("superseded cleanup for %s failed: %s", project_id, exc)
+                return []
+
+        if async_run:
+            threading.Thread(target=run_cleanup, name=f"prune-{project_id}", daemon=True).start()
+            return []
+        return run_cleanup()
     def process(self, task_id: str) -> TaskStatus:
         # Hold the repository lock from `before` through tests and reset/complete: the
         # tests run *after* the merge, so another process merging in that window would

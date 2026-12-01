@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Dev Team</title>
+<link rel="stylesheet" href="/ui.css">
 <link rel="stylesheet" href="/app.css">
 <script src="/i18n.js"></script>
 <script src="/theme.js"></script>
@@ -27,30 +28,33 @@
   <span class="pill" id="ready">检查中…</span>
   <button class="btn" id="quit">退出</button>
 </div>
+<div class="conn-banner" id="connBanner" role="status" hidden>与本地服务连接中断，正在重连…</div>
 
 <div class="view on" id="runView">
   <div class="col left">
     <div class="card">
       <h3>项目</h3>
-      <div id="projects" class="col" style="gap:8px"></div>
+      <div id="projects" class="col projects-list"></div>
     </div>
-    <div class="card">
-      <h3>添加项目</h3>
-      <label>Git 仓库路径</label>
-      <div class="row"><input id="npath" placeholder="/Users/你/code/MiniTot"><button class="btn" id="pick" title="选择文件夹">选择…</button></div>
-      <label>项目 ID（英文，例如 minitot）</label>
-      <input id="nid" placeholder="minitot">
-      <label>主分支</label>
-      <input id="nbranch" value="main">
-      <div class="row" style="margin-top:10px"><button class="btn primary" id="add">添加</button></div>
-      <div class="hint">只登记路径，不改仓库里的任何东西。</div>
-    </div>
+    <details class="card add-proj" id="addProjDrawer">
+      <summary>添加项目</summary>
+      <div class="add-proj-body">
+        <label>Git 仓库路径</label>
+        <div class="row"><input id="npath" placeholder="/Users/你/code/MiniTot"><button class="btn" id="pick" title="选择文件夹">选择…</button></div>
+        <label>项目 ID（英文，例如 minitot）</label>
+        <input id="nid" placeholder="minitot">
+        <label>主分支</label>
+        <input id="nbranch" value="main">
+        <div class="row add-proj-actions"><button class="btn primary" id="add">添加</button></div>
+        <div class="hint">只登记路径，不改仓库里的任何东西。</div>
+      </div>
+    </details>
   </div>
 
   <div class="col mid">
     <div class="card" id="flowCard">
       <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
-        <span class="flowlegend"><span><i class="ring"></i>正在思考</span><span><i class="act"></i>正在交接</span><span><i></i>空闲</span></span></div>
+        <span class="flowlegend"><span><i class="ring"></i>执行中</span><span><i class="act"></i>交接中</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span></div>
       <div class="flow" id="flow">
         <svg id="flowSvg" aria-hidden="true"><defs></defs><g id="flowEdges"></g></svg>
         <div class="agent" id="ag-manager"><div class="body"><div class="name" data-role="manager">经理 <small>Manager</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
@@ -69,10 +73,10 @@
     </div>
     <div class="card" id="errCard" hidden>
       <h3>最近错误</h3>
-      <div class="col" id="errList" style="gap:6px"></div>
+      <div class="col err-list" id="errList"></div>
     </div>
     <div class="card logcard">
-      <div class="loghead"><b id="logTitle">日志</b><span class="spacer"></span><button class="btn danger" id="stop" disabled>停止</button></div>
+      <div class="loghead"><b id="logTitle">日志</b><span class="pill" id="logStatus" hidden></span><span class="spacer"></span><button class="btn btn-sm" id="copyLog" type="button">复制</button><button class="btn btn-sm danger" id="stop" disabled>停止</button></div>
       <pre id="log">选择一条操作记录查看输出。</pre>
     </div>
   </div>

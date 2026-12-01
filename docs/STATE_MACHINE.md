@@ -59,6 +59,6 @@ lock while it:
 
 1. cancels stale tasks (including TESTING/REVIEWING/MERGE_QUEUED),
 2. marks their RUNNING model calls STALE,
-3. deletes their worktrees; unmerged branches are retained intentionally.
+3. deletes their worktrees immediately; any remaining unmerged `aidt/` branches of `CANCELLED` tasks are cleaned up once the merge queue drains.
 
 It refuses to run while an ACTIVE execution or a fresh RUNNING model call exists.

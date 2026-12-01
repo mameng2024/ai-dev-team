@@ -96,10 +96,30 @@ class DurableScheduler:
         self.verifier = verifier or VerificationRunner()
         self._active = 0      # executions currently holding a semaphore slot
         self._inflight = 0    # claims not yet fully handled (incl. post-execution pipeline)
+        self._wakeup: asyncio.Condition | None = None
         self.report = RunReport()
+
+    async def _notify_wakeup(self) -> None:
+        if self._wakeup is not None:
+            async with self._wakeup:
+                self._wakeup.notify_all()
+
+    async def _wait_inflight(self) -> None:
+        timeout = (max(self.poll_seconds * 10, 2.0)
+                   if self.poll_seconds >= 0.1 else max(self.poll_seconds * 5, 0.05))
+        if self._wakeup is None:
+            await asyncio.sleep(timeout)
+            return
+        async with self._wakeup:
+            if self._has_inflight():
+                try:
+                    await asyncio.wait_for(self._wakeup.wait(), timeout=timeout)
+                except TimeoutError:
+                    pass
 
     async def run_until_idle(self, max_idle_polls: int = 3) -> RunReport:
         """Run all workers until no task is READY/ASSIGNED/RUNNING for a few polls."""
+        self._wakeup = asyncio.Condition()
         self.report.recovered = self.repo.recover_expired_leases(
             project_id=self.project_id)
         await asyncio.gather(*(self._worker_loop(w, max_idle_polls) for w in self.workers))
@@ -134,9 +154,10 @@ class DurableScheduler:
                 if claim is None:
                     if self._has_inflight():
                         idle = 0
+                        await self._wait_inflight()
                     else:
                         idle += 1
-                    await asyncio.sleep(self.poll_seconds)
+                        await asyncio.sleep(self.poll_seconds)
                     continue
                 idle = 0
                 self.report.outcomes[claim.task.id] = status.value
@@ -147,7 +168,8 @@ class DurableScheduler:
             finally:
                 if claim is not None:
                     self._inflight -= 1
-
+                    self.repo.promote_ready(self.project_id, task_ids=self.task_ids)
+                    await self._notify_wakeup()
     def model_for(self, task: TaskSpec, worker: WorkerSpec) -> str:
         """Pick the model for this task.
 

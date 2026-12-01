@@ -20,6 +20,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .secrets import home_dir
+
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 TASK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
@@ -159,6 +161,8 @@ class JobManager:
         self.python = python
         self.env = env
         self.db_path = Path(db_path) if db_path is not None else None
+        self.error_log = (self.db_path.parent / "errors.jsonl"
+                          if self.db_path is not None else home_dir() / "errors.jsonl")
         self.on_finish = on_finish
         self.jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
@@ -222,7 +226,8 @@ class JobManager:
                                        "等它结束或先停止它")
             job = Job(uuid.uuid4().hex[:12], kind, argv, project)
             env = {**(self.env or os.environ), "PYTHONUNBUFFERED": "1", "NO_COLOR": "1",
-                   "TERM": "dumb", "COLUMNS": "140", "AI_DEV_TEAM_RUN_ID": job.id}
+                   "TERM": "dumb", "COLUMNS": "140", "AI_DEV_TEAM_RUN_ID": job.id,
+                   "AI_DEV_TEAM_ERROR_LOG": str(self.error_log)}
             # Record the run before the child starts: its first claim/event may
             # otherwise arrive before the run row exists and be missed.
             self._record_start(job)

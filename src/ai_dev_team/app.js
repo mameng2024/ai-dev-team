@@ -26,15 +26,28 @@ function showTab(tab){
   $("boardView").classList.toggle("on", tab==="board");
   $("settingsView").classList.toggle("on", tab==="settings");
   const q = "token="+encodeURIComponent(TOKEN)+"&embed=1";
-  if(tab==="board" && !$("boardFrame").src) $("boardFrame").src = "/dashboard?"+q;
-  if(tab==="settings" && !$("settingsFrame").src) $("settingsFrame").src = "/settings?"+q;
+  if(tab==="board"){
+    if(!$("boardFrame").src) $("boardFrame").src = "/dashboard?"+q+(current?"&project="+encodeURIComponent(current):"");
+    else syncBoardProject();
+  }
+  if(tab==="settings"){
+    if(!$("settingsFrame").src) $("settingsFrame").src = "/settings?"+q;
+    else $("settingsFrame").contentWindow?.postMessage({type:"aidt-change"}, location.origin);
+  }
   if(tab==="run"){ refresh(); pollFlow(); }
 }
 
 // ---------- overview
+let lastOvAt = 0, netErrs = 0;
+function markNet(ok){
+  netErrs = ok ? 0 : netErrs + 1;
+  const b = $("connBanner");
+  if(b) b.hidden = netErrs < 2;
+}
 async function refresh(){
   if(document.visibilityState==="hidden") return;   // don't spawn git just for a hidden tab
-  try { ov = await api("/api/overview"); } catch(e){ return; }
+  lastOvAt = Date.now();
+  try { ov = await api("/api/overview"); ovLoaded = true; markNet(true); } catch(e){ markNet(false); return; }
   const ready = $("ready");
   if(ov.problems.length){ ready.className="pill warn"; ready.textContent=`还差 ${ov.problems.length} 项设置`; }
   else { ready.className="pill"; ready.textContent="已就绪"; }
@@ -43,35 +56,57 @@ async function refresh(){
   renderAll();
 }
 let lastKey = "";
+function saveOpenDetails(root){
+  return new Set([...root.querySelectorAll("details[data-det-key][open]")].map(d=>d.dataset.detKey));
+}
+function restoreOpenDetails(root, open){
+  if(!open.size) return;
+  for(const d of root.querySelectorAll("details[data-det-key]")) if(open.has(d.dataset.detKey)) d.open = true;
+}
 function renderAll(force){
   const key = JSON.stringify([ov, current, jobsCache.filter(j=>j.status==="running").map(j=>j.id)]);
   if(!force && key===lastKey) return;
-  if(!force && document.activeElement && ["req","npath","nid","nbranch","accnote"].includes(document.activeElement.id)) return;
-  lastKey = key; renderProjects(); renderDetail();
+  const active = document.activeElement?.id;
+  renderProjects();
+  if(!force && (active==="req" || active==="accnote")) return;
+  lastKey = key;
+  renderDetail();
 }
+let ovLoaded = false;
 function renderProjects(){
+  const drawer = $("addProjDrawer");
+  if(drawer && ovLoaded){
+    if(!drawer.dataset.bound){
+      drawer.dataset.bound="1";
+      drawer.querySelector("summary")?.addEventListener("click",()=>{ drawer.dataset.userToggled="1"; });
+    }
+    if(!drawer.dataset.userToggled) drawer.open = !ov.projects.length;
+  }
   const box=$("projects"); box.innerHTML="";
   if(!ov.projects.length){ box.append(el("div",{class:"empty"},"还没有项目，先在下面添加一个。")); return; }
   for(const p of ov.projects){
     const c=p.counts||{}, done=c.COMPLETED||0;
-    box.append(el("div",{class:"proj"+(p.id===current?" on":""), onclick:()=>{current=p.id; localStorage.setItem("aidt.project",p.id); $("req") && ($("req").id="req-old"); renderAll(true);}},
+    box.append(el("div",{class:"proj"+(p.id===current?" on":""), onclick:()=>{current=p.id; localStorage.setItem("aidt.project",p.id); $("req") && ($("req").id="req-old"); renderAll(true); syncBoardProject();}},
       el("b",{},p.name||p.id), el("div",{class:"path"},p.repo_path),
       el("div",{class:"mini"}, el("span",{},`任务 ${p.total}`), el("span",{},`完成 ${done}`),
-        (c.BLOCKED? el("span",{style:"color:#c62828"},`阻塞 ${c.BLOCKED}`):""),
+        (c.BLOCKED? el("span",{class:"c-err"},`阻塞 ${c.BLOCKED}`):""),
         p.integration?.commits?.length ? el("span",{},`待你合并 ${p.integration.commits.filter(x=>x.includes("Merge ")).length}`):"")));
   }
 }
 function busy(kind){ return jobsCache.some(j=>j.status==="running" && j.project===current && (!kind || j.kind===kind)); }
 function renderDetail(){
   const box=$("detail");
+  const openDet = saveOpenDetails(box);
   const keepReq = $("req")?.dataset.project===current ? $("req").value : undefined;
   box.innerHTML="";
   if(ov.problems.length){
-    box.append(el("div",{class:"card"}, el("h3",{},"开始前还需要"),
-      el("ul",{class:"problems"}, ov.problems.map(p=>el("li",{},p))),
-      el("div",{class:"row"}, el("button",{class:"btn primary",onclick:()=>showTab("settings")},"去模型设置"),
-        el("button",{class:"btn",onclick:()=>start("opencode_check")},"检查 OpenCode"),
-        el("button",{class:"btn",onclick:()=>start("config_check")},"检查配置"))));
+    box.append(el("div",{class:"alert-bar"},
+      el("strong",{},"开始前还需要"),
+      el("ul",{}, ov.problems.map(p=>el("li",{},p))),
+      el("div",{class:"alert-actions"},
+        el("button",{class:"btn btn-sm primary",onclick:()=>showTab("settings")},"去模型设置"),
+        el("button",{class:"btn btn-sm",onclick:()=>start("opencode_check")},"检查 OpenCode"),
+        el("button",{class:"btn btn-sm",onclick:()=>start("config_check")},"检查配置"))));
   }
   const p = ov.projects.find(x=>x.id===current);
   if(!p){ box.append(el("div",{class:"card empty"},"添加项目后，在这里写需求、规划、开始开发。")); return; }
@@ -88,27 +123,28 @@ function renderDetail(){
   req.dataset.project = current;
   req.value = keepReq ?? (localStorage.getItem("aidt.req."+current) || "");
   req.oninput = () => localStorage.setItem("aidt.req."+current, req.value);
-  box.append(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 写需求，让 Manager 和 Architect 规划"), req,
+  const stepsGrid = el("div",{class:"steps-grid"});
+  stepsGrid.append(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 写需求，让 Manager 和 Architect 规划"), req,
     el("div",{class:"row",style:"margin-top:10px"},
       el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,save:true})},"规划并保存任务")),
     el("div",{class:"hint"},"规划会调用 Manager 和 Architect 模型，并把任务写入看板。")));
 
-  box.append(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"② 开发", planned?"":lockBadge()),
+  stepsGrid.append(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"② 开发", planned?"":lockBadge()),
     el("div",{class:"row"},
       el("button",{class:"btn primary",disabled:devDisabled?"":null,onclick:()=>start("run",{project:p.id,mode:"opencode"})},"开始正式开发"),
       el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"),
       el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("recover")},"恢复中断任务"),
       el("button",{class:"btn",disabled:(devDisabled||!c.BLOCKED)?"":null,onclick:()=>{ if(confirm("把最新计划里阻塞的任务重新排队？旧计划的任务不受影响。")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务")),
     el("div",{class:"hint"}, (planned ? "OpenCode 在独立 worktree 写代码，测试、审核后合并到集成分支；main 不会被改动。" : "先完成第①步：写出需求并点击“规划并保存任务”，这里才会启用。")
-      + (ov.concurrency ? ` 有效并发 ${ov.concurrency.effective}（配置 ${ov.concurrency.configured}，Developer ${ov.concurrency.developers}）。` : "")
+      + (ov.concurrency ? ` 有效并发 ${ov.concurrency.effective}（配置 ${ov.concurrency.configured}，Developer ${ov.concurrency.developers}${ov.concurrency.provider_limit!=null?`，提供商限制 ${ov.concurrency.provider_limit}`:""}）。` : "")
       + (ov.process_probe === false ? " 系统进程探测不可用：中断的租约只会在到期后恢复。" : "")),
     running ? el("div",{class:"hint"},"这个项目正在执行操作，结束或停止后才能开始新的。") : ""));
 
-  box.append(acceptanceCard(p, running, planned));
+  stepsGrid.append(acceptanceCard(p, running, planned));
 
   const integ = p.integration, acc = p.acceptance || {};
   const canMerge = acc.status==="APPROVED" && !running;
-  box.append(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"④ 检查集成分支，合并到 main", planned?"":lockBadge()),
+  stepsGrid.append(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"④ 检查集成分支，合并到 main", planned?"":lockBadge()),
     integ && integ.commits.length ? [
       acc.status!=="APPROVED" && acc.status!=="NO_PLAN" ? el("div",{class:"problems"},el("li",{},"还没通过人工验收，验收通过后才能合并。")) : "",
       el("div",{class:"row"}, el("span",{},"集成分支 "),
@@ -120,11 +156,13 @@ function renderDetail(){
           "合并到 "+(p.default_branch||"main")),
         el("button",{class:"btn",title:"查看相对 main 的全部改动",onclick:()=>showIntegrationDiff(p)},"查看 diff"))
     ] : el("div",{class:"empty"}, planned ? (integ ? "集成分支没有未合并到 main 的提交。" : "还没有完成合并的任务。") : "先完成第①步：规划并保存任务，然后开始开发。")));
+  box.append(stepsGrid);
+  restoreOpenDetails(box, openDet);
 }
 
 function trapFocus(mask, onEscape){
   const prev = document.activeElement;
-  const items = () => [...mask.querySelectorAll('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])')].filter(x=>!x.disabled);
+  const items = () => [...mask.querySelectorAll('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])')].filter(x=>!x.disabled && x.offsetParent!==null);
   (items()[0] || mask).focus();
   const onKey = (e) => {
     if(e.key === "Escape"){ e.preventDefault(); onEscape(); return; }
@@ -172,7 +210,7 @@ const BY = AIDT.words.decidedBy;
 function acceptanceCard(p, running, planned){
   const acc = p.acceptance || {status:"NO_PLAN"};
   const card = el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"③ 整体验收", planned?"":lockBadge()),
-    el("div",{class:"mini"}, el("span",{},ACC[acc.status]||acc.status), acc.stale? el("span",{style:"color:#b26a00"},"集成分支有新改动，需要重新验收"):""));
+    el("div",{class:"mini"}, el("span",{},ACC[acc.status]||acc.status), acc.stale? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收"):""));
   if(acc.progress?.running){
     const STEP={tests:"跑测试",commands:"跑验收命令",contract:"校验契约",changes:"汇总改动",manager:"Manager 逐条对照",report:"生成报告"};
     const since = acc.progress.since ? new Date(acc.progress.since.replace(" ","T")+"Z").toLocaleTimeString("zh-CN",{hour12:false}) : "";
@@ -182,7 +220,7 @@ function acceptanceCard(p, running, planned){
   if(acc.status==="IN_PROGRESS"){ card.append(el("div",{class:"hint"},`还有 ${acc.pending.length} 个任务没完成：${acc.pending.join(", ")}`)); return card; }
   card.append(el("div",{class:"hint"},"先由程序在集成分支跑检查命令和全部测试，Manager 再逐条对照完成标准；没证据的不会算通过，看不出来的交给你。"));
   if(acc.checks?.length){
-    const det=el("details",{class:"more"},el("summary",{},"将执行的验收检查（完整命令）"));
+    const det=el("details",{class:"more","data-det-key":"acc-checks:"+p.id},el("summary",{},"将执行的验收检查（完整命令）"));
     for(const chk of acc.checks) det.append(el("div",{class:"mono",style:"padding:3px 0;white-space:pre-wrap"},
       chk.kind==="command" ? "$ "+chk.display : "人工："+chk.display));
     card.append(det);
@@ -192,34 +230,34 @@ function acceptanceCard(p, running, planned){
       acc.manager ? "重新做 Manager 验收" : "开始 Manager 验收")));
   const m = acc.manager?.payload;
   if(acc.check_results?.length){
-    const det=el("details",{class:"more"},el("summary",{},"验收命令执行结果（输出）"));
+    const det=el("details",{class:"more","data-det-key":"acc-results:"+p.id},el("summary",{},"验收命令执行结果（输出）"));
     for(const r of acc.check_results){
       const ok = r.refused ? false : (!r.timed_out && r.exit_code===0);
       det.append(el("div",{class:"mono",style:"padding:3px 0"},
-        el("b",{style:`color:${ok?"#2e7d32":"#c62828"}`},(ok?"✓ ":"✗ ")+r.command),
-        el("span",{style:"color:#6e6e73"},r.refused?` · 未执行：${r.refused}`
+        el("b",{class:ok?"c-ok":"c-err"},(ok?"✓ ":"✗ ")+r.command),
+        el("span",{class:"c-mute"},r.refused?` · 未执行：${r.refused}`
           :` · 退出码 ${r.exit_code}${r.timed_out?" · 超时":""} · ${(r.duration_s||0).toFixed(1)}s`),
         (!ok && r.output_tail) ? el("pre",{class:"out"},r.output_tail) : ""));
     }
     card.append(det);
   }
   if(m && !acc.stale){
-    card.append(el("div",{class:"mini"}, el("span",{},`测试 ${m.tests_passed?"通过":"未通过"}`), m.manager_model_ok? "" : el("span",{style:"color:#b26a00"},"Manager 模型没有响应，只有程序检查结果")));
+    card.append(el("div",{class:"mini"}, el("span",{},`测试 ${m.tests_passed?"通过":"未通过"}`), m.manager_model_ok? "" : el("span",{class:"c-warn"},"Manager 模型没有响应，只有程序检查结果")));
     card.append(el("div",{class:"col",style:"gap:6px;margin-top:6px"}, m.criteria.map(c=>{
       const [txt,color] = CRIT[c.status];
       return el("div",{class:"step"},
         el("b",{},c.criterion),
         el("p",{}, el("span",{style:`color:${color};font-weight:600`},txt), ` · ${BY[c.decided_by]||c.decided_by}`),
-        c.evidence? el("p",{style:"white-space:pre-wrap;font-size:12px;color:#555"},c.evidence.slice(0,600)) : "",
+        c.evidence? el("p",{class:"acc-evidence"},c.evidence.slice(0,600)) : "",
         c.status==="needs_human" && c.how_to_verify ? el("p",{},"怎么验："+c.how_to_verify) : "");
     })));
     if(m.summary) card.append(el("p",{},"Manager："+m.summary));
     if(m.human_focus?.length) card.append(el("ul",{}, m.human_focus.map(x=>el("li",{},x))));
     if(m.screenshots?.length){
       const q = "token="+encodeURIComponent(TOKEN)+"&project="+encodeURIComponent(p.id);
-      card.append(el("div",{class:"row",style:"flex-wrap:wrap;gap:6px"}, m.screenshots.slice(0,12).map(s=>{
+      card.append(el("div",{class:"row acc-shots"}, m.screenshots.slice(0,12).map(s=>{
         const url = "/api/acceptance/file?"+q+"&path="+encodeURIComponent(s);
-        return el("a",{href:url,target:"_blank",title:s}, el("img",{src:url,style:"height:90px;border:1px solid #ddd;border-radius:6px"}));
+        return el("a",{href:url,target:"_blank",title:s}, el("img",{src:url,class:"acc-shot"}));
       })));
     }
     if(acc.status==="GAPS" && m.follow_ups?.length)
@@ -259,18 +297,35 @@ async function start(kind, args={}){
 async function loadErrors(){
   let d; try { d = await api("/api/errors"); } catch(e){ return; }
   const rows=[...(d.failed_jobs||[]).map(j=>({
-      label:`${j.label}${j.project?" · "+j.project:""} 失败（退出码 ${j.exit_code}）`+
-        (j.error?.code?` · ${j.error.code}`:""),
+      code: j.error?.code || "JOB_FAIL",
+      warn: false,
+      proj: j.project || "",
+      label:`${j.label} 失败（退出码 ${j.exit_code}）`,
       detail:(j.error?.hint?j.error.hint+"\n\n":"")+(j.tail||[]).join("\n")})),
-    ...(d.errors||[]).map(e=>({label:`${e.level} ${e.logger}: ${e.message}`,
+    ...(d.errors||[]).map(e=>({
+      code: e.level || "ERROR",
+      warn: e.level === "WARN" || e.level === "WARNING",
+      proj: e.logger || "",
+      label: e.message,
       detail:e.run_id?"运行 "+e.run_id:""}))];
   $("errCard").hidden = !rows.length;
-  const box=$("errList"); box.innerHTML="";
-  for(const r of rows.slice(0,8)) box.append(el("details",{},
-    el("summary",{},r.label), el("pre",{},r.detail||"（无输出）")));
+  const box=$("errList");
+  const openErr = saveOpenDetails(box);
+  box.innerHTML="";
+  for(const r of rows.slice(0,8)){
+    box.append(el("div",{class:"err-row"+(r.warn?" warn":"")},
+      el("div",{class:"err-row-head"},
+        el("span",{class:"err-code"},r.code),
+        r.proj ? el("span",{class:"err-proj"},r.proj) : ""),
+      el("div",{class:"err-msg"},r.label),
+      r.detail ? el("details",{"data-det-key":"err:"+r.label},
+        el("summary",{},"查看详情"), el("pre",{},r.detail)) : ""));
+  }
+  restoreOpenDetails(box, openErr);
 }
 async function loadJobs(){
-  try { jobsCache = (await api("/api/jobs")).jobs; } catch(e){ return; }
+  lastOvAt = Date.now();
+  try { jobsCache = (await api("/api/jobs")).jobs; markNet(true); } catch(e){ markNet(false); return; }
   const box=$("jobs"); box.innerHTML="";
   renderAll();
   loadErrors();
@@ -290,6 +345,8 @@ async function pollLog(){
   if(j.lines.length){ pre.textContent += j.lines.join("\n") + "\n"; if(atBottom) pre.scrollTop = pre.scrollHeight; }
   since = j.next;
   $("logTitle").textContent = `${j.label}${j.project?" · "+j.project:""} — ${JOBST[j.status]}${j.exit_code!=null&&j.status==="failed"?" (退出码 "+j.exit_code+")":""}`;
+  const stPill = $("logStatus");
+  if(stPill){ stPill.hidden = false; stPill.className = "pill" + (j.status==="failed"?" warn":""); stPill.textContent = JOBST[j.status] || j.status; }
   if(j.error){
     const hint = `${j.error.code} · ${j.error.hint}`;
     $("logTitle").textContent += " — " + hint;
@@ -346,13 +403,16 @@ let flowData = null;
 function flowSecs(s){ return s==null ? "" : s<60 ? `${s} 秒` : `${Math.floor(s/60)} 分 ${s%60} 秒`; }
 function shortModel(m){ return (m||"").replace(/^openrouter\//,""); }
 function renderAgents(d){
+  const curProj = ov?.projects?.find(x=>x.id===current);
+  const hasBlocked = ((curProj?.counts?.BLOCKED||0) + (curProj?.counts?.FAILED||0)) > 0;
   for(const r of ["manager","architect","developer","reviewer"]){
     const info = d.roles[r] || {}, box = $("ag-"+r);
+    const isBlocked = r==="developer" && hasBlocked && !info.thinking;
     box.classList.toggle("thinking", !!info.thinking);
-    let state = info.thinking ? `思考中 ${flowSecs(info.elapsed_s)}` : "空闲";
+    box.classList.toggle("blocked", isBlocked);
+    let state = info.thinking ? `思考中 ${flowSecs(info.elapsed_s)}` : (isBlocked ? "存在阻塞任务" : "空闲");
     if(r==="developer" && info.count>1) state = `${info.count} 个在开发`;
     const st = box.querySelector(".state"); st.textContent = state; st.title = state;
-    const m = box.querySelector(".model"); m.textContent = info.model ? "模型 " + shortModel(info.model) : "模型 未配置"; m.title = info.model || "";
     const t = box.querySelector(".task");
     t.textContent = info.thinking ? (info.activity || info.task_title || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中"))) : "当前没有任务";
     t.title = t.textContent;
@@ -362,18 +422,33 @@ function renderAgents(d){
     }
   }
 }
-// Line endpoints between the four blocks (2x2: Manager | Architect / Reviewer | Developer).
+// Line endpoints between the four blocks (4-col horizontal or 2x2 fallback).
 function edgePoints(from, to, flow){
   const fr = flow.getBoundingClientRect();
   const R = id => { const b=$("ag-"+id).getBoundingClientRect();
     return {l:b.left-fr.left, r:b.right-fr.left, t:b.top-fr.top, b:b.bottom-fr.top, cx:(b.left+b.right)/2-fr.left, cy:(b.top+b.bottom)/2-fr.top}; };
-  const a = R(from), z = R(to), pad = 6;
+  const a = R(from), z = R(to), pad = 5;
   const k = from+">"+to;
-  if(k==="manager>architect") return [a.r+pad, a.cy, z.l-pad, z.cy, "above"];
-  if(k==="architect>developer") return [a.cx, a.b+pad, z.cx, z.t-pad, "left"];
-  if(k==="developer>reviewer") return [a.l-pad, a.cy-9, z.r+pad, z.cy-9, "above"];
-  if(k==="reviewer>developer") return [a.r+pad, a.cy+9, z.l-pad, z.cy+9, "below"];
-  if(k==="reviewer>manager") return [a.cx, a.t-pad, z.cx, z.b+pad, "right"];
+  const horizontal = Math.abs(R("manager").cy - R("developer").cy) < 20;
+  if(horizontal){
+    if(k==="manager>architect" || k==="architect>developer" || k==="developer>reviewer"){
+      return {d:`M${a.r+pad},${a.cy} L${z.l-pad},${z.cy}`, lx:(a.r+z.l)/2, ly:a.cy-8, anchor:"middle"};
+    }
+    if(k==="reviewer>developer"){
+      const y1=a.b+2, x1=a.cx-10, x2=z.cx+10, cy=Math.max(a.b,z.b)+22;
+      return {d:`M${x1},${y1} Q${(x1+x2)/2},${cy} ${x2},${z.b+2}`, lx:(x1+x2)/2, ly:cy+2, anchor:"middle"};
+    }
+    if(k==="reviewer>manager"){
+      const y1=a.t-2, x1=a.cx, x2=z.cx, cy=Math.min(a.t,z.t)-22;
+      return {d:`M${x1},${y1} Q${(x1+x2)/2},${cy} ${x2},${z.t-2}`, lx:(x1+x2)/2, ly:cy+4, anchor:"middle"};
+    }
+    return null;
+  }
+  if(k==="manager>architect") return {d:`M${a.r+pad},${a.cy} L${z.l-pad},${z.cy}`, lx:(a.r+z.l)/2, ly:a.cy-8, anchor:"middle"};
+  if(k==="architect>developer") return {d:`M${a.cx},${a.b+pad} L${z.cx},${z.t-pad}`, lx:a.cx-10, ly:(a.b+z.t)/2+4, anchor:"end", hideNarrow:true};
+  if(k==="developer>reviewer") return {d:`M${a.l-pad},${a.cy-9} L${z.r+pad},${z.cy-9}`, lx:(a.l+z.r)/2, ly:a.cy-17, anchor:"middle"};
+  if(k==="reviewer>developer") return {d:`M${a.r+pad},${a.cy+9} L${z.l-pad},${z.cy+9}`, lx:(a.r+z.l)/2, ly:a.cy+25, anchor:"middle"};
+  if(k==="reviewer>manager") return {d:`M${a.cx},${a.t-pad} L${z.cx},${z.b+pad}`, lx:a.cx+10, ly:(a.t+z.b)/2+4, anchor:"start", hideNarrow:true};
   return null;
 }
 function renderEdges(d){
@@ -384,18 +459,16 @@ function renderEdges(d){
   const mk = (tag, attrs) => { const e=document.createElementNS(NS, tag); for(const [k,v] of Object.entries(attrs)) e.setAttribute(k,v); return e; };
   for(const e of d.edges){
     const p = edgePoints(e.from, e.to, flow); if(!p) continue;
-    const [x1,y1,x2,y2,side] = p, k = e.from+">"+e.to, color = e.active ? (EDGE_COLOR[k]||"#2f5bea") : "#d4d4cf";
+    const k = e.from+">"+e.to, color = e.active ? (EDGE_COLOR[k]||"#2f5bea") : "var(--line-strong, #c9c9c4)";
     const id = "arrow-"+e.from+"-"+e.to;
     const marker = mk("marker",{id, viewBox:"0 0 10 10", refX:"6", refY:"5", markerWidth:"3.2", markerHeight:"3.2", orient:"auto-start-reverse"});
     marker.append(mk("path",{d:"M0,0 L10,5 L0,10 z", fill:color})); defs.append(marker);
-    const line = mk("path",{d:`M${x1},${y1} L${x2},${y2}`, class:"edge"+(e.active?" on":""), "marker-end":`url(#${id})`, "data-edge":k});
+    const line = mk("path",{d:p.d, class:"edge"+(e.active?" on":""), "marker-end":`url(#${id})`, "data-edge":k});
     line.style.stroke = color;
     const title = mk("title",{}); title.textContent = `${e.label}${e.last_at?" · 上次 "+new Date(e.last_at).toLocaleTimeString():""}`; line.append(title);
     g.append(line);
-    const mx=(x1+x2)/2, my=(y1+y2)/2;
-    if((side==="left"||side==="right") && flow.offsetWidth < 320) continue;  // too narrow: label stays in the line's tooltip
-    const pos = {above:[mx,my-8,"middle"], below:[mx,my+16,"middle"], right:[mx+10,my+4,"start"], left:[mx-10,my+4,"end"]}[side];
-    const txt = mk("text",{x:pos[0], y:pos[1], "text-anchor":pos[2], class:"elabel"+(e.active?" on":"")});
+    if(p.hideNarrow && flow.offsetWidth < 320) continue;
+    const txt = mk("text",{x:p.lx, y:p.ly, "text-anchor":p.anchor, class:"elabel"+(e.active?" on":"")});
     if(e.active) txt.style.fill = color;
     txt.textContent = e.label; g.append(txt);
   }
@@ -406,27 +479,52 @@ async function pollFlow(){
   try { renderFlow(await api("/api/flow"+(current?`?project=${encodeURIComponent(current)}`:""))); } catch(e){}
 }
 window.addEventListener("resize", ()=>flowData && renderEdges(flowData));
-document.addEventListener("visibilitychange", pollFlow);
-setInterval(pollFlow, 1500);
+document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="visible"){ refresh(); loadJobs(); pollFlow(); }});
 
+let sseOpen = false;
+function syncBoardProject(){
+  const f=$("boardFrame");
+  if(f && f.src) f.contentWindow?.postMessage({type:"aidt-project", project:current}, location.origin);
+}
+function notifyFrames(){
+  for(const id of ["boardFrame","settingsFrame"]){
+    const f=$(id);
+    if(f && f.src) f.contentWindow?.postMessage({type:"aidt-change"}, location.origin);
+  }
+}
 function connectEvents(){
   if(!window.EventSource) return;
   const t=new URLSearchParams(location.search).get("token")||"";
   const es=new EventSource("/api/events/stream?token="+encodeURIComponent(t));
+  es.onopen = ()=>{ sseOpen = true; };
+  es.onerror = ()=>{ sseOpen = false; };
   let timer=null;
   es.addEventListener("change",()=>{
     if(timer) return;
     timer=setTimeout(()=>{ timer=null; if(document.visibilityState==="visible"){
-      refresh(); loadJobs(); pollFlow();
-    }},300);
+      refresh(); loadJobs(); pollFlow(); notifyFrames();
+    }},250);
   });
 }
 for(const el2 of document.querySelectorAll(".agent .name[data-role]")){
   const r=el2.dataset.role, [zh,en]=AIDT.label("role",r).split(" ");
   el2.textContent=""; el2.append(zh+" "); el2.append(el("small",{},en||""));
 }
+if($("copyLog")) $("copyLog").onclick = async () => {
+  const txt = $("log").textContent || "";
+  try { await navigator.clipboard.writeText(txt); toast("已复制日志"); }
+  catch(e){ toast("复制失败"); }
+};
+function hasThinking(){ return Object.values(flowData?.roles || {}).some(r=>r.thinking); }
+function hasRunningJob(){ return jobsCache.some(j=>j.status==="running"); }
 connectEvents();
 refresh(); loadJobs();
-setInterval(()=>{ refresh(); loadJobs(); }, 4000);
 pollFlow();
-setInterval(()=>{ const j=jobsCache.find(x=>x.id===jobId); if(!j || j.status==="running") pollLog(); }, 1000);
+setInterval(()=>{
+  if(document.visibilityState!=="visible") return;
+  const now = Date.now();
+  if(now - lastOvAt >= (sseOpen ? 30000 : 4000)){ refresh(); loadJobs(); }
+  const j=jobsCache.find(x=>x.id===jobId);
+  if(jobId && (!j || j.status==="running")) pollLog();
+  if($("runView").classList.contains("on") && (!sseOpen || hasRunningJob() || hasThinking())) pollFlow();
+}, 1000);

@@ -1,11 +1,13 @@
 """Logging: optional JSON lines, a per-job correlation id, and the UI error ring."""
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
 import time
 from collections import deque
+from pathlib import Path
 
 
 class _RunId(logging.Filter):
@@ -26,8 +28,43 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(row, ensure_ascii=False)
 
 
+def error_log_path() -> Path | None:
+    """File sink shared with child jobs so subprocess WARNING+ rows reach /api/errors."""
+    explicit = os.getenv("AI_DEV_TEAM_ERROR_LOG")
+    if explicit:
+        return Path(explicit)
+    if os.getenv("AI_DEV_TEAM_RUN_ID"):
+        from .secrets import home_dir
+
+        return home_dir() / "errors.jsonl"
+    return None
+
+
+def read_error_log(path: Path | None = None, limit: int = 50) -> list[dict]:
+    target = path or error_log_path()
+    if target is None or not target.is_file():
+        return []
+    try:
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    out: list[dict] = []
+    for line in reversed(lines[-limit * 2:]):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and "message" in row:
+            out.append(row)
+        if len(out) >= limit:
+            break
+    return out
+
+
 class ErrorRing(logging.Handler):
-    """Newest-first WARNING+ records, kept in memory for GET /api/errors."""
+    """Newest-first WARNING+ records, kept in memory (and JSONL for child jobs)."""
 
     def __init__(self, capacity: int = 50):
         super().__init__(level=logging.WARNING)
@@ -36,13 +73,30 @@ class ErrorRing(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            self.rows.appendleft({
+            row = {
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(record.created)),
                 "level": record.levelname, "logger": record.name,
                 "message": record.getMessage()[:500],
-                "run_id": getattr(record, "run_id", "")})
+                "run_id": getattr(record, "run_id", "")}
+            self.rows.appendleft(row)
+            target = error_log_path()
+            if target is not None:
+                self._append_file(target, row)
         except Exception:  # noqa: BLE001 - logging must never break the app
             self.handleError(record)
+
+    @staticmethod
+    def _append_file(target: Path, row: dict) -> None:
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists() and target.stat().st_size > 262_144:
+                tail = target.read_text(encoding="utf-8", errors="replace").splitlines()[-100:]
+                target.write_text("\n".join(tail) + ("\n" if tail else ""), encoding="utf-8")
+            with target.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EROFS, errno.ENOENT):
+                pass
 
 
 RING = ErrorRing()
