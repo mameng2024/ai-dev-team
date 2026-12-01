@@ -120,6 +120,13 @@ textarea { min-height: 96px; resize: vertical; }
 .err-row.warn .err-code { background: var(--warn-soft); color: var(--warn); }
 .err-proj { font-size: 11px; color: var(--mute); background: var(--surface-3); padding: 1px 6px; border-radius: 4px; }
 .err-msg { color: var(--ink); word-break: break-word; }
+.job-day { font-size: 11px; font-weight: 600; letter-spacing: .05em; color: var(--mute); padding: 5px 8px 0; }
+.err-run-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--mute); padding: 1px 2px 0; }
+.err-run-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--err); flex: none; }
+#errList .err-group > summary { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--mute); cursor: pointer; padding: 3px 2px; border-radius: 6px; list-style: none; transition: background .15s ease, color .15s ease; }
+#errList .err-group > summary::-webkit-details-marker { display: none; }
+#errList .err-group > summary:hover { color: var(--ink); background: var(--surface-2); }
+.err-group .err-row { margin-top: 6px; }
 #errList details { font-size: 12px; margin-top: 4px; }
 #errList summary { cursor: pointer; color: var(--err); }
 #errList pre { margin: 4px 0 0; font: 11px/1.4 var(--font-mono, ui-monospace, Menlo, monospace); white-space: pre-wrap; max-height: 150px; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 6px; color: var(--ink); }

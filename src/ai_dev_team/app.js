@@ -294,15 +294,26 @@ async function start(kind, args={}){
   try { const j = await api("/api/jobs",{kind,args}); selectJob(j.id); await loadJobs(); return j; }
   catch(e){ toast(e.message); return null; }
 }
+function errRow(r){
+  return el("div",{class:"err-row"+(r.warn?" warn":"")},
+    el("div",{class:"err-row-head"},
+      el("span",{class:"err-code"},r.code),
+      r.proj ? el("span",{class:"err-proj"},r.proj) : ""),
+    el("div",{class:"err-msg"},r.label),
+    r.detail ? el("details",{"data-det-key":"err:"+r.label},
+      el("summary",{},"查看详情"), el("pre",{},r.detail)) : "");
+}
 async function loadErrors(){
   let d; try { d = await api("/api/errors"); } catch(e){ return; }
   const rows=[...(d.failed_jobs||[]).map(j=>({
+      run: j.id || "",
       code: j.error?.code || "JOB_FAIL",
       warn: false,
       proj: j.project || "",
       label:`${j.label} 失败（退出码 ${j.exit_code}）`,
       detail:(j.error?.hint?j.error.hint+"\n\n":"")+(j.tail||[]).join("\n")})),
     ...(d.errors||[]).map(e=>({
+      run: e.run_id || "",
       code: e.level || "ERROR",
       warn: e.level === "WARN" || e.level === "WARNING",
       proj: e.logger || "",
@@ -312,16 +323,36 @@ async function loadErrors(){
   const box=$("errList");
   const openErr = saveOpenDetails(box);
   box.innerHTML="";
-  for(const r of rows.slice(0,8)){
-    box.append(el("div",{class:"err-row"+(r.warn?" warn":"")},
-      el("div",{class:"err-row-head"},
-        el("span",{class:"err-code"},r.code),
-        r.proj ? el("span",{class:"err-proj"},r.proj) : ""),
-      el("div",{class:"err-msg"},r.label),
-      r.detail ? el("details",{"data-det-key":"err:"+r.label},
-        el("summary",{},"查看详情"), el("pre",{},r.detail)) : ""));
+  // Group by run: the newest run stays expanded, older runs collapse into a
+  // <details> so the card shows what just failed without burying history.
+  const groups=[]; const byRun=new Map();
+  for(const r of rows.slice(0,20)){
+    if(!byRun.has(r.run)){ const g=[]; byRun.set(r.run,g); groups.push([r.run,g]); }
+    byRun.get(r.run).push(r);
   }
+  groups.forEach(([run, rs], i)=>{
+    const head=[el("span",{class:"err-run-dot"}),
+      el("span",{class:"mono"}, run ? "运行 "+run : "未关联运行"),
+      el("span",{},` · ${rs.length} 条`)];
+    if(i===0){
+      box.append(el("div",{class:"err-run-head"}, ...head));
+      rs.forEach(r=>box.append(errRow(r)));
+    } else {
+      const det=el("details",{class:"err-group","data-det-key":"errgrp:"+(run||"none")},
+        el("summary",{}, ...head));
+      rs.forEach(r=>det.append(errRow(r)));
+      box.append(det);
+    }
+  });
   restoreOpenDetails(box, openErr);
+}
+function dayLabel(ts){
+  const d=new Date(ts*1000), now=new Date();
+  const same=(a,b)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();
+  if(same(d,now)) return "今天";
+  const y=new Date(now); y.setDate(now.getDate()-1);
+  if(same(d,y)) return "昨天";
+  return d.toLocaleDateString();
 }
 async function loadJobs(){
   lastOvAt = Date.now();
@@ -330,7 +361,10 @@ async function loadJobs(){
   renderAll();
   loadErrors();
   if(!jobsCache.length) box.append(el("div",{class:"empty"},"还没有操作。"));
+  let lastDay="";
   for(const j of jobsCache){
+    const dl=dayLabel(j.started);
+    if(dl!==lastDay){ lastDay=dl; box.append(el("div",{class:"job-day"},dl)); }
     const t=new Date(j.started*1000).toLocaleTimeString();
     box.append(el("div",{class:"job"+(j.id===jobId?" on":""),onclick:()=>selectJob(j.id)},
       el("span",{class:"dot "+j.status}), el("span",{},`${j.label}${j.project?" · "+j.project:""}`),

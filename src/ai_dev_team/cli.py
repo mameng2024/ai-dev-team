@@ -306,11 +306,14 @@ def tasks(project_id: str | None = None):
 
 
 @app.command()
-def events(task_id: str | None = None, limit: int = 50):
+def events(task_id: str | None = None, limit: int = 50,
+           run: str | None = typer.Option(None, "--run",
+                                           help="只看某次运行（run id）的事件")):
     """Show the event log."""
     _, repo = _repo()
-    for e in repo.events(task_id)[-limit:]:
-        print(f"{e['created_at']}  {e['event_type']:<16} {e['task_id'] or '-':<24} "
+    for e in repo.events(task_id, run_id=run)[-limit:]:
+        print(f"{e['created_at']}  {e['run_id'] or '-':<14} {e['event_type']:<16} "
+              f"{e['task_id'] or '-':<24} "
               f"{json.dumps(json.loads(e['payload_json']), ensure_ascii=False)}")
 
 
