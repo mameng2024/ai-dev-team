@@ -144,6 +144,32 @@ def test_developer_output_is_recorded(repo):
     assert full["project_id"] == "p1"
 
 
+def test_open_code_failure_keeps_prompt_in_call_log(repo):
+    from ai_dev_team.domain import TaskSpec
+
+    repo.create_task(TaskSpec(id="p1:T1", project_id="p1", title="t", description="d",
+                              acceptance_criteria=["ok"], max_retries=0))
+
+    class FailsAfterPreparingPrompt:
+        def prepare_prompt(self, task, rework_notes, workspace):
+            return "actual prompt passed to OpenCode"
+
+        async def execute(self, task, workspace, model, worker_id, timeout=None,
+                          rework_notes=None, prompt=None):
+            assert prompt == "actual prompt passed to OpenCode"
+            raise RuntimeError("OpenCode stopped before returning a result")
+
+        async def cancel(self, execution_id):
+            return None
+
+    scheduler = DurableScheduler(
+        repo, FailsAfterPreparingPrompt(), [WorkerSpec("developer-a", "agnes/agnes-3.0-flash")],
+        lambda claim: Path("."), poll_seconds=0.01)
+    asyncio.run(scheduler.run_until_idle())
+    call = repo.model_calls(task_id="p1:T1")[0]
+    assert repo.model_call(call["id"])["input_text"] == "actual prompt passed to OpenCode"
+
+
 def test_reviewer_worker_returns_its_calls(monkeypatch, config_path):
     """The reviewer runs in its own process without a database: its calls ride back in
     ReviewOutput.calls and the pipeline records them."""

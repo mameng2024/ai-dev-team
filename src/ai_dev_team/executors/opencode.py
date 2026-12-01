@@ -161,13 +161,16 @@ class OpenCodeExecutor:
             cmd += ["--dir", str(workspace)]
         cmd.append(prompt)
         return cmd
+    def prepare_prompt(self, task: TaskSpec, rework_notes: list[str] | None = None,
+                       workspace: Path | None = None) -> str:
+        return build_prompt(task, rework_notes, workspace)
 
     async def execute(self, task: TaskSpec, workspace: Path, model: str, worker_id: str,
-                      timeout: int | None = None,
-                      rework_notes: list[str] | None = None) -> ExecutionResult:
+                      timeout: int | None = None, rework_notes: list[str] | None = None,
+                      prompt: str | None = None) -> ExecutionResult:
         execution_id = str(uuid.uuid4())
         started = datetime.now(UTC)
-        prompt = build_prompt(task, rework_notes, workspace)
+        prompt = prompt if prompt is not None else self.prepare_prompt(task, rework_notes, workspace)
         cmd = await asyncio.to_thread(self.command, model, prompt, workspace)
         # cwd= alone does not update the inherited PWD.  OpenCode can resolve its
         # project root from PWD, which would make it edit the main checkout instead

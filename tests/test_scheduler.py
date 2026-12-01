@@ -1,7 +1,8 @@
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 
-from ai_dev_team.domain import ReviewResult, TaskSpec
+from ai_dev_team.domain import ExecutionResult, ReviewResult, TaskSpec
 from ai_dev_team.executors import DryRunExecutor
 from ai_dev_team.scheduler import DurableScheduler, Scheduler, WorkerSpec
 from ai_dev_team.tester import TestReport
@@ -50,6 +51,46 @@ def test_complexity_routing_overrides_the_worker_main_model(repo):
     assert sched.model_for(complex_task, worker) == "route/complex"
     assert sched.model_for(simple_task, worker) == "route/simple"
     assert sched.model_for(plain, worker) == "base/model"
+
+def test_complexity_without_a_route_uses_the_developer_main_model(repo):
+    worker = WorkerSpec("developer-a", "agnes/agnes-3.0-flash")
+    scheduler = DurableScheduler(repo, DryRunExecutor(0.01), [worker], lambda claim: Path("."))
+    task = TaskSpec(id="t", project_id="p1", title="t", description="x",
+                    required_capabilities=["simple"])
+    assert scheduler.model_for(task, worker) == "agnes/agnes-3.0-flash"
+
+def test_executor_receives_selected_primary_model_and_prepared_prompt(repo):
+    worker = WorkerSpec("developer-a", "agnes/agnes-3.0-flash")
+    repo.create_task(TaskSpec(id="p1:T1", project_id="p1", title="t", description="d",
+                              acceptance_criteria=["ok"], required_capabilities=["simple"]))
+
+    class CapturingExecutor:
+        def __init__(self):
+            self.model = None
+            self.prompt = None
+
+        def prepare_prompt(self, task, rework_notes, workspace):
+            return "prepared Agnes prompt"
+
+        async def execute(self, task, workspace, model, worker_id, timeout=None,
+                          rework_notes=None, prompt=None):
+            self.model, self.prompt = model, prompt
+            now = datetime.now(UTC)
+            return ExecutionResult(execution_id="e1", task_id=task.id, worker_id=worker_id,
+                                   exit_code=0, prompt=prompt, started_at=now, finished_at=now)
+
+        async def cancel(self, execution_id):
+            return None
+
+    executor = CapturingExecutor()
+    scheduler = DurableScheduler(repo, executor, [worker], lambda claim: Path("."),
+                                 poll_seconds=0.01)
+    asyncio.run(scheduler.run_until_idle())
+    assert executor.model == "agnes/agnes-3.0-flash"
+    assert executor.prompt == "prepared Agnes prompt"
+    call = repo.model_calls(task_id="p1:T1")[0]
+    assert call["model"] == executor.model
+    assert repo.model_call(call["id"])["input_text"] == executor.prompt
 
 
 def test_routed_model_is_written_to_the_task(repo):

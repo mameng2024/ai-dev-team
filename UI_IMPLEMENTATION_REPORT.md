@@ -20,7 +20,7 @@ Existing unrelated Stitch projects were not modified. A second Stitch metadata v
 - **Shared design system:** New token/component sheet `src/ai_dev_team/ui.css` served without token auth at `/ui.css`; unified light/dark surfaces, semantic status badges, controls, tables, banners, dependency chips, focus outlines. All three pages load it before page-specific styles.
 - **Projects & Runs:** Balanced `250px / flexible / 380px` workspace; collapsible Add Project form; 4-agent horizontal pipeline with restrained active/blocked states; 2×2 lifecycle steps; classified errors, bounded history and logs, log copy action.
 - **Board:** Complete six-category clickable status filters (counts include merged/closed and merge-queued work), task search, dependency status chips, blocked/failed highlighting, inline task inspector, visible observability tabs, mobile three-column status grid. Switching runs clears a stale selected-task filter. Embedded mode hides duplicate theme control.
-- **Model Settings:** Agent comparison table, responsive two-column agent cards with an aligned final card, paired secondary settings panels, provider table with bounded flexible inputs, theme-aware provider flash.
+- **Reported runtime fixes:** Planning completion now emits an SSE job-finished wakeup so Development controls refresh immediately. Developer complexity routes explicitly override the primary model; the desktop `simple` and `complex` routes now use `agnes/agnes-3.0-flash`. OpenCode prompts are saved at call start and retained on launch/execution failures.
 - **Documentation:** `UI_AUDIT.md`, `UI_DESIGN_SPEC.md`, `UI_COMPONENTS.md`, `UI_OPTIMIZATION_PLAN.md`, `UI_CONTRACT.md`, and Stitch reference README.
 
 ## Independent Review

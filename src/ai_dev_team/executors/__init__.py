@@ -17,7 +17,6 @@ class CodeExecutor(Protocol):
 
     async def cancel(self, execution_id: str) -> None: ...
 
-
 class DryRunExecutor:
     """Touches nothing. Used for P1 scheduling tests and `ai-dev-team run --dry-run`."""
 

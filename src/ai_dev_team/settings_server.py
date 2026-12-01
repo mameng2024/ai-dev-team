@@ -429,9 +429,15 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
             print(f"lease recovery skipped: {exc}", file=sys.stderr)
 
     token = pysecrets.token_urlsafe(24)
-    jobs = JobManager(db_path=db_path, on_finish=_git_cache_clear)
     hub = EventHub(db_path)
     hub.start()
+
+    def _job_finished() -> None:
+        _git_cache_clear()
+        hub.publish({"id": 0, "project_id": None, "task_id": None,
+                     "event_type": "JOB_FINISHED", "created_at": "", "payload": {}})
+
+    jobs = JobManager(db_path=db_path, on_finish=_job_finished)
     handler = make_handler(config_path, token, db_path, jobs, on_shutdown=on_shutdown, hub=hub)
     server = None
     for candidate in [port, *range(port + 1, port + 11)] if port else [0]:

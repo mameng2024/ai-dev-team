@@ -400,6 +400,7 @@ def test_settings_page_has_model_picker(server):
     assert "attachPicker(model" in html and "/api/model-catalog" in html
     # 推荐 applies the strongest free model that suits the role; 清理历史 prunes old rows.
     assert "function applyRecommended" in html and "推荐" in html
+    assert "会覆盖对应任务的主模型" in html
     assert 'id="prune"' in html and "/api/prune" in html
 
 

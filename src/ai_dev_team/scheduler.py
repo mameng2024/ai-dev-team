@@ -191,6 +191,7 @@ class DurableScheduler:
         # immediately: a claimed task never sits without a lease renewal.
         heartbeat = asyncio.create_task(self._heartbeat(claim))
         call_id = None
+        prompt = ""
         try:
             self.repo.mark_running(claim)
             workspace = self.workspace_fn(claim)
@@ -212,11 +213,18 @@ class DurableScheduler:
                     log.info("%s: task is already done: %s", claim.task.id, obsolete)
                     status = self.repo.complete_obsolete(claim, obsolete)
                 else:
-                    call_id = self._start_call(claim, worker)
+                    prepare_prompt = getattr(self.executor, "prepare_prompt", None)
+                    prompt = (prepare_prompt(claim.task, claim.rework_notes, workspace)
+                              if prepare_prompt else None)
+                    call_id = self._start_call(claim, worker, input_text=prompt or "")
+                    execute_kwargs = {"timeout": self.timeout_seconds,
+                                      "rework_notes": claim.rework_notes}
+                    if prompt is not None:
+                        execute_kwargs["prompt"] = prompt
                     result = await self.executor.execute(
                         claim.task, workspace,
                         claim.model_id or self.model_for(claim.task, worker), worker.id,
-                        timeout=self.timeout_seconds, rework_notes=claim.rework_notes)
+                        **execute_kwargs)
                     ok = result.exit_code == 0 and not result.timed_out
                     self._record_call(claim, worker, result, ok, call_id)
                     call_id = None
@@ -229,8 +237,8 @@ class DurableScheduler:
             status = TaskStatus(self.repo.status_of(claim.task.id))
         except Exception as exc:  # executor crash -> record as failure
             log.exception("executor error on %s", claim.task.id)
-            self._fail_call(claim, call_id, f"{type(exc).__name__}: {exc}")
-            call_id = None
+            self._fail_call(claim, call_id, f"{type(exc).__name__}: {exc}",
+                            input_text=prompt or "")
             code = classify(exc)
             if is_programming(code):
                 # Retrying a TypeError/KeyError spends model calls and hides a real bug.
@@ -246,7 +254,7 @@ class DurableScheduler:
         finally:
             heartbeat.cancel()
             if call_id is not None:  # cancelled mid-run: never leave it "thinking"
-                self._fail_call(claim, call_id, "stopped")
+                self._fail_call(claim, call_id, "stopped", input_text=prompt or "")
         return status
 
     def _finish_verification(self, claim: Claim,
@@ -269,27 +277,30 @@ class DurableScheduler:
             log.warning("ignoring invalid contract for %s", task.id)
             return None
 
-    def _start_call(self, claim: Claim, worker: WorkerSpec) -> int | None:
-        """Mark this Developer as working (a RUNNING row) for the board's live view."""
+    def _start_call(self, claim: Claim, worker: WorkerSpec,
+                    input_text: str = "") -> int | None:
+        """Persist the live Developer state and the prompt sent to its executor."""
         start = getattr(self.repo, "start_call", None)
         if start is None:
             return None
         try:
             return start(role=worker.id, kind="opencode",
                          model=claim.model_id or self.model_for(claim.task, worker),
-                         task_id=claim.task.id,
-                         project_id=claim.task.project_id)
+                         task_id=claim.task.id, project_id=claim.task.project_id,
+                         input_text=input_text)
         except Exception as exc:  # noqa: BLE001 - the live view must never break a run
             log.warning("could not record developer start for %s: %s", claim.task.id, exc)
             return None
 
-    def _fail_call(self, claim: Claim, call_id: int | None, error: str) -> None:
+    def _fail_call(self, claim: Claim, call_id: int | None, error: str,
+                   input_text: str = "") -> None:
         if call_id is None:
             return
         try:
             self.repo.record_call(role=claim.worker_id, kind="opencode", model=None,
-                                  status="FAILED", output_text=error, call_id=call_id,
-                                  task_id=claim.task.id, project_id=claim.task.project_id)
+                                  status="FAILED", input_text=input_text, output_text=error,
+                                  call_id=call_id, task_id=claim.task.id,
+                                  project_id=claim.task.project_id)
         except Exception as exc:  # noqa: BLE001
             log.warning("could not close developer call for %s: %s", claim.task.id, exc)
 

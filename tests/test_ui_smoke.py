@@ -6,6 +6,7 @@ Chrome is available the test skips instead of failing the backend suite.
 """
 import shutil
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -137,6 +138,64 @@ def test_step_buttons_follow_the_plan_and_task_state(empty_ui_server, ui_server,
             _button(page, "合并到 main").count() == 0
         assert not errors
         browser.close()
+
+
+def test_plan_completion_unblocks_development_without_an_event(tmp_path):
+    from ai_dev_team.event_hub import EventHub
+
+    cfg = tmp_path / "agents.yaml"
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
+    db = Database(tmp_path / "ui.sqlite3")
+    db.initialize()
+    repo = TaskRepository(db)
+    repo_path = tmp_path / "repo"
+    repo_path.mkdir()
+    (repo_path / ".git").mkdir()
+    repo.create_project("p1", "Demo", str(repo_path))
+    repo.create_task(TaskSpec(id="p1:T1", project_id="p1", title="Task", description="x",
+                              acceptance_criteria=["ok"]))
+    plan = ProjectPlan(summary="smoke", milestones=[{"name": "m", "goal": "g"}],
+                       completion_criteria=["ok"])
+    repo.save_plan("p1", "smoke", plan.model_dump(), ["p1:T1"])
+    repo.promote_ready()
+
+    class Jobs:
+        def __init__(self):
+            self.jobs = {}
+            self.status = "running"
+            self.on_finish = None
+
+        def list(self):
+            return [{"id": "plan-1", "kind": "plan", "project": "p1", "label": "规划",
+                     "status": self.status, "started": time.time()}]
+    jobs = Jobs()
+    hub = EventHub(db.path, poll_s=0.03)
+    hub.start()
+    jobs.on_finish = lambda: hub.publish({"id": 0, "project_id": None, "task_id": None,
+                                          "event_type": "JOB_FINISHED", "created_at": "",
+                                          "payload": {}})
+    srv = ThreadingHTTPServer(("127.0.0.1", 0),
+                              make_handler(cfg, TOKEN, db.path, jobs=jobs, hub=hub))
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{srv.server_port}/?token={TOKEN}")
+            button = _button(page, "开始正式开发")
+            assert button.is_disabled()
+            jobs.status = "succeeded"
+            jobs.on_finish()  # The real server emits this after process exit.
+            page.wait_for_function(
+                "!document.querySelector('#detail button').disabled && "
+                "[...document.querySelectorAll('#detail button')].some(b => "
+                "b.textContent.includes('开始正式开发') && !b.disabled)", timeout=6000)
+            browser.close()
+    finally:
+        hub.close()
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_display_mode_switches_and_persists(ui_server):
