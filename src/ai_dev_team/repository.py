@@ -130,6 +130,28 @@ def _transition_hint(current: TaskStatus, new_status: TaskStatus) -> str:
             f"or plan supersede). Allowed from {current.value}: {allowed}.")
 
 
+def downstream_tasks(conn: sqlite3.Connection, task_id: str,
+                     transitive: bool = True) -> list[str]:
+    """Tasks depending on ``task_id`` (optionally transitive), from one connection."""
+    rows = conn.execute("SELECT task_id FROM task_dependencies WHERE depends_on_task_id=?",
+                        (task_id,)).fetchall()
+    found = [r[0] for r in rows]
+    if not transitive:
+        return found
+    seen = set(found)
+    queue = list(found)
+    while queue:
+        current = queue.pop()
+        for r in conn.execute(
+                "SELECT task_id FROM task_dependencies WHERE depends_on_task_id=?",
+                (current,)).fetchall():
+            if r[0] not in seen:
+                seen.add(r[0])
+                found.append(r[0])
+                queue.append(r[0])
+    return found
+
+
 def find_cycle(edges: dict[str, set[str]]) -> list[str] | None:
     """Return one cycle (as a list of ids) in task -> depends_on edges, or None."""
     WHITE, GREY, BLACK = 0, 1, 2
@@ -247,9 +269,13 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
                     ),
                 )
                 for dep in t.dependencies:
+                    dep_type = t.dependency_types.get(dep) or (
+                        "optional" if t.dependency_policy == "optional" else "required")
                     conn.execute(
-                        "INSERT INTO task_dependencies(task_id,depends_on_task_id) VALUES(?,?)",
-                        (t.id, dep),
+                        """INSERT INTO task_dependencies(
+                               task_id,depends_on_task_id,dependency_type,created_at)
+                           VALUES(?,?,?,CURRENT_TIMESTAMP)""",
+                        (t.id, dep, dep_type),
                     )
                 self._event(conn, "TASK_CREATED", task_id=t.id, project_id=t.project_id)
 
@@ -308,13 +334,22 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
             raise TransitionError(f"{task_id}: concurrent modification")
         self._event(conn, "TASK_TRANSITION", task_id=task_id,
                     **{"from": current.value, "to": new_status.value, "reason": reason})
+        if new_status in (S.FAILED, S.BLOCKED):
+            # Downstream tasks stay PENDING (never READY); record why they are waiting
+            # so the Manager and the board can explain it instead of showing a silent stall.
+            blocked = downstream_tasks(conn, task_id, transitive=True)
+            if blocked:
+                self._event(conn, "DEPENDENCY_BLOCKED", task_id=task_id,
+                            upstream_status=new_status.value, blocked_tasks=blocked,
+                            cause=reason or new_status.value)
         return current
 
     def _assert_deps_completed(self, conn, task_id: str) -> None:
         open_deps = conn.execute(
             """SELECT d.depends_on_task_id FROM task_dependencies d
                JOIN tasks t ON t.id = d.depends_on_task_id
-               WHERE d.task_id=? AND t.status <> 'COMPLETED'""",
+               WHERE d.task_id=? AND d.dependency_type <> 'optional'
+                 AND t.status <> 'COMPLETED'""",
             (task_id,),
         ).fetchall()
         if open_deps:
@@ -361,7 +396,8 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
             q = """SELECT t.id FROM tasks t WHERE t.status='PENDING'
                    AND NOT EXISTS (
                      SELECT 1 FROM task_dependencies d JOIN tasks dt ON dt.id=d.depends_on_task_id
-                     WHERE d.task_id=t.id AND dt.status <> 'COMPLETED')"""
+                     WHERE d.task_id=t.id AND d.dependency_type <> 'optional'
+                       AND dt.status <> 'COMPLETED')"""
             params: tuple = ()
             if project_id:
                 q += " AND t.project_id=?"
@@ -378,6 +414,74 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
                 promoted.append(r["id"])
         return promoted
 
+    # ------------------------------------------------------------ dependencies
+    def dependencies_of(self, task_id: str, *, required_only: bool = False) -> list[dict]:
+        """Dependency rows for one task, with the upstream status."""
+        q = ("SELECT d.depends_on_task_id AS id, d.dependency_type, d.created_at, "
+             "t.title, t.status FROM task_dependencies d "
+             "JOIN tasks t ON t.id=d.depends_on_task_id WHERE d.task_id=?")
+        if required_only:
+            q += " AND d.dependency_type <> 'optional'"
+        q += " ORDER BY d.depends_on_task_id"
+        with self.db.connect() as conn:
+            return [dict(r) for r in conn.execute(q, (task_id,)).fetchall()]
 
+    def merged_commit_of(self, task_id: str) -> str | None:
+        """The commit that carried this task into the integration branch.
 
+        Prefer the MERGE artifact recorded by the merge queue; older rows fall back
+        to the task's last execution commit.
+        """
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """SELECT commit_sha FROM artifacts WHERE task_id=? AND artifact_type='MERGE'
+                   ORDER BY created_at DESC, rowid DESC LIMIT 1""", (task_id,)).fetchone()
+            if row and row["commit_sha"]:
+                return row["commit_sha"]
+            row = conn.execute("SELECT commit_sha FROM tasks WHERE id=?", (task_id,)).fetchone()
+            return row["commit_sha"] if row else None
 
+    def unfinished_dependencies(self, task_id: str) -> list[str]:
+        """Required upstream tasks that are not COMPLETED yet."""
+        return [r["id"] for r in self.dependencies_of(task_id, required_only=True)
+                if r["status"] != S.COMPLETED.value]
+
+    def dependents_of(self, task_id: str, *, transitive: bool = False) -> list[str]:
+        """Tasks that depend on ``task_id`` (directly, or transitively)."""
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT task_id FROM task_dependencies WHERE depends_on_task_id=?",
+                (task_id,)).fetchall()
+            found = [r[0] for r in rows]
+            if transitive:
+                seen = set(found)
+                queue = list(found)
+                while queue:
+                    current = queue.pop()
+                    for r in conn.execute(
+                            "SELECT task_id FROM task_dependencies WHERE depends_on_task_id=?",
+                            (current,)).fetchall():
+                        if r[0] not in seen:
+                            seen.add(r[0])
+                            found.append(r[0])
+                            queue.append(r[0])
+        return found
+
+    def propagate_dependency_failure(self, task_id: str, *, cause: str = "dependency failed") -> list[str]:
+        """Record that downstream tasks are blocked by a failed upstream task.
+
+        The downstream tasks stay PENDING (never READY), which is what prevents dispatch.
+        This method only writes a structured event so the Manager/UI can explain *why*
+        they are waiting, instead of showing an unexplained PENDING task.
+        """
+        downstream = self.dependents_of(task_id, transitive=True)
+        if not downstream:
+            return []
+        with self.db.transaction() as conn:
+            status = conn.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
+            self._event(
+                conn, "DEPENDENCY_BLOCKED", task_id=task_id,
+                upstream_status=status["status"] if status else None,
+                blocked_tasks=downstream, cause=cause,
+            )
+        return downstream

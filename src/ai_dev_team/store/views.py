@@ -170,6 +170,13 @@ class ViewStore:
             return [dict(r) for r in conn.execute(
                 "SELECT * FROM reviews WHERE task_id=? ORDER BY created_at, rowid", (task_id,))]
 
+    def latest_review(self, task_id: str) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM reviews WHERE task_id=? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
+            return dict(row) if row else None
+
     def record_merge(self, task_id: str, commit_sha: str) -> bool:
         """Idempotent: a duplicate completion event never merges twice (rule 7).
         Returns True if this call performed the merge record, False if already merged."""

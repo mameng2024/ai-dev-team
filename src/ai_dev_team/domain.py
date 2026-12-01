@@ -43,6 +43,11 @@ class TaskSpec(BaseModel):
     description: str
     acceptance_criteria: list[str] = Field(default_factory=list)
     dependencies: list[str] = Field(default_factory=list)
+    # How the listed dependencies gate this task. ``required`` means every dependency
+    # must be COMPLETED before it may run; ``optional`` records context but does not
+    # block dispatch. Per-dependency overrides live in ``dependency_types``.
+    dependency_policy: Literal["required", "optional"] = "required"
+    dependency_types: dict[str, str] = Field(default_factory=dict)
     required_capabilities: list[str] = Field(default_factory=list)
     owned_files: list[str] = Field(default_factory=list)
     required_symbols: list[str] = Field(default_factory=list)
@@ -54,6 +59,7 @@ class TaskSpec(BaseModel):
 class Claim(BaseModel):
     """A task leased to one worker; returned by TaskRepository.claim_next()."""
     execution_id: str
+    attempt_id: str | None = None
     task: TaskSpec
     worker_id: str
     model_id: str | None

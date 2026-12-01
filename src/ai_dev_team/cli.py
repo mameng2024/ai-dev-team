@@ -363,6 +363,7 @@ def run(project_id: str,
     reg = settings.registry()
     devs = [WorkerSpec(a.id, a.model) for a in reg.by_role("DEVELOPER")]
     on_testing = None
+    attempt_manager = None
     if dry_run:
         # Rehearse on a copy of the database: real task states never change.
         import tempfile
@@ -383,6 +384,7 @@ def run(project_id: str,
         from .executors.opencode import OpenCodeExecutor, probe
 
         wt = _worktrees(repo, project_id)
+        attempt_manager = _attempts(repo, project_id)
         caps = probe(settings.opencode_bin)
         if caps.error:
             print(f"[red]{caps.error}[/red]")
@@ -392,9 +394,17 @@ def run(project_id: str,
             auto_approve=reg.opencode.auto_approve, env=reg.key_env(),
             model_map=reg.opencode.model_map, caps=caps)
         def workspace_fn(claim):
+            # Verification-only tasks have no attempt; they read the legacy workspace.
             path = wt.ensure_task(claim.task.id)
             repo.set_worktree(claim.task.id, str(path), wt.branch_for(claim.task.id))
             return path
+
+        def review_workspace(task_id):
+            attempt = attempt_manager.latest(task_id)
+            if attempt and attempt.worktree_path:
+                return attempt.worktree_path
+            return wt.path_for(task_id)
+
         print(f"OpenCode {caps.version}; worktrees under {wt.root}; "
               f"integration branch {wt.integration_branch} (main is never touched)")
         if review is not False:
@@ -402,8 +412,10 @@ def run(project_id: str,
             from .pipeline import resume_stuck, review_then_merge
             from .tester import Tester
 
-            pipeline = _pipeline(settings, repo, wt.path_for, base_ref=wt.integration_branch)
-            merger = MergeQueue(repo, wt, Tester())
+            pipeline = _pipeline(settings, repo, review_workspace,
+                                 base_ref=wt.integration_branch,
+                                 attempt_manager=attempt_manager)
+            merger = MergeQueue(repo, wt, Tester(), attempt_manager=attempt_manager)
             for tid, st in resume_stuck(repo, project_id, pipeline, merger).items():
                 print(f"resumed {tid} -> {st}")
             on_testing = review_then_merge(pipeline, merger)
@@ -421,7 +433,7 @@ def run(project_id: str,
         max_concurrency=eff_concurrency,
         lease_seconds=reg.defaults.lease_seconds,
         timeout_seconds=settings.command_timeout_seconds, project_id=project_id,
-        task_ids=scope_ids)
+        task_ids=scope_ids, attempt_manager=attempt_manager)
     try:
         report = asyncio.run(sched.run_until_idle())
     finally:
@@ -460,13 +472,42 @@ def _worktrees(repo: TaskRepository, project_id: str):
     return WorktreeManager(Path(project["repo_path"]), project_id, project["default_branch"])
 
 
-def _pipeline(settings: Settings, repo: TaskRepository, workspace_fn, base_ref=None):
+def _attempts(repo: TaskRepository, project_id: str):
+    from .attempts import AttemptManager
+    from .baseline import GitBaselineManager
+    from .worktrees import WorktreeManager
+
+    project = repo.get_project(project_id)
+    if project is None:
+        raise typer.BadParameter(f"unknown project '{project_id}' (use project-add)")
+    wt = WorktreeManager(Path(project["repo_path"]), project_id,
+                         project["default_branch"])
+    baseline = GitBaselineManager(repo, Path(project["repo_path"]), project_id,
+                                  project["default_branch"], wt.integration_branch)
+    return AttemptManager(repo, wt, baseline)
+
+
+def _review_workspace(repo: TaskRepository, project_id: str):
+    attempts = _attempts(repo, project_id)
+
+    def workspace(task_id: str) -> Path:
+        attempt = attempts.latest(task_id)
+        if attempt and attempt.worktree_path:
+            return attempt.worktree_path
+        return attempts.wt.path_for(task_id)
+
+    return attempts, workspace
+
+
+def _pipeline(settings: Settings, repo: TaskRepository, workspace_fn, base_ref=None,
+              attempt_manager=None):
     from .pipeline import ReviewPipeline
     from .reviewer import Reviewer
     from .tester import Tester
 
     reviewer = Reviewer(settings.config_path.resolve())
-    return ReviewPipeline(repo, Tester(), reviewer, workspace_fn, base_ref=base_ref)
+    return ReviewPipeline(repo, Tester(), reviewer, workspace_fn, base_ref=base_ref,
+                          attempt_manager=attempt_manager)
 
 
 @app.command()
@@ -485,11 +526,14 @@ def review(task_id: str,
             from .merger import MergeQueue
             from .tester import Tester
 
-            wt = _worktrees(repo, project_id)
-            status = _pipeline(settings, repo, wt.path_for,
-                               base_ref=wt.integration_branch).process(task_id)
+            attempts, workspace = _review_workspace(repo, project_id)
+            wt = attempts.wt
+            status = _pipeline(settings, repo, workspace,
+                               base_ref=wt.integration_branch,
+                               attempt_manager=attempts).process(task_id)
             if status == TaskStatus.MERGE_QUEUED:
-                status = MergeQueue(repo, wt, Tester()).process(task_id)
+                status = MergeQueue(repo, wt, Tester(),
+                                    attempt_manager=attempts).process(task_id)
     except ValueError as exc:
         print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
@@ -511,8 +555,9 @@ def merge(project_id: str):
     from .tester import Tester
 
     _, repo = _repo()
-    wt = _worktrees(repo, project_id)
-    out = MergeQueue(repo, wt, Tester()).drain(project_id)
+    attempts = _attempts(repo, project_id)
+    out = MergeQueue(repo, attempts.wt, Tester(),
+                     attempt_manager=attempts).drain(project_id)
     for tid, st in out.items():
         print(f"{tid:<28} -> {st}")
     if not out:

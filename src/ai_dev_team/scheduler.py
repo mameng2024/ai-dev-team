@@ -18,13 +18,18 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .baseline import BaselineError
 from .contract import RequirementContract
 from .contract_verifier import is_verification_task, obsolete_reason
 from .domain import Claim, TaskSpec, TaskStatus
 from .errors import classify, describe, is_programming
 from .executors import CodeExecutor
+from .failures import FailureType, attempt_status_for_task, classify_execution
 from .repository import TaskRepository, TransitionError
 from .verification import VerificationResult, VerificationRunner
+
+if False:  # pragma: no cover - typing only, avoids a runtime import cycle
+    from .attempts import AttemptManager
 
 __all__ = ["DurableScheduler", "RunReport", "Scheduler", "WorkerSpec"]
 
@@ -75,7 +80,8 @@ class DurableScheduler:
                  poll_seconds: float = 0.2, on_testing: OnTesting | None = None,
                  project_id: str | None = None, routing: dict[str, str] | None = None,
                  task_ids: list[str] | None = None,
-                 verifier: VerificationRunner | None = None):
+                 verifier: VerificationRunner | None = None,
+                 attempt_manager: AttemptManager | None = None):
         if not workers:
             raise ValueError("at least one developer worker is required")
         self.repo = repo
@@ -94,6 +100,7 @@ class DurableScheduler:
         # project re-claims every old READY task, whose code is often already merged.
         self.task_ids = list(dict.fromkeys(task_ids)) if task_ids is not None else None
         self.verifier = verifier or VerificationRunner()
+        self.attempt_manager = attempt_manager
         self._active = 0      # executions currently holding a semaphore slot
         self._inflight = 0    # claims not yet fully handled (incl. post-execution pipeline)
         self._wakeup: asyncio.Condition | None = None
@@ -192,10 +199,14 @@ class DurableScheduler:
         heartbeat = asyncio.create_task(self._heartbeat(claim))
         call_id = None
         prompt = ""
+        attempt = None
+        attempt_failure: FailureType | None = None
+        final_commit: str | None = None
+        status = TaskStatus.FAILED
         try:
             self.repo.mark_running(claim)
-            workspace = self.workspace_fn(claim)
             if is_verification_task(claim.task):
+                workspace = self.workspace_fn(claim)
                 contract = self._contract_for(claim.task)
                 if claim.task.contract_refs and contract is None:
                     status = self.repo.fail_verification(
@@ -205,6 +216,15 @@ class DurableScheduler:
                         self.verifier.run, workspace, claim.task, contract)
                     status = self._finish_verification(claim, result)
             else:
+                # One attempt owns one worktree and one branch. The attempt records a
+                # full SHA baseline before a Developer is even started.
+                if self.attempt_manager is not None:
+                    attempt = self.attempt_manager.begin_claim(claim)
+                    workspace = attempt.worktree_path
+                    if workspace is None:  # defensive: open() always sets it
+                        raise BaselineError(f"{claim.task.id}: attempt has no worktree")
+                else:
+                    workspace = self.workspace_fn(claim)
                 # Never block a rework: the worktree may already contain the symbols
                 # from an earlier attempt, but the task still has fixes to make.
                 obsolete = (obsolete_reason(claim.task, workspace)
@@ -226,12 +246,30 @@ class DurableScheduler:
                         claim.model_id or self.model_for(claim.task, worker), worker.id,
                         **execute_kwargs)
                     ok = result.exit_code == 0 and not result.timed_out
+                    final_commit = result.commit_sha
                     self._record_call(claim, worker, result, ok, call_id)
                     call_id = None
                     status = self.repo.finish_execution(
                         claim, success=ok, exit_code=result.exit_code,
                         timed_out=result.timed_out, commit_sha=result.commit_sha,
                         error=None if ok else (result.stderr[-2000:] or "execution failed"))
+                    if status != TaskStatus.TESTING:
+                        attempt_failure = classify_execution(
+                            timed_out=result.timed_out, exit_code=result.exit_code,
+                            stderr=result.stderr)
+        except BaselineError as exc:
+            # A missing dependency commit or a broken baseline is not an implementation
+            # bug: do not send the Developer to edit business code, and do not burn a retry.
+            log.error("baseline error on %s: %s", claim.task.id, exc)
+            attempt_failure = FailureType.BASELINE_ERROR
+            self.report.fatal[claim.task.id] = {
+                "code": "BASELINE", "message": str(exc)[:500],
+                "hint": "检查上游任务是否已集成，以及基线是否包含依赖的 commit。"}
+            try:
+                self.repo.fail_execution_fatal(claim, f"[BASELINE] {exc}"[:2000])
+            except TransitionError:
+                pass
+            status = TaskStatus.BLOCKED
         except TransitionError as exc:
             log.warning("lease lost for %s: %s", claim.task.id, exc)
             status = TaskStatus(self.repo.status_of(claim.task.id))
@@ -240,12 +278,14 @@ class DurableScheduler:
             self._fail_call(claim, call_id, f"{type(exc).__name__}: {exc}",
                             input_text=prompt or "")
             code = classify(exc)
+            attempt_failure = classify_execution(exit_code=-1, stderr=str(exc))
             if is_programming(code):
                 # Retrying a TypeError/KeyError spends model calls and hides a real bug.
                 self.report.fatal[claim.task.id] = describe(exc)
                 self.repo.fail_execution_fatal(
                     claim, f"[{code}] {type(exc).__name__}: {exc}"[:2000])
-                return TaskStatus.BLOCKED
+                status = TaskStatus.BLOCKED
+                return status
             try:
                 status = self.repo.finish_execution(
                     claim, success=False, exit_code=-1, error=str(exc)[:2000])
@@ -255,6 +295,11 @@ class DurableScheduler:
             heartbeat.cancel()
             if call_id is not None:  # cancelled mid-run: never leave it "thinking"
                 self._fail_call(claim, call_id, "stopped", input_text=prompt or "")
+            if attempt is not None and self.attempt_manager is not None:
+                self.attempt_manager.finish(
+                    attempt, status=attempt_status_for_task(status.value),
+                    failure_type=attempt_failure.value if attempt_failure else None,
+                    final_commit=final_commit)
         return status
 
     def _finish_verification(self, claim: Claim,

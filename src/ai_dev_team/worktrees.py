@@ -172,6 +172,30 @@ class WorktreeManager:
     def path_for(self, task_id: str) -> Path:
         return self.root / safe_key(task_id)
 
+    # ----------------------------------------------------- per-attempt names
+    def path_for_attempt(self, task_id: str, attempt_id: str) -> Path:
+        """One worktree per attempt. ``_attempts`` keeps these separate from the
+        legacy single-worktree-per-task layout, so an old worktree can never contain
+        a new attempt directory (or be overwritten by one)."""
+        return self.root / "_attempts" / safe_key(task_id) / safe_key(attempt_id)
+
+    def branch_for_attempt(self, task_id: str, attempt_id: str) -> str:
+        return (f"aidt/{self.project}/{safe_key(task_id)}/"
+                f"{safe_key(attempt_id)}")
+
+    def ensure_attempt(self, task_id: str, attempt_id: str, base_commit: str) -> Path:
+        """Create/reuse one attempt worktree pinned to a full base commit.
+
+        An existing attempt is reused only when its branch and path still match;
+        a new attempt always gets a new path and a new branch.
+        """
+        if not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", base_commit or ""):
+            raise GitError(f"attempt base must be a full commit SHA, got {base_commit!r}")
+        if git(self.repo, "rev-parse", "--verify", base_commit, check=False).returncode != 0:
+            raise GitError(f"attempt base commit {base_commit} does not exist")
+        return self._ensure(self.path_for_attempt(task_id, attempt_id),
+                            self.branch_for_attempt(task_id, attempt_id), base_commit)
+
     def _guard(self, branch: str) -> None:
         if branch in PROTECTED or branch == self.default_branch or not branch.startswith("aidt/"):
             raise GitError(f"refusing to operate on protected branch '{branch}'")
@@ -179,6 +203,9 @@ class WorktreeManager:
     def _branch_exists(self, branch: str) -> bool:
         return git(self.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}",
                    check=False).returncode == 0
+
+    def branch_exists(self, branch: str) -> bool:
+        return self._branch_exists(branch)
 
     def _healthy(self, path: Path, branch: str) -> bool:
         if not path.is_dir():
@@ -239,10 +266,21 @@ class WorktreeManager:
     def commit_task(self, task_id: str, message: str) -> str:
         """Commit everything the Developer changed (build junk excluded). Also concludes a
         merge the Developer resolved. Returns HEAD."""
-        path = self.path_for(task_id)
-        self._guard(self.branch_for(task_id))
+        return self.commit_workspace(self.path_for(task_id), message,
+                                     branch=self.branch_for(task_id))
+
+    def commit_workspace(self, path: Path, message: str,
+                         branch: str | None = None) -> str:
+        """Commit a specific (attempt) worktree. ``branch`` is checked when given."""
+        if branch is not None:
+            self._guard(branch)
         with self.lock:
-            return self._commit_locked(path, message)
+            return self._commit_locked(Path(path), message)
+
+    def is_branch_merged(self, branch: str) -> bool:
+        self._guard(branch)
+        return git(self.repo, "merge-base", "--is-ancestor", branch,
+                   self.integration_branch, check=False).returncode == 0
 
     def _commit_locked(self, path: Path, message: str) -> str:
         raw = git(path, "status", "--porcelain", "-z", "-uall").stdout.split("\0")

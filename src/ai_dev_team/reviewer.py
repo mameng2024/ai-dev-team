@@ -196,6 +196,29 @@ class Reviewer:
         self.python = python
         self.verifier = verifier or ContractVerifier()
 
+    def preflight_git(self, workspace: Path, task: TaskSpec, attempt=None) -> dict:
+        """Reviewer's independent Git-state check.
+
+        The Reviewer must see the attempt's full base commit, unresolved conflicts and
+        untracked files outside the task's owned scope. Tracked modifications are
+        allowed: the merge queue commits them, so they are not a review failure.
+        """
+        from .baseline import is_full_sha
+        from .gates import git_state
+
+        problems: list[str] = []
+        if attempt is not None and not is_full_sha(attempt.base_commit):
+            problems.append(f"attempt {attempt.id} has no full base commit")
+        state = git_state(workspace, task.owned_files)
+        if state["error"]:
+            problems.append(f"cannot read Git state: {state['error']}")
+        if state["conflicts"]:
+            problems.append("unresolved conflicts: " + ", ".join(state["conflicts"]))
+        if state["outside_scope"]:
+            problems.append("untracked files outside owned files: "
+                            + ", ".join(state["outside_scope"]))
+        return {"passed": not problems, "problems": problems, "state": state}
+
     def preflight(self, workspace: Path, task: TaskSpec,
                   contract: RequirementContract, *,
                   diff_files: list[str] | None = None,

@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # Columns added after v0.1.0, applied to existing databases by `initialize()`.
 MIGRATIONS_V2 = [
@@ -28,6 +28,11 @@ MIGRATIONS_V2 = [
     ("acceptances", "run_id", "TEXT"),
     # v8: large model-call bodies are stored as gzip files; the row keeps a preview.
     ("model_calls", "payload_ref", "TEXT"),
+    # v9: dependency typing; per-attempt Git baseline; integration/review evidence.
+    ("task_dependencies", "dependency_type", "TEXT NOT NULL DEFAULT 'required'"),
+    ("task_dependencies", "created_at", "TEXT"),
+    ("executions", "attempt_id", "TEXT"),
+    ("reviews", "gate_json", "TEXT NOT NULL DEFAULT '{}'"),
 ]
 
 SCHEMA = """
@@ -82,13 +87,57 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE TABLE IF NOT EXISTS task_dependencies (
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     depends_on_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    dependency_type TEXT NOT NULL DEFAULT 'required',
+    created_at TEXT,
     PRIMARY KEY(task_id, depends_on_task_id),
     CHECK(task_id <> depends_on_task_id)
 );
 
+-- v9: one row per execution attempt. The task is long-lived; an attempt owns one
+-- worktree, one branch and one immutable base commit.
+CREATE TABLE IF NOT EXISTS task_attempts (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    attempt_no INTEGER NOT NULL CHECK(attempt_no >= 1),
+    base_commit TEXT NOT NULL,
+    base_branch TEXT NOT NULL,
+    base_integration_commit TEXT NOT NULL,
+    dependency_commits_json TEXT NOT NULL DEFAULT '[]',
+    worktree_path TEXT,
+    branch_name TEXT,
+    reason TEXT,
+    status TEXT NOT NULL DEFAULT 'CREATED'
+        CHECK(status IN ('CREATED','RUNNING','TESTING','REVIEWING',
+                         'SUCCEEDED','FAILED','ABANDONED')),
+    failure_type TEXT,
+    final_commit TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at TEXT,
+    finished_at TEXT,
+    UNIQUE(task_id, attempt_no)
+);
+CREATE INDEX IF NOT EXISTS idx_attempts_task ON task_attempts(task_id, attempt_no);
+
+-- v9: one explicit record per merge into the integration branch.
+CREATE TABLE IF NOT EXISTS integration_records (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    attempt_id TEXT REFERENCES task_attempts(id),
+    source_commit TEXT NOT NULL,
+    integration_before TEXT NOT NULL,
+    integration_after TEXT NOT NULL,
+    merged_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    status TEXT NOT NULL DEFAULT 'MERGED'
+        CHECK(status IN ('MERGED','FAILED','REVERTED'))
+);
+CREATE INDEX IF NOT EXISTS idx_integration_project
+    ON integration_records(project_id, merged_at);
+
 CREATE TABLE IF NOT EXISTS executions (
     id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL REFERENCES tasks(id),
+    attempt_id TEXT,
     run_id TEXT,
     worker_id TEXT NOT NULL REFERENCES agents(id),
     model_id TEXT,
@@ -103,6 +152,8 @@ CREATE TABLE IF NOT EXISTS executions (
         CHECK(status IN ('ACTIVE','SUCCEEDED','FAILED','ABANDONED'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_exec_attempt ON executions(attempt_id);
+
 CREATE TABLE IF NOT EXISTS reviews (
     id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL REFERENCES tasks(id),
@@ -112,6 +163,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     reviewer_model TEXT NOT NULL,
     findings_json TEXT NOT NULL DEFAULT '[]',
     required_fixes_json TEXT NOT NULL DEFAULT '[]',
+    gate_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -27,12 +27,21 @@ log = logging.getLogger(__name__)
 
 class MergeQueue:
     def __init__(self, repo: TaskRepository, worktrees: WorktreeManager, tester: Tester,
-                 cleanup: bool = True):
+                 cleanup: bool = True, attempt_manager=None):
         self.repo = repo
         self.wt = worktrees
         self.tester = tester
         self.cleanup = cleanup
+        self.attempt_manager = attempt_manager
         self._lock = threading.Lock()          # one merge at a time, across threads
+
+    def _workspace_ref(self, task_id: str) -> tuple[Path, str]:
+        """The attempt worktree/branch when attempts are enabled, else the legacy one."""
+        if self.attempt_manager is not None:
+            attempt = self.attempt_manager.latest(task_id)
+            if attempt and attempt.worktree_path and attempt.branch_name:
+                return attempt.worktree_path, attempt.branch_name
+        return self.wt.path_for(task_id), self.wt.branch_for(task_id)
 
     async def __call__(self, task_id: str) -> TaskStatus:
         return await asyncio.to_thread(self.process, task_id)
@@ -83,18 +92,28 @@ class MergeQueue:
                 return status
             integ = self.wt.ensure_integration()
             self._clean_integration(integ)
-            head_task = self.wt.commit_task(task_id, f"{task_id}: reviewed changes")
-            if self.wt.is_merged(task_id):
+            path, branch = self._workspace_ref(task_id)
+            attempt = (self.attempt_manager.latest(task_id)
+                       if self.attempt_manager is not None else None)
+            if attempt is not None:
+                gate = self._integration_gate(task_id, attempt, path)
+                self.repo.add_artifact(task_id, "INTEGRATION_GATE", gate.as_dict())
+                if not gate.ok:
+                    log.info("%s: integration gate refused the merge: %s",
+                             task_id, gate.reasons())
+                    return self.repo.merge_failed(task_id, gate.reasons())
+            head_task = self.wt.commit_workspace(path, f"{task_id}: reviewed changes",
+                                                 branch=branch)
+            if self.wt.is_branch_merged(branch):
                 return self._complete(task_id, git(integ, "rev-parse", "HEAD").stdout.strip())
             before = git(integ, "rev-parse", "HEAD").stdout.strip()
             m = git(integ, "merge", "--no-ff", "--no-edit", "-m",
-                    f"Merge {task_id} ({head_task[:10]})", self.wt.branch_for(task_id),
-                    check=False)
+                    f"Merge {task_id} ({head_task[:10]})", branch, check=False)
             if m.returncode != 0:
                 files = self._conflicts(integ)
                 git(integ, "merge", "--abort", check=False)
                 git(integ, "reset", "--hard", before, check=False)
-                return self._conflict_rework(task_id, files)
+                return self._conflict_rework(task_id, files, path, branch)
             report = self.tester.run_checks(integ)
             self.repo.add_artifact(task_id, "REGRESSION_REPORT", report.model_dump())
             if not report.passed:
@@ -105,12 +124,42 @@ class MergeQueue:
                      "Make it pass together with the latest integration code."),
                     *report.failures()])
             sha = git(integ, "rev-parse", "HEAD").stdout.strip()
-            return self._complete(task_id, sha)
+            return self._complete(task_id, sha, before=before)
 
     # ---------------------------------------------------------------- helpers
-    def _complete(self, task_id: str, sha: str) -> TaskStatus:
+    def _integration_gate(self, task_id: str, attempt, path: Path):
+        from .gates import IntegrationGate
+        from .gitdiff import collect_diff
+        from .tester import TestReport
+
+        artifact = self.repo.latest_artifact(task_id, "TEST_REPORT")
+        report = None
+        if artifact:
+            try:
+                report = TestReport.model_validate(artifact["metadata"])
+            except ValueError:
+                report = None
+        diff = collect_diff(path, attempt.base_commit)
+        return IntegrationGate().evaluate(
+            self.repo, task_id, attempt=attempt, workspace=path,
+            test_report=report, diff=diff, worktrees=self.wt)
+
+    def _complete(self, task_id: str, sha: str, before: str | None = None) -> TaskStatus:
         self.repo.record_merge(task_id, sha)
-        if self.cleanup:
+        attempt = (self.attempt_manager.latest(task_id)
+                   if self.attempt_manager is not None else None)
+        if attempt is not None:
+            self.attempt_manager.finish(attempt, status="SUCCEEDED", final_commit=sha)
+            if before:
+                from .gates import IntegrationManager
+
+                IntegrationManager(self.repo).record(
+                    self.repo.get_task(task_id)["project_id"], task_id,
+                    attempt=attempt, source_commit=sha,
+                    integration_before=before, integration_after=sha)
+        # Attempt worktrees are evidence: keep them. Legacy task worktrees keep the
+        # previous cleanup behaviour.
+        if self.cleanup and attempt is None:
             try:
                 self.wt.remove_task(task_id)
             except GitError as exc:  # cleanup failure never undoes a merge
@@ -133,8 +182,11 @@ class MergeQueue:
         out = git(cwd, "diff", "--name-only", "--diff-filter=U", check=False).stdout
         return [f for f in out.splitlines() if f]
 
-    def _conflict_rework(self, task_id: str, files: list[str]) -> TaskStatus:
-        task_path = self.wt.path_for(task_id)
+    def _conflict_rework(self, task_id: str, files: list[str],
+                         task_path: Path | None = None,
+                         branch: str | None = None) -> TaskStatus:
+        task_path = task_path or self.wt.path_for(task_id)
+        branch = branch or self.wt.branch_for(task_id)
         # Bring integration into the task branch; leave conflict markers for the Developer.
         with self.wt.lock:
             r = git(task_path, "merge", "--no-ff", "--no-edit", self.wt.integration_branch,

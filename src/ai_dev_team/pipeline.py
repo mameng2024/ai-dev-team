@@ -10,9 +10,12 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
+from .baseline import Baseline, BaselineError
 from .contract import RequirementContract
 from .domain import TaskStatus
+from .failures import FailureType, classify_test_output
 from .gitdiff import collect_diff
+from .pretest import PreTestReport, PreTestValidator
 from .repository import TaskRepository
 from .reviewer import Reviewer, build_input
 from .tester import Tester
@@ -31,7 +34,8 @@ def _transient_text(text: str) -> bool:
 class ReviewPipeline:
     def __init__(self, repo: TaskRepository, tester: Tester, reviewer: Reviewer,
                  workspace_fn: Callable[[str], Path], base_ref: str | None = None,
-                 review_attempts: int = 2, review_pause_s: float = 60.0, sleep=None):
+                 review_attempts: int = 2, review_pause_s: float = 60.0, sleep=None,
+                 attempt_manager=None, pretest_validator: PreTestValidator | None = None):
         import time
         self.review_attempts = max(1, review_attempts)
         self.review_pause_s = review_pause_s
@@ -41,6 +45,9 @@ class ReviewPipeline:
         self.reviewer = reviewer
         self.workspace_fn = workspace_fn
         self.base_ref = base_ref
+        self.attempt_manager = attempt_manager
+        self.pretest = pretest_validator or PreTestValidator(
+            getattr(attempt_manager, "baseline", None))
 
     async def __call__(self, task_id: str) -> TaskStatus:
         return await asyncio.to_thread(self.process, task_id)
@@ -52,10 +59,33 @@ class ReviewPipeline:
         if status != TaskStatus.TESTING:
             raise ValueError(f"{task_id} is {status}, expected TESTING or REVIEWING")
         ws = self.workspace_fn(task_id)
+        pre = self._pretest(task_id, ws)
+        if pre is not None:
+            self.repo.add_artifact(task_id, "PRETEST_REPORT", pre.as_dict())
+            if not pre.ok:
+                log.info("%s: pre-test validation failed (%s)", task_id, pre.failure_type)
+                self._set_attempt(task_id, "FAILED", getattr(pre.failure_type, "value", None))
+                if pre.failure_type in (FailureType.BASELINE_ERROR,
+                                        FailureType.DEPENDENCY_ERROR):
+                    return self.repo.fail_dependency(
+                        task_id, pre.problems, failure_type=pre.failure_type.value,
+                        source="基线校验")
+                return self.repo.fail_tests(task_id, pre.problems, source="前置校验",
+                                            reason="pre-test validation failed")
         report = self.tester.run_checks(ws)
         self.repo.add_artifact(task_id, "TEST_REPORT", report.model_dump())
         if not report.passed:
-            log.info("%s: tests failed -> rework", task_id)
+            failure_type = classify_test_output(self._test_tail(report))
+            self.repo.add_artifact(task_id, "FAILURE_CLASSIFICATION", {
+                "failure_type": failure_type.value,
+                "fixes": report.failures()[:20],
+            })
+            log.info("%s: tests failed (%s)", task_id, failure_type.value)
+            self._set_attempt(task_id, "FAILED", failure_type.value)
+            if failure_type in (FailureType.BASELINE_ERROR, FailureType.DEPENDENCY_ERROR):
+                return self.repo.fail_dependency(
+                    task_id, report.failures(),
+                    failure_type=failure_type.value, source="测试基线校验")
             return self.repo.fail_tests(task_id, report.failures())
         diff = collect_diff(ws, self._base(task_id))
         markers = diff.conflict_markers
@@ -70,7 +100,46 @@ class ReviewPipeline:
                  "或误以为任务已完成——请真正动手写代码）")],
                 source="空改动", reason="empty diff")
         self.repo.start_review(task_id)
+        self._set_attempt(task_id, "REVIEWING")
         return self._review(task_id, report=report, diff=diff)
+
+    def _set_attempt(self, task_id: str, status: str,
+                     failure_type: str | None = None) -> None:
+        if self.attempt_manager is None:
+            return
+        attempt = self.attempt_manager.latest(task_id)
+        if attempt is not None:
+            self.attempt_manager.finish(attempt, status=status,
+                                        failure_type=failure_type)
+
+    def _pretest(self, task_id: str, workspace: Path) -> PreTestReport | None:
+        """Baseline/import/symbol checks before the test command. Best effort only:
+        a missing Git repository in a unit test must not crash the pipeline."""
+        baseline = None
+        attempt = (self.attempt_manager.latest(task_id)
+                   if self.attempt_manager is not None else None)
+        if attempt is not None:
+            baseline = Baseline(task_id=task_id, base_commit=attempt.base_commit,
+                                base_branch=attempt.base_branch,
+                                base_integration_commit=attempt.base_integration_commit,
+                                dependency_commits=attempt.dependency_commits)
+        elif getattr(self, "pretest", None) is not None and self.pretest.baseline is not None:
+            try:
+                baseline = self.pretest.baseline.resolve(task_id)
+            except (BaselineError, KeyError):
+                baseline = None
+        task = self.repo.task_spec(task_id)
+        try:
+            return self.pretest.validate(
+                Path(workspace), task, baseline,
+                expected_branch=attempt.branch_name if attempt else None)
+        except Exception as exc:  # noqa: BLE001 - validation must never block on its own bug
+            log.warning("%s: pre-test validator error: %s", task_id, exc)
+            return None
+
+    @staticmethod
+    def _test_tail(report) -> str:
+        return "\n".join(c.output_tail for c in report.commands if c.exit_code != 0)
 
     def _review(self, task_id: str, report=None, diff=None) -> TaskStatus:
         """Reviewer stage: deterministic preflight first, then the Reviewer LLM."""
@@ -78,6 +147,15 @@ class ReviewPipeline:
         report = report or self.tester.run_checks(ws)
         diff = diff or collect_diff(ws, self._base(task_id))
         task = self.repo.task_spec(task_id)
+        attempt = (self.attempt_manager.latest(task_id)
+                   if self.attempt_manager is not None else None)
+        if attempt is not None:
+            git_check = self.reviewer.preflight_git(ws, task, attempt)
+            self.repo.add_artifact(task_id, "GIT_PREFLIGHT", git_check)
+            if not git_check["passed"]:
+                log.info("%s: reviewer Git preflight failed -> rework", task_id)
+                return self.repo.fail_review(task_id, git_check["problems"],
+                                             source="Reviewer · Git 状态")
         contract_data = self.repo.contract_for_task(task_id)
         contract = RequirementContract.model_validate(contract_data) if contract_data else None
         contract_report = None
@@ -119,7 +197,10 @@ class ReviewPipeline:
         self.repo.add_artifact(task_id, "DIFF_STATS", {
             "head": diff.head_sha, "files": [f.model_dump() for f in diff.files],
             "truncated": diff.truncated}, commit_sha=diff.head_sha)
-        return self.repo.apply_review(result, execution["id"] if execution else None)
+        status = self.repo.apply_review(result, execution["id"] if execution else None)
+        if result.verdict != "PASS":
+            self._set_attempt(task_id, "FAILED", FailureType.REVIEWER_REJECTION.value)
+        return status
 
     LIVE_NOTE = ("（审核在独立进程中进行，没有数据库访问；结束后这条占位记录会被替换成"
                  "审核模型每次调用的完整输入和输出）")
@@ -159,6 +240,12 @@ class ReviewPipeline:
             return None
 
     def _base(self, task_id: str) -> str:
+        # Attempt worktrees are pinned to a commit, not to a branch that may not exist
+        # yet (the integration branch is created by the first merge).
+        if self.attempt_manager is not None:
+            attempt = self.attempt_manager.latest(task_id)
+            if attempt is not None:
+                return attempt.base_commit
         if self.base_ref:
             return self.base_ref
         project = self.repo.get_project(self.repo.get_task(task_id)["project_id"])

@@ -146,6 +146,26 @@ class ReviewStore:
                         cause="verification failed")
             return S.BLOCKED
 
+    def fail_dependency(self, task_id: str, failures: list[str], *,
+                        failure_type: str = "dependency_error",
+                        source: str = "基线/依赖错误") -> TaskStatus:
+        """A missing dependency/baseline must not consume a Developer rework.
+
+        TESTING -> FAILED -> BLOCKED, with the classified type in ``last_error`` and a
+        MANAGER_REPLAN event. The Manager (or a new plan) fixes the baseline; the
+        Developer is not asked to edit business code for a missing module.
+        """
+        message = "; ".join(failures)[:2000] or failure_type
+        with self.db.transaction() as conn:
+            self._transition(conn, task_id, S.FAILED, expected=S.TESTING,
+                             reason=f"{source}: {failure_type}",
+                             extra_sql=", last_error=?", extra_params=(message,))
+            self._transition(conn, task_id, S.BLOCKED,
+                             reason=f"{source} requires a baseline fix")
+            self._event(conn, "MANAGER_REPLAN", task_id=task_id,
+                        cause=failure_type, failures=failures[:20])
+        return S.BLOCKED
+
     def fail_tests(self, task_id: str, failures: list[str], *, source: str = "测试未通过",
                    reason: str = "tests failed") -> TaskStatus:
         """Test gate failed: TESTING -> REWORK -> READY (with failures as fixes) or BLOCKED.
