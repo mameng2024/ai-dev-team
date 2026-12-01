@@ -401,6 +401,14 @@ const EDGE_COLOR = {"manager>architect":"#8e44ef","architect>developer":"#2f5bea
   "reviewer>developer":"#c62828","reviewer>manager":"#1f8a4c"};
 let flowData = null;
 function flowSecs(s){ return s==null ? "" : s<60 ? `${s} 秒` : `${Math.floor(s/60)} 分 ${s%60} 秒`; }
+function relAgo(iso){
+  if(!iso) return "";
+  const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
+  if(s < 45) return "刚刚";
+  if(s < 3600) return `${Math.max(1, Math.floor(s/60))} 分钟前`;
+  if(s < 86400) return `${Math.floor(s/3600)} 小时前`;
+  return new Date(iso).toLocaleDateString("zh-CN",{month:"numeric", day:"numeric"});
+}
 function shortModel(m){ return (m||"").replace(/^openrouter\//,""); }
 function renderAgents(d){
   const curProj = ov?.projects?.find(x=>x.id===current);
@@ -408,14 +416,30 @@ function renderAgents(d){
   for(const r of ["manager","architect","developer","reviewer"]){
     const info = d.roles[r] || {}, box = $("ag-"+r);
     const isBlocked = r==="developer" && hasBlocked && !info.thinking;
+    const isDone = !info.thinking && !isBlocked && !!info.last_done;
     box.classList.toggle("thinking", !!info.thinking);
     box.classList.toggle("blocked", isBlocked);
-    let state = info.thinking ? `思考中 ${flowSecs(info.elapsed_s)}` : (isBlocked ? "存在阻塞任务" : "空闲");
+    box.classList.toggle("done", isDone);
+    let state = info.thinking ? `思考中 ${flowSecs(info.elapsed_s)}`
+      : isBlocked ? "存在阻塞任务"
+      : isDone ? (info.last_done.status === "OK" ? "✓ 已完成" : "上次未成功")
+      : "尚未开始";
     if(r==="developer" && info.count>1) state = `${info.count} 个在开发`;
     const st = box.querySelector(".state"); st.textContent = state; st.title = state;
     const t = box.querySelector(".task");
     t.textContent = info.thinking ? (info.activity || info.task_title || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中"))) : "当前没有任务";
     t.title = t.textContent;
+    const ld = box.querySelector(".lastdone");
+    if(ld){
+      const done = info.last_done;
+      if(done && !info.thinking){
+        const when = new Date(done.finished_at).toLocaleTimeString("zh-CN",{hour12:false, hour:"2-digit", minute:"2-digit"});
+        const what = done.task_title || (done.task_id ? "任务 " + done.task_id.split(":").pop() : "");
+        const dur = done.duration_ms != null ? flowSecs(Math.round(done.duration_ms/1000)) : "";
+        ld.textContent = `上次 ${when}${what ? " · " + what : ""}${dur ? " · 用时 " + dur : ""}`;
+        ld.title = ld.textContent;
+      } else { ld.textContent = ""; ld.title = ""; }
+    }
     if(r==="developer"){
       const b = box.querySelector(".badges"); b.innerHTML = "";
       for(const a of info.active||[]) b.append(el("span",{title:(a.model||"")+(a.task_title?" · "+a.task_title:(a.task_id?" · "+a.task_id:""))}, `${a.id}${a.task_title?" · "+a.task_title:(a.task_id?" · "+a.task_id.split(":").pop():"")}`));
@@ -470,7 +494,13 @@ function renderEdges(d){
     if(p.hideNarrow && flow.offsetWidth < 320) continue;
     const txt = mk("text",{x:p.lx, y:p.ly, "text-anchor":p.anchor, class:"elabel"+(e.active?" on":"")});
     if(e.active) txt.style.fill = color;
-    txt.textContent = e.label; g.append(txt);
+    txt.textContent = e.label;
+    if(!e.active && e.last_at){  // keep the last handoff time visible after the glow fades
+      const ts = mk("tspan",{class:"etime", dx:"4"});
+      ts.textContent = relAgo(e.last_at);
+      txt.append(ts);
+    }
+    g.append(txt);
   }
 }
 function renderFlow(d){ if(!d) return; flowData = d; renderAgents(d); renderEdges(d); }

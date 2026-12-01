@@ -54,13 +54,13 @@
   <div class="col mid">
     <div class="card" id="flowCard">
       <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
-        <span class="flowlegend"><span><i class="ring"></i>执行中</span><span><i class="act"></i>交接中</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span></div>
+        <span class="flowlegend"><span><i class="ring"></i>执行中</span><span><i class="done"></i>已完成</span><span><i class="act"></i>交接中</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span></div>
       <div class="flow" id="flow">
         <svg id="flowSvg" aria-hidden="true"><defs></defs><g id="flowEdges"></g></svg>
-        <div class="agent" id="ag-manager"><div class="body"><div class="name" data-role="manager">经理 <small>Manager</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
-        <div class="agent" id="ag-architect"><div class="body"><div class="name" data-role="architect">架构师 <small>Architect</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
-        <div class="agent" id="ag-reviewer"><div class="body"><div class="name" data-role="reviewer">审核 <small>Reviewer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div></div></div>
-        <div class="agent" id="ag-developer"><div class="body"><div class="name" data-role="developer">开发 <small>Developer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="badges"></div></div></div>
+        <div class="agent" id="ag-manager"><div class="body"><div class="name" data-role="manager">经理 <small>Manager</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div></div></div>
+        <div class="agent" id="ag-architect"><div class="body"><div class="name" data-role="architect">架构师 <small>Architect</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div></div></div>
+        <div class="agent" id="ag-reviewer"><div class="body"><div class="name" data-role="reviewer">审核 <small>Reviewer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div></div></div>
+        <div class="agent" id="ag-developer"><div class="body"><div class="name" data-role="developer">开发 <small>Developer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div><div class="badges"></div></div></div>
       </div>
     </div>
     <div class="col" id="detail"></div>

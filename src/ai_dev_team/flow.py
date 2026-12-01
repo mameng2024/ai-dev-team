@@ -9,6 +9,10 @@ Read-only and cheap (a few indexed queries), so the page can poll it every ~1.5 
 - An edge is *active* when its handoff happened within the last ``window_s`` seconds
   (task transitions and plan/acceptance events in ``events``), or while the receiving
   role is working on that handoff (Architect planning, Reviewer reviewing).
+- Each role also carries ``last_done`` (its most recent finished call: when, which
+  task, how long, which outcome) and each edge its ``last_at``, so a stage that ran
+  while nobody was watching still shows where the flow got to. All of it is derived
+  from the database on every poll — nothing is kept in the page.
 
 All Developer agents (developer-a, developer-b, ...) collapse into one ``developer`` block.
 """
@@ -91,7 +95,7 @@ def empty_flow(note: str | None = None) -> dict:
     out = {"window_s": WINDOW_S,
            "roles": {r: {"thinking": False, "model": None, "task_id": None,
                          "task_title": None, "since": None,
-                         "elapsed_s": None} for r in ROLES},
+                         "elapsed_s": None, "last_done": None} for r in ROLES},
            "edges": [{"from": f, "to": t, "label": lbl, "active": False, "last_at": None,
                       "age_s": None} for f, t, lbl in EDGES]}
     out["roles"]["developer"].update(count=0, active=[])
@@ -130,6 +134,22 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
         r = role_of(c["role"], c["kind"], role_map)
         if r and c["model"]:
             roles[r]["model"] = c["model"]
+
+    # Last finished call per role: the persistent "what happened last" an idle
+    # role keeps showing (when it finished, on which task, how long it took).
+    # Derived from model_calls on every poll, so it survives page reloads and
+    # app restarts; ``recent`` is newest first, so the first hit per role wins.
+    for c in recent:
+        r = role_of(c["role"], c["kind"], role_map)
+        if r and roles[r]["last_done"] is None and c["finished_at"]:
+            roles[r]["last_done"] = {
+                "status": c["status"], "model": c["model"],
+                "task_id": c["task_id"], "task_title": c["task_title"],
+                "finished_at": _iso(c["finished_at"]),
+                "age_s": (None if c["finished_age_s"] is None
+                          else max(0, int(c["finished_age_s"]))),
+                "duration_ms": c["duration_ms"],
+            }
 
     # Thinking: RUNNING calls that are not stale.
     stale = TaskRepository.STALE_RUNNING_S
@@ -217,8 +237,10 @@ def _read(conn: sqlite3.Connection, project_id: str | None):
             WHERE c.status='RUNNING' {pc} ORDER BY c.id""", pp)]
     recent = [dict(r) for r in conn.execute(
         f"""SELECT c.role, c.kind, c.model, c.task_id, c.status, c.created_at,
-            c.finished_at, {AGE.format(col='c.finished_at')} AS finished_age_s
-            FROM model_calls c WHERE c.status<>'RUNNING' {pc}
+            c.finished_at, c.duration_ms, t.title AS task_title,
+            {AGE.format(col='c.finished_at')} AS finished_age_s
+            FROM model_calls c LEFT JOIN tasks t ON t.id = c.task_id
+            WHERE c.status<>'RUNNING' {pc}
             ORDER BY c.id DESC LIMIT 200""", pp)]
     if project_id:
         ev_where, ev_params = "WHERE e.project_id=? OR t.project_id=?", (project_id, project_id)

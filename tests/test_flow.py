@@ -137,6 +137,23 @@ def test_executor_crash_closes_the_running_row(repo):
     assert calls and all(c["status"] == "FAILED" for c in calls)
 
 
+def test_flow_last_done_survives_after_the_call_ends(repo):
+    repo.record_call(role="architect", kind="llm", model="arch-model", status="OK",
+                     project_id="p1", duration_ms=2500)
+    f = flow_state(repo.db.path, "p1")
+    done = f["roles"]["architect"]["last_done"]
+    assert done["status"] == "OK" and done["model"] == "arch-model"
+    assert done["finished_at"].endswith("Z") and done["duration_ms"] == 2500
+    assert done["age_s"] is not None and done["age_s"] < 60
+    assert f["roles"]["architect"]["thinking"] is False
+    assert f["roles"]["manager"]["last_done"] is None  # never called: no history
+    task(repo)
+    repo.record_call(role="developer-a", kind="opencode", model="d", status="FAILED",
+                     task_id="p1:T1", project_id="p1")
+    dev = flow_state(repo.db.path, "p1")["roles"]["developer"]["last_done"]
+    assert dev["status"] == "FAILED" and dev["task_title"] == "t"
+
+
 def test_flow_edges_from_recent_transitions(repo):
     task(repo)
     repo.promote_ready()  # PENDING -> READY: Architect hands the task to the Developers
