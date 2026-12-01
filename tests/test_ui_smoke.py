@@ -35,7 +35,8 @@ def _launch(p):
             pytest.skip(f"Chrome/Chromium unavailable: {exc}")
 
 
-def _server(tmp_path, *, project: bool, plan: bool = False, completed: bool = False):
+def _server(tmp_path, *, project: bool, plan: bool = False, completed: bool = False,
+            hub=None):
     tmp_path.mkdir(parents=True, exist_ok=True)
     cfg = tmp_path / "agents.yaml"
     shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
@@ -62,7 +63,8 @@ def _server(tmp_path, *, project: bool, plan: bool = False, completed: bool = Fa
         if completed:
             with repo.db.transaction() as conn:
                 conn.execute("UPDATE tasks SET status='COMPLETED' WHERE id='p1:T1'")
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, TOKEN, db.path))
+    srv = ThreadingHTTPServer(("127.0.0.1", 0),
+                              make_handler(cfg, TOKEN, db.path, hub=hub))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, f"http://127.0.0.1:{srv.server_port}"
 
@@ -340,7 +342,8 @@ def test_dashboard_preserves_details_and_traps_callbox_focus(tmp_path):
             page.locator("#tasks tr.click").first.click()
             page.wait_for_function("document.getElementById('callFilter').textContent.includes('p1:T1')")
             page.evaluate("selectRun('missing-run')")
-            page.wait_for_function("document.getElementById('callFilter').textContent === ''")
+            page.wait_for_function(
+                "document.getElementById('callFilter').textContent.includes('全部历史')")
             # Verify openCall modal focus trap with #callIn/#callOut keyboard focusability.
             page.evaluate("""() => {
                 document.getElementById('callTitle').textContent = 'test';
@@ -355,6 +358,64 @@ def test_dashboard_preserves_details_and_traps_callbox_focus(tmp_path):
             page.keyboard.press("Escape")
             assert page.evaluate("!document.getElementById('callBox').classList.contains('on')")
             assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_call_log_keeps_history_across_runs(tmp_path):
+    """The call log is a complete project history, not only the selected run."""
+    from ai_dev_team.db import Database
+    from ai_dev_team.repository import TaskRepository
+
+    base = tmp_path / "calls"
+    srv, url = _server(base, project=True)
+    db = Database(base / "ui.sqlite3")
+    old = TaskRepository(db, run_id="an-older-run")
+    old.record_call(role="manager", kind="llm", model="old-manager-model", status="OK",
+                    project_id="p1", input_text="PLAN", output_text="PLANNED")
+    with db.transaction() as conn:
+        conn.execute("UPDATE model_calls SET created_at='2020-01-01 00:00:00' "
+                     "WHERE model='old-manager-model'")
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            page.goto(f"{url}/dashboard?token={TOKEN}")
+            page.wait_for_function(
+                "document.getElementById('calls').innerText.includes('经理 Manager')")
+            assert "old-manager-model" in page.locator("#calls").inner_text()
+            assert "全部历史" in page.locator("#callFilter").inner_text()
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_team_view_polls_without_sse_or_running_job(tmp_path):
+    """A CLI run may start while SSE is connected; the team view must still update."""
+    from ai_dev_team.db import Database
+    from ai_dev_team.event_hub import EventHub
+    from ai_dev_team.repository import TaskRepository
+
+    base = tmp_path / "flow"
+    hub = EventHub(None)  # an SSE connection that never delivers a data event
+    srv, url = _server(base, project=True, hub=hub)
+    db = Database(base / "ui.sqlite3")
+    repo = TaskRepository(db)
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            page.goto(f"{url}/?token={TOKEN}")
+            page.wait_for_selector("#projects .proj")
+            page.wait_for_timeout(1200)  # let EventSource connect and sseOpen become true
+            repo.start_call(role="architect", kind="llm", model="arch",
+                            project_id="p1", input_text="PLAN")
+            page.wait_for_function(
+                "document.querySelector('#ag-architect .state').innerText.includes('思考中')",
+                timeout=6000)
             browser.close()
     finally:
         srv.shutdown()

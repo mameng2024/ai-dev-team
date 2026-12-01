@@ -127,7 +127,7 @@ class CallStore:
                 params = (project_id,)
             return conn.execute(q, params).rowcount
     def model_calls(self, project_id: str | None = None, task_id: str | None = None,
-                    limit: int = 100, since: str | None = None,
+                    limit: int = 500, since: str | None = None,
                     until: str | None = None, run_id: str | None = None) -> list[dict]:
         """Newest first, without the full texts (a short preview of each). A RUNNING call
         whose process died long ago is reported as STALE."""

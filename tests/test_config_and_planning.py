@@ -71,6 +71,39 @@ def test_planner_rejects_renamed_contract_path_and_symbol(tmp_path):
     assert "textstats/readability.py" in llm.calls[1][1]
 
 
+def test_planner_architect_sees_repository_inventory_without_named_files(tmp_path):
+    """calc-demo regression: a request that names no file must still see calc/ops.py."""
+    (tmp_path / "calc").mkdir()
+    (tmp_path / "calc" / "__init__.py").write_text("")
+    (tmp_path / "calc" / "ops.py").write_text(
+        "def subtract(a, b):\n    return a - b\n\n"
+        "def multiply(a, b):\n    return a * b\n")
+    request = "给项目新增 add(a, b)、divide(a, b)、power(a, b) 三个函数"
+    graph = TaskGraph(tasks=[T("A", files=["calc/ops.py"],
+                               crit=("add divide power exist",))])
+    llm = FakeLLM([graph])
+    state = Planner(llm, max_attempts=2, project_root=tmp_path).run(request)
+    assert not state["problems"]
+    manager_prompt = llm.calls[0][1]
+    assert "Existing repository inventory" in manager_prompt
+    assert "calc/ops.py: multiply, subtract" in manager_prompt
+    assert "src/calc.py when calc/" in manager_prompt
+
+
+def test_planner_rejects_creating_src_module_that_shadows_package(tmp_path):
+    """calc-demo regression: src/calc.py would shadow the existing calc/ package."""
+    (tmp_path / "calc").mkdir()
+    (tmp_path / "calc" / "__init__.py").write_text("")
+    (tmp_path / "calc" / "ops.py").write_text("def subtract(a, b):\n    return a - b\n")
+    request = "给 calc 新增 add(a, b)、divide(a, b)、power(a, b)"
+    bad = TaskGraph(tasks=[T("A", files=["src/calc.py"],
+                             crit=("add divide power exist",))])
+    llm = FakeLLM([bad])
+    state = Planner(llm, max_attempts=1, project_root=tmp_path).run(request)
+    problems = " | ".join(state["problems"])
+    assert "src/calc.py" in problems and "shadows the existing package calc" in problems
+
+
 def test_planner_rejects_package_file_conflict(tmp_path):
     (tmp_path / "textstats.py").write_text("old module\n")
     request = "新建 `textstats/readability.py`：提供 sentence_count(text)"

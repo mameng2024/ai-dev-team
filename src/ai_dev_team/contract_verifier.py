@@ -130,6 +130,67 @@ def _base_source_cached(workspace: str, sha: str, path: str) -> str | None:
     raise RuntimeError(f"git show {sha}:{path} failed: {proc.stderr.strip()}")
 
 
+def _planned_module(path: str) -> list[str] | None:
+    p = Path(path)
+    if p.suffix != ".py" or path.startswith("tests/") or p.name.startswith("test_"):
+        return None
+    parts = list(p.with_suffix("").parts)
+    if parts and parts[0] in {"src", "lib"}:
+        parts = parts[1:]
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return parts or None
+
+
+def _existing_top_level(root: Path) -> dict[str, Path]:
+    """Top-level importable names already present under root, src/ and lib/."""
+    existing: dict[str, Path] = {}
+    for base in (root, root / "src", root / "lib"):
+        if not base.is_dir():
+            continue
+        for child in sorted(base.iterdir()):
+            if child.is_dir() and (child / "__init__.py").is_file():
+                existing.setdefault(child.name, child)
+            elif child.suffix == ".py" and child.name != "__init__.py":
+                existing.setdefault(child.stem, child)
+    return existing
+
+
+def module_layout_conflicts(workspace: Path, tasks: list[TaskSpec]) -> list[str]:
+    """Reject planned modules that duplicate or shadow an existing import name.
+
+    calc-demo produced ``src/calc.py`` while ``calc/`` was already a package. Tests
+    importing ``calc.ops`` then failed with "calc is not a package", and the pre-test
+    blamed the Git baseline. Catch the ambiguous layout while planning instead.
+    """
+    root = Path(workspace)
+    existing = _existing_top_level(root)
+    problems: list[str] = []
+    for task in tasks:
+        files = (list(getattr(task, "owned_files", None) or ())
+                 or list(getattr(task, "files", None) or ())
+                 or list(getattr(task, "contract_refs", []) or []))
+        for path in files:
+            parts = _planned_module(path)
+            if not parts:
+                continue
+            planned = Path(path)
+            if (root / planned).exists():
+                continue  # extending an existing file is not a conflict
+            other = existing.get(parts[0])
+            if other is None:
+                continue
+            rel_other = other.relative_to(root)
+            if other.is_dir() and (planned == rel_other or rel_other in planned.parents):
+                continue  # a new file inside the existing package is fine
+            kind = "package" if other.is_dir() else "module"
+            problems.append(
+                f"{path}: planned module shadows the existing {kind} "
+                f"{rel_other.as_posix()}; extend the existing file instead of creating "
+                f"a second module named {parts[0]}")
+    return list(dict.fromkeys(problems))
+
+
 def audit_plan(workspace: Path, contract: RequirementContract,
                tasks: list[TaskSpec]) -> list[str]:
     """Reject plans that ask a task to recreate code which already exists.
@@ -139,7 +200,7 @@ def audit_plan(workspace: Path, contract: RequirementContract,
     before any task is saved, so the plan is refined instead of failing during rework.
     """
     root = Path(workspace)
-    problems: list[str] = []
+    problems: list[str] = module_layout_conflicts(root, tasks)
 
     def task_files(task: TaskSpec) -> list[str]:
         return (getattr(task, "owned_files", None)

@@ -4,7 +4,7 @@ import pytest
 
 from ai_dev_team.agents.planning import PlannedTask, TaskGraph, to_task_specs
 from ai_dev_team.contract import RequirementContract, extract_contract, validate_contract
-from ai_dev_team.contract_verifier import ContractVerifier
+from ai_dev_team.contract_verifier import ContractVerifier, module_layout_conflicts
 from ai_dev_team.domain import TaskSpec
 from ai_dev_team.domain import TaskStatus as S
 from ai_dev_team.gitdiff import DiffBundle, FileChange
@@ -68,6 +68,20 @@ def test_validate_contract_detects_module_package_conflict(tmp_path):
                                 description="sentence_count")])
     problems = " | ".join(validate_contract(graph.tasks, contract, tmp_path))
     assert "textstats.py" in problems and "cannot be created" in problems
+
+
+def test_module_layout_conflicts_rejects_module_shadowing_package(tmp_path):
+    (tmp_path / "calc").mkdir()
+    (tmp_path / "calc" / "__init__.py").write_text("")
+    problems = " | ".join(module_layout_conflicts(
+        tmp_path, [task(files=["src/calc.py"])]))
+    assert "src/calc.py" in problems and "shadows the existing package calc" in problems
+
+
+def test_module_layout_conflicts_allows_new_file_inside_package(tmp_path):
+    (tmp_path / "calc").mkdir()
+    (tmp_path / "calc" / "__init__.py").write_text("")
+    assert module_layout_conflicts(tmp_path, [task(files=["calc/power.py"])]) == []
 
 
 def test_to_task_specs_carries_exact_files_and_symbols():

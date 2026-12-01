@@ -6,6 +6,7 @@ acceptance criteria or unsafe paths are rejected before anything touches SQLite.
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -162,12 +163,84 @@ class PlanningState(TypedDict, total=False):
     attempts: int
 
 
-def existing_code_context(root: Path | None, contract: RequirementContract) -> str:
-    """Tell the planner which functions already exist in the requested files.
+_INVENTORY_SKIP = {
+    ".git", ".hg", ".svn", ".venv", "venv", "env", "node_modules", "__pycache__",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", "dist", "build",
+    "coverage", "htmlcov",
+}
+_INVENTORY_MAX_FILE_BYTES = 200_000
 
-    Without this the Architect happily writes "implement sentence_count" for a file
-    that already contains it, and the Developer changes the function to satisfy the
-    wording. The contract then rejects the rework.
+
+def _python_files(root: Path):
+    """Project Python files, skipping VCS, virtualenvs and build/cache trees."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in _INVENTORY_SKIP and not d.startswith("."))
+        for name in sorted(filenames):
+            if name.endswith(".py"):
+                yield Path(dirpath) / name
+
+
+def repository_inventory(root: Path | None, max_files: int = 60,
+                         max_chars: int = 8_000) -> str:
+    """Compact read-only overview of the tree new tasks will start from.
+
+    A request rarely names a file. Without this inventory the Manager invents a
+    module (calc-demo: src/calc.py) even though the project already has a module
+    with the same import name (calc/ops.py), which then creates parallel code and
+    import conflicts. Functions are listed so the Architect can add only what is
+    missing and choose the existing file.
+    """
+    if root is None:
+        return ""
+    base = Path(root).resolve()
+    if not base.is_dir():
+        return ""
+    files = list(_python_files(base))
+
+    def rank(path: Path) -> tuple[int, str]:
+        rel = path.relative_to(base)
+        if len(rel.parts) == 1:
+            return 0, rel.as_posix()
+        if rel.parts[0] in {"tests", "test"}:
+            return 1, rel.as_posix()
+        return 2, rel.as_posix()
+
+    rows: list[str] = []
+    chars = 0
+    for path in sorted(files, key=rank):
+        rel = path.relative_to(base).as_posix()
+        try:
+            if path.stat().st_size > _INVENTORY_MAX_FILE_BYTES:
+                note = "large file; not scanned"
+            else:
+                names = function_names(path.read_text(encoding="utf-8"))
+                note = ", ".join(names) if names else "no top-level functions"
+        except (OSError, UnicodeDecodeError, SyntaxError):
+            note = "unreadable or invalid Python"
+        line = f"- {rel}: {note}"
+        if len(rows) >= max_files or chars + len(line) + 1 > max_chars:
+            rows.append("- … more Python files omitted")
+            break
+        rows.append(line)
+        chars += len(line) + 1
+    if not rows:
+        return ""
+    return (
+        "Existing repository inventory (read-only; this is the tree tasks will start "
+        "from). Reuse these modules and tests. Do not create a second module with the "
+        "same import name in another directory (for example src/calc.py when calc/ "
+        "already exists); extend the existing file unless the request names a new "
+        "path:\n" + "\n".join(rows)
+    )
+
+
+def existing_code_context(root: Path | None, contract: RequirementContract) -> str:
+    """Tell the planner which files and functions already exist.
+
+    The contract block preserves explicitly named paths and symbols.  The inventory
+    covers the much more common case where the request does not name a file: the
+    planner must still see the real repository before choosing where code goes.
     """
     if root is None:
         return ""
@@ -191,13 +264,17 @@ def existing_code_context(root: Path | None, contract: RequirementContract) -> s
             rows.append(f"- {artifact}: {', '.join(names)}")
         else:
             rows.append(f"- {artifact}: exists with no functions")
-    if not rows:
-        return ""
-    return (
-        "Existing files and functions named by the request. Preserve them exactly; a task "
-        "may add missing functions, but must not recreate files or reimplement/modify these "
-        "unless the request explicitly allows it:\n" + "\n".join(rows)
-    )
+    blocks: list[str] = []
+    if rows:
+        blocks.append(
+            "Existing files and functions named by the request. Preserve them exactly; "
+            "a task may add missing functions, but must not recreate files or "
+            "reimplement/modify these unless the request explicitly allows it:\n"
+            + "\n".join(rows))
+    inventory = repository_inventory(base)
+    if inventory:
+        blocks.append(inventory)
+    return "\n\n".join(blocks)
 
 
 def _with_existing_code(context: str, root: Path | None,

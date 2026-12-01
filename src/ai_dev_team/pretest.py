@@ -74,20 +74,44 @@ def _imports(path: Path) -> tuple[list[str], str | None]:
 def _module_missing(workspace: Path, names: list[str]) -> list[str]:
     if not names:
         return []
+    # Resolve project modules against the worktree first.  The old probe put
+    # ``src``/``lib`` before the repository root, so a planned file such as
+    # ``src/calc.py`` shadowed an existing ``calc/`` package: find_spec("calc.ops")
+    # then raised "calc is not a package" and the task was misclassified as a
+    # missing upstream commit.  Search each source root explicitly, then fall back
+    # to the interpreter's normal environment for third-party modules.
     probe = (
-        "import importlib.util, json, sys\n"
+        "import importlib.machinery, importlib.util, json, sys\n"
         f"root = {str(workspace)!r}\n"
-        "sys.path.insert(0, root)\n"
-        "for extra in ('src', 'lib'):\n"
-        "    sys.path.insert(0, root + '/' + extra)\n"
-        "missing = []\n"
-        "for name in sys.argv[1:]:\n"
+        "roots = [root, root + '/src', root + '/lib']\n"
+        "def project_spec(name):\n"
+        "    parts = name.split('.')\n"
+        "    for base in roots:\n"
+        "        spec = importlib.machinery.PathFinder.find_spec(parts[0], [base])\n"
+        "        if spec is None:\n"
+        "            continue\n"
+        "        if len(parts) == 1:\n"
+        "            return spec\n"
+        "        if spec.submodule_search_locations is None:\n"
+        "            continue\n"
+        "        current = spec\n"
+        "        for i in range(1, len(parts)):\n"
+        "            qualified = '.'.join(parts[:i + 1])\n"
+        "            current = importlib.machinery.PathFinder.find_spec(\n"
+        "                qualified, current.submodule_search_locations)\n"
+        "            if current is None:\n"
+        "                break\n"
+        "        else:\n"
+        "            return current\n"
+        "    return None\n"
+        "def exists(name):\n"
+        "    if project_spec(name) is not None:\n"
+        "        return True\n"
         "    try:\n"
-        "        if importlib.util.find_spec(name) is None:\n"
-        "            missing.append(name)\n"
+        "        return importlib.util.find_spec(name) is not None\n"
         "    except Exception:\n"
-        "        missing.append(name)\n"
-        "print(json.dumps(missing))\n"
+        "        return False\n"
+        "print(json.dumps([n for n in sys.argv[1:] if not exists(n)]))\n"
     )
     cmd = resolve_command(["python3", "-c", probe, *names], workspace, scrubbed_env())
     try:
@@ -165,7 +189,8 @@ class PreTestValidator:
             if baseline_like:
                 failure = FailureType.BASELINE_ERROR
                 problems.append("missing project module(s) suggest the worktree baseline "
-                                "does not contain an upstream task's commit: "
+                                "does not contain an upstream task's commit, or a planned "
+                                "module path shadows an existing package: "
                                 + ", ".join(baseline_like))
             else:
                 failure = failure or FailureType.DEPENDENCY_ERROR

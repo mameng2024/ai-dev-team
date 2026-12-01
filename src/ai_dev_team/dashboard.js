@@ -139,7 +139,7 @@ async function load(){
     el("td",{},String(u.calls)),el("td",{},String(u.input_tokens||0)),el("td",{},String(u.output_tokens||0))));
   if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:4,class:"mute"},"暂无调用")));
   renderTaskDrawer(taskMap.get(taskFilter), taskMap);
-  await loadCalls(p,d.window,d.run&&d.run.persisted?d.run.id:null);
+  await loadCalls(p);
   document.getElementById("stamp").textContent=((sseOpen||IN_IFRAME)?"实时同步 · ":"每 5 秒刷新 · ")+new Date().toLocaleTimeString("zh-CN",{hour12:false});
 }
 const RUNST={running:"进行中",succeeded:"完成",failed:"失败",stopped:"已停止"};
@@ -249,15 +249,15 @@ const ROLE={manager:AIDT.label("role","manager"),architect:AIDT.label("role","ar
 const KIND={llm:"",opencode:"OpenCode"};
 const CALLST=AIDT.words.call;
 function secs(ms){ return ms==null?"":ms<1000?`${ms} ms`:`${(ms/1000).toFixed(1)} 秒`; }
-async function loadCalls(p,win,runId){
+async function loadCalls(p){
   const qs=new URLSearchParams(); if(p) qs.set("project",p); if(taskFilter) qs.set("task",taskFilter);
-  if(win){ qs.set("since",win.since); qs.set("until",win.until); }
-  if(runId) qs.set("run",runId);
   const r=await fetch("/api/calls?"+qs,{headers:{"X-Token":TOKEN}}); if(!r.ok) return;
   const {calls}=await r.json(); const tb=document.getElementById("calls"); tb.innerHTML="";
   const f=document.getElementById("callFilter"); f.innerHTML="";
   if(taskFilter){ const b=el("button",{class:"btn"},"显示全部"); b.onclick=()=>{taskFilter=""; load();};
     f.append(el("span",{class:"filter-pill"},`只看任务 ${taskFilter}`, b)); }
+  else f.append(el("span",{class:"filter-pill",title:"包含所有运行、所有角色的模型调用"},
+    "全部历史（所有角色）"));
   if(!calls.length) tb.append(el("tr",{},el("td",{colspan:8,class:"mute"},"暂无记录。规划、开发、审核、验收时每次调用模型都会记在这里。")));
   for(const c of calls){
     const row=el("tr",{class:"click",title:"点击查看完整输入和输出"},

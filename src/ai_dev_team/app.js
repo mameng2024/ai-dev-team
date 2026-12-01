@@ -474,9 +474,12 @@ function renderEdges(d){
   }
 }
 function renderFlow(d){ if(!d) return; flowData = d; renderAgents(d); renderEdges(d); }
+let flowBusy = false;
 async function pollFlow(){
-  if(document.visibilityState!=="visible" || !$("runView").classList.contains("on")) return;
-  try { renderFlow(await api("/api/flow"+(current?`?project=${encodeURIComponent(current)}`:""))); } catch(e){}
+  if(document.visibilityState!=="visible" || !$("runView").classList.contains("on") || flowBusy) return;
+  flowBusy = true;
+  try { renderFlow(await api("/api/flow"+(current?`?project=${encodeURIComponent(current)}`:""))); }
+  catch(e){} finally { flowBusy = false; }
 }
 window.addEventListener("resize", ()=>flowData && renderEdges(flowData));
 document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="visible"){ refresh(); loadJobs(); pollFlow(); }});
@@ -515,16 +518,17 @@ if($("copyLog")) $("copyLog").onclick = async () => {
   try { await navigator.clipboard.writeText(txt); toast("已复制日志"); }
   catch(e){ toast("复制失败"); }
 };
-function hasThinking(){ return Object.values(flowData?.roles || {}).some(r=>r.thinking); }
-function hasRunningJob(){ return jobsCache.some(j=>j.status==="running"); }
 connectEvents();
 refresh(); loadJobs();
 pollFlow();
+// Poll independently of SSE/jobs: a plan can finish while a real run is still
+// starting, and a CLI-driven run never appears in jobsCache. Stopping here left
+// the team view frozen on "空闲" even though work continued.
+setInterval(pollFlow, 1500);
 setInterval(()=>{
   if(document.visibilityState!=="visible") return;
   const now = Date.now();
   if(now - lastOvAt >= (sseOpen ? 30000 : 4000)){ refresh(); loadJobs(); }
   const j=jobsCache.find(x=>x.id===jobId);
   if(jobId && (!j || j.status==="running")) pollLog();
-  if($("runView").classList.contains("on") && (!sseOpen || hasRunningJob() || hasThinking())) pollFlow();
 }, 1000);

@@ -26,6 +26,28 @@ def test_resolving_import_passes(tmp_path):
     assert report.missing_modules == []
 
 
+def test_src_module_does_not_shadow_existing_package(tmp_path):
+    """calc-demo regression: src/calc.py must not hide the calc/ package."""
+    write(tmp_path / "calc" / "__init__.py", "")
+    write(tmp_path / "calc" / "ops.py", "def subtract(a, b):\n    return a - b\n")
+    write(tmp_path / "src" / "calc.py", "def add(a, b):\n    return a + b\n")
+    write(tmp_path / "tests" / "test_ops.py", "from calc.ops import subtract\n")
+    report = PreTestValidator().validate(
+        tmp_path, task(owned_files=["src/calc.py"]), None)
+    assert report.ok, report.problems
+    assert report.missing_modules == []
+
+
+def test_src_layout_package_still_resolves(tmp_path):
+    write(tmp_path / "src" / "my_pkg" / "__init__.py", "")
+    write(tmp_path / "src" / "my_pkg" / "mod.py", "def run():\n    return 1\n")
+    write(tmp_path / "tests" / "test_mod.py", "from my_pkg.mod import run\n")
+    report = PreTestValidator().validate(
+        tmp_path, task(owned_files=["tests/test_mod.py"]), None)
+    assert report.ok, report.problems
+    assert report.missing_modules == []
+
+
 def test_missing_project_module_is_a_baseline_error(tmp_path):
     write(tmp_path / "tests" / "test_calc.py",
           "from calc_demo import add, power\n")
