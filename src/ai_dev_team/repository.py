@@ -441,6 +441,26 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
             row = conn.execute("SELECT commit_sha FROM tasks WHERE id=?", (task_id,)).fetchone()
             return row["commit_sha"] if row else None
 
+    def completed_without_merge(self, task_id: str) -> bool:
+        """True for a COMPLETED task that deliberately produced no merge commit.
+
+        Verification-only tasks (``VERIFICATION_PASSED``) and tasks whose work was
+        already on integration (``TASK_ALREADY_DONE``) finish without a MERGE
+        artifact. They still satisfy dependents; treating them as a missing commit
+        blocks every downstream task with a false baseline error.
+        """
+        with self.db.connect() as conn:
+            task = conn.execute(
+                "SELECT status, commit_sha FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if (task is None or task["status"] != S.COMPLETED.value
+                    or task["commit_sha"]):
+                return False
+            event = conn.execute(
+                """SELECT 1 FROM events WHERE task_id=?
+                   AND event_type IN ('VERIFICATION_PASSED','TASK_ALREADY_DONE')
+                   ORDER BY id DESC LIMIT 1""", (task_id,)).fetchone()
+            return event is not None
+
     def unfinished_dependencies(self, task_id: str) -> list[str]:
         """Required upstream tasks that are not COMPLETED yet."""
         return [r["id"] for r in self.dependencies_of(task_id, required_only=True)

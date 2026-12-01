@@ -15,8 +15,10 @@ def test_verification_intent_is_not_implementation():
     assert is_verification_task(_task("Run full test suite and confirm all tests pass"))
     assert is_verification_task(_task(
         "Verify readability functions", "Do not modify existing functions"))
+    assert is_verification_task(_task("Reviewer independent verification and sign-off"))
     assert not is_verification_task(_task("Implement readability functions"))
     assert not is_verification_task(_task("Verify and fix readability functions"))
+    assert not is_verification_task(_task("Reviewer fixes readability functions"))
 
 
 def test_runner_passes_when_contract_and_tests_pass(tmp_path):

@@ -105,11 +105,14 @@ class GitBaselineManager:
         return is_full_sha(sha) and self._rev(sha) is not None
 
     # -------------------------------------------------------------- resolve
-    def _dependency_commit(self, dep_id: str) -> str | None:
+    def _dependency_commit(self, dep_id: str, fallback: str) -> str | None:
         sha = self.repo.merged_commit_of(dep_id)
-        if not sha:
-            return None
-        return sha if self.commit_exists(sha) else None
+        if sha:
+            return sha if self.commit_exists(sha) else None
+        # A verification/no-op dependency adds no commit of its own. The current
+        # integration tip already contains everything it checked, so it satisfies
+        # the dependency without inventing a merge record.
+        return fallback if self.repo.completed_without_merge(dep_id) else None
 
     def resolve(self, task_id: str) -> Baseline:
         """Resolve and validate the baseline for ``task_id``.
@@ -127,7 +130,7 @@ class GitBaselineManager:
         for dep in self.repo.dependencies_of(task_id, required_only=True):
             if dep["status"] != TaskStatus.COMPLETED.value:
                 raise BaselineError(f"{task_id}: dependency {dep['id']} is {dep['status']}")
-            commit = self._dependency_commit(dep["id"])
+            commit = self._dependency_commit(dep["id"], base_commit)
             if commit is None:
                 raise BaselineError(
                     f"{task_id}: dependency {dep['id']} has no recorded merge commit")

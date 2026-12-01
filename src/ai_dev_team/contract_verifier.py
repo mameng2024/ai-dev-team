@@ -63,9 +63,10 @@ _PLAN_FILE = re.compile(r"(?i)\.py\b|\bfile\b|\bmodule\b|文件|模块")
 _PLAN_MODIFY = re.compile(r"(?i)\b(?:modify|change|refactor|update|rewrite)\b|修改|重构|更新")
 _PLAN_FIX = re.compile(r"(?i)\b(?:fix|repair|debug|resolve)\b|修复|修正|调试|解决")
 _VERIFY_TASK = re.compile(
-    r"(?i)\b(?:verify|validate|check|confirm|ensure|inspect|review|audit)\b|"
+    r"(?i)\b(?:verify|validate|check|confirm|ensure|inspect|review|"
+    r"verification|audit|sign[- ]?off)\b|"
     r"\b(?:run|execute)\b[^.\n]{0,40}\b(?:tests?|test suite|checks?)\b|"
-    r"验证|检查|确认|核对|验收|运行.{0,20}测试")
+    r"验证|检查|确认|核对|验收|审核|审查|运行.{0,20}测试")
 _EDIT_TASK = re.compile(
     r"(?i)\b(?:implement|create|build|add|write|fix|repair|modify|change|refactor|"
     r"update|rewrite|remove|delete)\b|实现|新建|创建|新增|编写|修复|修改|重构|更新|删除")
