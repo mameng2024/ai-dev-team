@@ -119,8 +119,19 @@ def build_prompt(task: TaskSpec, rework_notes: list[str] | None,
         "Rules: work only inside the current directory. Respect the existing architecture. "
         "If a required function already exists, keep it unchanged and add only what is missing. "
         f"{tests_rule}Do not read secrets. Do not commit, merge, push, rebase or switch "
-        "branches (the orchestrator does that). Run the relevant tests before finishing. "
-        "End with a short summary of changed files, tests and remaining risks."
+        "branches (the orchestrator does that). "
+        "Run ONLY the tests relevant to this task before finishing — never the whole suite. "
+        "Pick them from the files this task owns: a test file in the allowed list, or the test "
+        "file(s) covering the modules you changed. Examples:\n"
+        "- one test file: `python -m pytest -q tests/test_ui_smoke.py`\n"
+        "- several related files: `python -m pytest -q tests/test_flow.py tests/test_ui_smoke.py`\n"
+        "The orchestrator runs its own gate and a full regression at integration time, so "
+        "running the entire suite here only wastes the task's time budget. "
+        "This workspace has no separate virtualenv: run tests with the `python`/`pytest` "
+        "already on PATH. Do NOT run `uv sync`, `uv run`, `pip install` or create a `.venv` "
+        "here; that would rebuild a large environment inside this worktree and time out the task. "
+        "End with a short summary of changed files, the exact commands you ran and their "
+        "results, and remaining risks."
     )
 
 

@@ -10,6 +10,38 @@ def _task(title, description=""):
                     required_symbols=["sentence_count"])
 
 
+def test_development_task_with_verification_vocabulary_stays_implementation():
+    """Regression: planning text often says "确认/验收/run pytest" in the acceptance
+    criteria of a real implementation task. Those words must not turn it into a
+    read-only verification task, which would skip Developer, tests and Reviewer.
+    """
+    cases = [
+        # (title, description, acceptance criteria) — all real UI implementation work.
+        ("逐次模型调用日志最小兼容扩展",
+         "在现有 model_calls 增加可空字段。配置值/request 值分开；未知 Provider 保持 NULL。",
+         ["Database.initialize 向前升级且旧行新字段 NULL。"]),
+        ("项目总览与四角色流转图",
+         "重组现有 app 项目总览信息，保留现有四角色 flow。",
+         ["uv run pytest tests/test_ui_smoke.py tests/test_flow.py -q。"]),
+        ("只读任务看板与任务详情",
+         "重整 dashboard iframe 里的真实状态计数与选中详情。",
+         ["用当前 task/call API 字段；无 drag/drop、无前端状态写入。"]),
+        ("分离验收与发布证据视图",
+         "分别呈现自动测试/契约 artifact、Reviewer 结论与 human acceptance。",
+         ["四类结果独立显示、不推导。"]),
+        ("现有模型设置页信息分组",
+         "重排现有 Agent/fallback/routing/Provider 区块。",
+         ["不新增设置字段。"]),
+        ("运行历史二级浏览",
+         "改进 dashboard 中现有 runs selector 与 run details。",
+         ["现有 run_id/tasks/events/calls 可筛选。"]),
+    ]
+    for title, description, criteria in cases:
+        task = _task(title, description)
+        task = task.model_copy(update={"acceptance_criteria": criteria})
+        assert not is_verification_task(task), title
+
+
 def test_verification_intent_is_not_implementation():
     assert is_verification_task(_task("Verify readability functions"))
     assert is_verification_task(_task("Run full test suite and confirm all tests pass"))

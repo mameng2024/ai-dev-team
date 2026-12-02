@@ -305,9 +305,34 @@ def test_resolve_command_prefers_project_venv(tmp_path, monkeypatch):
     exe.parent.mkdir(parents=True)
     exe.write_text("#!/bin/sh\n")
     exe.chmod(0o755)
-    assert resolve_command(["python", "-m", "pytest"], tmp_path) == [str(exe), "-m", "pytest"]
+    assert resolve_command(["python", "x.py"], tmp_path) == [str(exe), "x.py"]
     assert resolve_command(["python3", "x.py"], tmp_path)[0] == str(exe)
     assert resolve_command(["npm", "test"], tmp_path) == ["npm", "test"]
+    # pytest is only resolved to a workspace venv that really contains pytest
+    (tmp_path / ".venv" / "bin" / "pytest").write_text("#!/bin/sh\n")
+    assert resolve_command(["python", "-m", "pytest"], tmp_path) == [str(exe), "-m", "pytest"]
+
+
+def test_resolve_command_ignores_half_built_workspace_venv(tmp_path, monkeypatch):
+    """An interrupted `uv sync` leaves .venv/bin/python without pytest.
+
+    The worktree must not shadow the host interpreter for test commands; doing so made
+    every pre-test probe fail with "missing imports: pytest".
+    """
+    from ai_dev_team.tester import resolve_command
+    exe = tmp_path / ".venv" / "bin" / "python"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    host = tmp_path / "host" / "python3"
+    host.parent.mkdir()
+    host.write_text("#!/bin/sh\n")
+    host.chmod(0o755)
+    env = {"PATH": str(host.parent)}
+    resolved = resolve_command(["python", "-m", "pytest"], tmp_path, env)
+    assert resolved == [str(host), "-m", "pytest"]
+    # Non-test commands may still use the workspace interpreter.
+    assert resolve_command(["python", "x.py"], tmp_path, env)[0] == str(exe)
 
 
 def test_resolve_command_falls_back_to_python3(tmp_path):

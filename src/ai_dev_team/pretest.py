@@ -19,7 +19,7 @@ from pathlib import Path
 from .baseline import Baseline, BaselineReport, GitBaselineManager
 from .domain import TaskSpec
 from .failures import FailureType
-from .tester import resolve_command, scrubbed_env
+from .tester import resolve_command, scrubbed_env, workspace_env
 
 _TEXT_SUFFIXES = {".py"}
 
@@ -115,7 +115,7 @@ def _module_missing(workspace: Path, names: list[str]) -> list[str]:
     )
     cmd = resolve_command(["python3", "-c", probe, *names], workspace, scrubbed_env())
     try:
-        proc = subprocess.run(cmd, cwd=workspace, env=scrubbed_env(),
+        proc = subprocess.run(cmd, cwd=workspace, env=workspace_env(workspace, scrubbed_env()),
                               capture_output=True, text=True, timeout=120, check=False)
     except (OSError, subprocess.TimeoutExpired):
         # Cannot probe: do not invent a failure; the test gate will report it.

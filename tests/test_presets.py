@@ -1,9 +1,11 @@
 from pathlib import Path
 
+import yaml
 from typer.testing import CliRunner
 
 from ai_dev_team.cli import app
 from ai_dev_team.config import ModelRegistry
+from ai_dev_team.domain import AgentRole
 from ai_dev_team.settings_server import _vendor
 
 PRESET = Path(__file__).parents[1] / "src/ai_dev_team/presets/openrouter.yaml"
@@ -55,10 +57,35 @@ def test_free_presets_make_concurrency_semantics_explicit():
         reg.defaults.max_concurrency = 4
         assert reg.effective_concurrency()[0] == 1
 
-def test_repo_default_is_openrouter_free_preset():
+def test_repo_default_matches_a_shipped_preset():
+    """The committed config's effective settings must be reproducible from a preset.
+
+    Comparing parsed configuration instead of raw bytes lets the shipped preset carry its
+    own explanatory header while still guaranteeing that `use-preset <name>` restores
+    exactly the agents, providers and routing that are committed.
+    """
     root = Path(__file__).parents[1]
-    assert (root / "config/agents.yaml").read_text() == \
-        (root / "src/ai_dev_team/presets/openrouter-free.yaml").read_text()
+    committed = yaml.safe_load((root / "config/agents.yaml").read_text())
+    presets = sorted((root / "src/ai_dev_team/presets").glob("*.yaml"))
+    matching = [p.name for p in presets
+                if yaml.safe_load(p.read_text()) == committed]
+    assert matching, "config/agents.yaml has no equivalent preset in src/ai_dev_team/presets"
+
+
+def test_agnes_preset_is_valid_and_keeps_developers_isolated():
+    reg = ModelRegistry.load(PRESET.with_name("agnes-ui.yaml"))
+    devs = reg.by_role(AgentRole.DEVELOPER)
+    assert {a.id for a in devs} == {"developer-a", "developer-b"}
+    for a in devs:
+        assert a.provider == "agnes"
+        assert a.model == "agnes/agnes-3.0-flash"
+        assert a.executor == "opencode"
+        assert a.fallbacks == [], "Developer fallbacks must stay empty"
+    assert reg.developer_routing == {"simple": "", "complex": ""}
+    # Manager and Reviewer must stay distinct (registry invariant), and untouched roles
+    # keep the models the task plans assume.
+    assert reg.get("manager").model == "agnes/agnes-2.5-flash"
+    assert reg.get("reviewer").model == "agnes/agnes-3.0-flash"
 
 
 ZHIPU = PRESET.with_name("zhipu-free.yaml")

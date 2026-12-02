@@ -29,7 +29,8 @@ from .agents.prompts import MANAGER_ACCEPT_SYSTEM
 from .domain import TaskStatus
 from .llm import LLMError
 from .repository import TaskRepository
-from .tester import PROJECT_CONFIG, Tester, TestReport, resolve_command, scrubbed_env
+from .tester import (PROJECT_CONFIG, Tester, TestReport, resolve_command, scrubbed_env,
+                     workspace_env)
 from .worktrees import GitError, WorktreeManager, git
 
 log = logging.getLogger(__name__)
@@ -231,7 +232,8 @@ def run_command_checks(workspace: Path, checks: list[AcceptanceCheck], timeout_s
         try:
             r = subprocess.run(resolve_command(chk.command, workspace), cwd=workspace,
                                capture_output=True, text=True,
-                               timeout=timeout_s, env=scrubbed_env(), check=False)
+                               timeout=timeout_s,
+                               env=workspace_env(workspace, scrubbed_env()), check=False)
             out.append(CheckOutcome(criterion=chk.criterion, command=chk.command,
                                     exit_code=r.returncode,
                                     duration_s=time.monotonic() - start,

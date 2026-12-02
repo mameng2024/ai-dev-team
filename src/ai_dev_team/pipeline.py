@@ -72,7 +72,7 @@ class ReviewPipeline:
                         source="基线校验")
                 return self.repo.fail_tests(task_id, pre.problems, source="前置校验",
                                             reason="pre-test validation failed")
-        report = self.tester.run_checks(ws)
+        report = self.tester.run_checks(ws, scope_files=self._scope_files(task_id))
         self.repo.add_artifact(task_id, "TEST_REPORT", report.model_dump())
         if not report.passed:
             failure_type = classify_test_output(self._test_tail(report))
@@ -238,6 +238,19 @@ class ReviewPipeline:
             return ModelRegistry.load(self.reviewer.config_path).get("reviewer").model
         except Exception:  # noqa: BLE001 - only a label on the live view
             return None
+
+    def _scope_files(self, task_id: str) -> list[str] | None:
+        """Files whose covering tests the per-task gate may run.
+
+        Only this task's own files: the task owns its test files, and a changed UI asset
+        maps to the UI smoke tests. When nothing maps, the gate keeps the full suite
+        rather than guessing — a wrong narrow scope could let a broken task pass.
+        """
+        try:
+            task = self.repo.task_spec(task_id)
+        except (KeyError, ValueError):
+            return None
+        return list(task.owned_files) or list(task.contract_refs) or None
 
     def _base(self, task_id: str) -> str:
         # Attempt worktrees are pinned to a commit, not to a branch that may not exist

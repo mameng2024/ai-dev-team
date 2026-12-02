@@ -1,0 +1,60 @@
+# AI Dev Team - Agnes preset (Manager/Architect/Developer A+B/Reviewer all on Agnes)
+# Model IDs use LiteLLM format "<provider>/<model-id>".
+# Developer A/B run through OpenCode and need an `agnes` OpenAI-compatible provider in
+# ~/.config/opencode/opencode.json (baseURL https://apihub.agnes-ai.com/v1, env AGNES_API_KEY).
+# API keys are NOT stored here: environment variables or ~/.ai-dev-team/secrets.env.
+
+defaults:
+  timeout_s: 180
+  max_retries: 3
+  max_concurrency: 2
+  lease_seconds: 900
+providers:
+  openrouter:
+    api_key_env: OPENROUTER_API_KEY
+    api_base: https://openrouter.ai/api/v1
+    max_concurrency: 2
+  agnes:
+    api_key_env: AGNES_API_KEY
+    api_base: https://apihub.agnes-ai.com/v1
+    max_concurrency: 3
+agents:
+  manager:
+    role: MANAGER
+    provider: agnes
+    model: agnes/agnes-2.5-flash
+    reasoning: high
+    fallbacks: []
+  architect:
+    role: ARCHITECT
+    provider: agnes
+    model: agnes/agnes-3.0-flash
+    reasoning: high
+    fallbacks: []
+  developer-a:
+    role: DEVELOPER
+    provider: agnes
+    model: agnes/agnes-3.0-flash
+    reasoning: high
+    fallbacks: []
+    executor: opencode
+  developer-b:
+    role: DEVELOPER
+    provider: agnes
+    model: agnes/agnes-3.0-flash
+    reasoning: high
+    fallbacks: []
+    executor: opencode
+  reviewer:
+    role: REVIEWER
+    provider: agnes
+    model: agnes/agnes-3.0-flash
+    reasoning: high
+    fallbacks: []
+    independent: true
+opencode:
+  auto_approve: true
+  model_map: {}
+developer_routing:
+  simple: ""
+  complex: ""

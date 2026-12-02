@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from .contract import RequirementContract
 from .domain import TaskSpec
-from .tester import resolve_command, scrubbed_env
+from .tester import resolve_command, scrubbed_env, workspace_env
 
 _MODULE_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$")
 
@@ -69,7 +69,13 @@ _VERIFY_TASK = re.compile(
     r"验证|检查|确认|核对|验收|审核|审查|运行.{0,20}测试")
 _EDIT_TASK = re.compile(
     r"(?i)\b(?:implement|create|build|add|write|fix|repair|modify|change|refactor|"
-    r"update|rewrite|remove|delete)\b|实现|新建|创建|新增|编写|修复|修改|重构|更新|删除")
+    r"update|rewrite|remove|delete)\b|"
+    r"实现|新建|创建|新增|编写|修复|修改|重构|更新|删除|"
+    # Development intent that is common in Chinese task titles. Without these, a task
+    # whose title merely mentions 验收/确认 (e.g. "分离验收与发布证据视图") was treated as
+    # a read-only verification task and skipped its Developer, tests and Reviewer.
+    r"增加|扩展|扩充|重排|重整|重组|分组|分离|拆分|展示|呈现|显示|"
+    r"改造|迁移|接入|补充|完善|调整|优化|支持|引入|替换|移入|改为|梳理")
 _PLAN_PRESERVE = re.compile(
     r"(?i)\b(?:preserve|keep|retain|existing|unchanged)\b|不要修改|不修改|不能修改|不改动|保留|保持|原样")
 
@@ -472,7 +478,7 @@ class ContractVerifier:
             probe = [self.python, "-c", code]
         try:
             proc = subprocess.run(
-                probe, cwd=workspace, env=scrubbed_env(),
+                probe, cwd=workspace, env=workspace_env(workspace, scrubbed_env()),
                 capture_output=True, text=True, timeout=60, check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -572,8 +578,8 @@ class ContractVerifier:
             cmd = resolve_command(argv, workspace)
             try:
                 proc = subprocess.run(
-                    cmd, cwd=workspace, env=scrubbed_env(), capture_output=True,
-                    text=True, timeout=self.timeout_s, check=False,
+                    cmd, cwd=workspace, env=workspace_env(workspace, scrubbed_env()),
+                    capture_output=True, text=True, timeout=self.timeout_s, check=False,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 checks.append(ContractCheck(name=label, kind="command", passed=False,
