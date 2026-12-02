@@ -137,6 +137,26 @@ def _save(repo, checks, extra=(), contract=None):
 def _complete(repo):
     with repo.db.transaction() as conn:
         conn.execute("UPDATE tasks SET status='COMPLETED' WHERE id='p1:T1'")
+    _store_full_suite(repo)
+
+
+def _store_full_suite(repo, passed=True, commit_sha=None):
+    """Record the verification task's full-suite evidence.
+
+    Acceptance no longer runs pytest itself: it validates the report the verification
+    task (UI09) stored, so every acceptance test must provide one first.
+    """
+    from ai_dev_team.tester import TestReport
+
+    head = commit_sha
+    if head is None:
+        project = repo.get_project("p1")
+        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=project["repo_path"],
+                           capture_output=True, text=True, check=False)
+        head = r.stdout.strip() or None
+    repo.add_artifact("p1:T1", "TEST_REPORT",
+                      TestReport(passed=passed, scope="full", commit_sha=head).model_dump())
+    return head
 
 
 PASS = AcceptanceCheck(criterion="greets", kind="command",

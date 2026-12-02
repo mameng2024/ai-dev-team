@@ -38,10 +38,17 @@ class TestReport(BaseModel):
     # "targeted": only the tests covering one task's files. "full": the project's whole
     # suite. A targeted run must never be reported as a full-project pass.
     scope: Literal["targeted", "full"] = "full"
+    # The workspace HEAD the commands actually ran against. A later consumer may reuse
+    # this report only while the code still has this commit; otherwise it must re-run.
+    commit_sha: str | None = None
 
     @property
     def is_full_run(self) -> bool:
         return self.scope == "full"
+
+    def is_stale_for(self, commit_sha: str | None) -> bool:
+        """True when this report cannot vouch for ``commit_sha`` any more."""
+        return not self.commit_sha or not commit_sha or self.commit_sha != commit_sha
 
     def summary(self) -> str:
         # A narrowed run must never read as a whole-project pass: the header states the
@@ -259,18 +266,36 @@ def scrubbed_env() -> dict[str, str]:
     return env
 
 
+def _workspace_head(workspace: Path) -> str | None:
+    """HEAD of the workspace, or None when it is not a Git checkout.
+
+    Test reports are stamped with this so a later stage can refuse to reuse results
+    computed for different code.
+    """
+    try:
+        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=workspace,
+                           capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() or None if r.returncode == 0 else None
+
+
 class Tester:
     __test__ = False
     def __init__(self, require_tests: bool = True, tail_chars: int = 8000):
         self.require_tests = require_tests
         self.tail_chars = tail_chars
 
-    def run_checks(self, workspace: Path, scope_files: list[str] | None = None) -> TestReport:
+    def run_checks(self, workspace: Path, scope_files: list[str] | None = None,
+                   commit_sha: str | None = None) -> TestReport:
         """Run the project's checks.
 
         ``scope_files`` narrows the run to the tests covering one task's files. The
         integration regression and acceptance checks pass no scope, so they always run
         the complete configured suite; only the per-task gate is narrowed.
+
+        ``commit_sha`` stamps what the run actually verified. Callers that later want to
+        reuse a report must check ``TestReport.is_stale_for(head)`` first.
         """
         commands, detected, timeout_s = load_project_commands(workspace)
         narrowed = targeted_test_commands(workspace, scope_files) if scope_files else []
@@ -278,9 +303,11 @@ class Tester:
         if narrowed:
             commands = narrowed
             scope = "targeted"
+        head = commit_sha or _workspace_head(workspace)
         if not commands:
             return TestReport(
                 passed=not self.require_tests, detected=detected, scope=scope,
+                commit_sha=head,
                 note=f"no test commands found; add `test_commands:` to {PROJECT_CONFIG}")
         results: list[CommandResult] = []
         for cmd in commands:
@@ -304,4 +331,4 @@ class Tester:
                                              duration_s=time.monotonic() - start,
                                              output_tail=f"command not found: {cmd[0]}"))
         return TestReport(passed=all(c.exit_code == 0 for c in results), commands=results,
-                          detected=detected, scope=scope)
+                          detected=detected, scope=scope, commit_sha=head)

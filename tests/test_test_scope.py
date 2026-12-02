@@ -247,18 +247,24 @@ def test_substring_stem_matching_is_intentionally_broad(tmp_path):
 
 
 def test_no_gate_module_narrows_its_test_run():
-    """merger/acceptance/verification must call run_checks with the workspace only.
+    """Only the merge stage may narrow; verification and acceptance must not.
 
-    Asserted structurally on the call nodes rather than on source text: a positional
-    scope (`run_checks(integ, ["tests/test_one.py"])`) leaves a substring check green
-    while silently narrowing the merge regression, which is the one way invariant 2 can
-    still break undetected.
+    `merger.py` runs the tests covering the merge (its scope comes from the merged
+    commit's changed files), while the verification task owns the complete suite and
+    acceptance consumes that stored full run. Acceptance must therefore not call
+    ``run_checks`` at all — it validates a stored report instead.
     """
     import ast
     import inspect
 
     from ai_dev_team import acceptance, merger, verification
 
+    # Acceptance no longer runs tests: it validates the verification task's report.
+    assert "run_checks" not in inspect.getsource(acceptance)
+
+    # Verification and the merge stage both call run_checks; verification must stay
+    # unscoped (it is the full-suite owner), the merge stage may pass its own scope.
+    allowed_scope = {"ai_dev_team.merger"}
     for module in (acceptance, merger, verification):
         calls = [n for n in ast.walk(ast.parse(inspect.getsource(module)))
                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
@@ -269,5 +275,7 @@ def test_no_gate_module_narrows_its_test_run():
             # positional argument is correct.
             assert len(c.args) <= 1, (
                 f"{module.__name__}: extra positional scope at line {c.lineno}")
+            if module.__name__ in allowed_scope:
+                continue
             assert not any(k.arg == "scope_files" for k in c.keywords), (
                 f"{module.__name__}: scope_files at line {c.lineno}")

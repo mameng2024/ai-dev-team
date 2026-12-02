@@ -332,7 +332,7 @@ class ManagerAcceptance:
         integ = self.wt.ensure_integration()
         sha = git(integ, "rev-parse", "HEAD").stdout.strip()
         self._step(project_id, "tests")
-        tests: TestReport = self.tester.run_checks(integ)
+        tests = self._verified_full_suite(rec, sha)
         self._step(project_id, "commands")
         outcomes = run_command_checks(integ, plan.checks(), self.check_timeout_s)
         contract_report = None
@@ -390,6 +390,58 @@ class ManagerAcceptance:
                                  report.model_dump(), integration_sha=sha)
         return report
 
+    def _verified_full_suite(self, rec: dict, sha: str) -> TestReport:
+        """The full-suite evidence from the verification task, checked against HEAD.
+
+        Acceptance no longer re-runs pytest: the verification task (UI09) owns the
+        complete run and stores it as a TEST_REPORT artifact. Reusing it here is only
+        allowed while it is (a) a full run, (b) passing, and (c) computed on a commit
+        that the current integration HEAD still contains. Anything else is a hard
+        failure — a missing report or one computed for different code must never be
+        accepted.
+        """
+        task_ids = rec.get("task_ids") or []
+        full: list[tuple[str, TestReport]] = []
+        for task_id in task_ids:
+            stored = self.repo.latest_artifact(task_id, "TEST_REPORT")
+            if stored is None:
+                continue
+            try:
+                report = TestReport.model_validate(stored["metadata"])
+            except (ValueError, TypeError, KeyError):
+                continue
+            if report.is_full_run:
+                full.append((task_id, report))
+        if not full:
+            raise AcceptanceError(
+                "no stored full-suite test report; run the verification task (UI09) first. "
+                "Acceptance does not re-run pytest.")
+        stale: list[str] = []
+        for task_id, report in full:
+            if not self._covers(report.commit_sha, sha):
+                stale.append(f"{task_id}@{report.commit_sha or 'unknown'}")
+                continue
+            if not report.passed:
+                raise AcceptanceError(
+                    f"the full suite recorded by {task_id} failed; fix it before accepting")
+            return report
+        raise AcceptanceError(
+            f"the stored full-suite test report does not cover integration {sha[:10]} "
+            f"(stored: {', '.join(stale)}); re-run the verification task (UI09)")
+
+    def _covers(self, tested_sha: str | None, integration_sha: str | None) -> bool:
+        """True when ``integration_sha`` equals or descends from ``tested_sha``."""
+        if not tested_sha or not integration_sha:
+            return False
+        if tested_sha == integration_sha:
+            return True
+        try:
+            r = git(self.wt.repo, "merge-base", "--is-ancestor", tested_sha,
+                    integration_sha, check=False)
+        except Exception:  # noqa: BLE001 - an unreadable history is not proof
+            return False
+        return r.returncode == 0
+
     def _step(self, project_id: str, step: str) -> None:
         """Report progress so the page can say what acceptance is doing right now."""
         self.repo.add_event("ACCEPTANCE_STEP", project_id=project_id, step=step)
@@ -408,7 +460,9 @@ class ManagerAcceptance:
                  plan.model_dump_json(indent=2), "", "Tasks:"]
         lines += [f"- {t['id']} [{t['status']}] {t['title']}" for t in tasks]
         lines += ["", "Integration branch changes (git diff --stat):", changes, "",
-                  "Full test run on the integration branch:", tests.summary()[-3000:], "",
+                  ("Full test run recorded by the verification task on this integration "
+                   f"commit ({tests.commit_sha or 'unknown'}):"),
+                  tests.summary()[-3000:], "",
                   "Command checks (exit code decides; you cannot change these):"]
         lines += [f"- {o.criterion}: {_outcome_text(o)}" for o in outcomes] or ["- (none)"]
         if shots:

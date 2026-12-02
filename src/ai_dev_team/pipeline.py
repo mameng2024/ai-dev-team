@@ -18,7 +18,7 @@ from .gitdiff import collect_diff
 from .pretest import PreTestReport, PreTestValidator
 from .repository import TaskRepository
 from .reviewer import Reviewer, build_input
-from .tester import Tester
+from .tester import TestReport, Tester, _workspace_head
 
 log = logging.getLogger(__name__)
 
@@ -144,8 +144,7 @@ class ReviewPipeline:
     def _review(self, task_id: str, report=None, diff=None) -> TaskStatus:
         """Reviewer stage: deterministic preflight first, then the Reviewer LLM."""
         ws = self.workspace_fn(task_id)
-        report = report or self.tester.run_checks(
-            ws, scope_files=self._scope_files(task_id))
+        report = report or self._reusable_report(task_id, ws)
         diff = diff or collect_diff(ws, self._base(task_id))
         task = self.repo.task_spec(task_id)
         attempt = (self.attempt_manager.latest(task_id)
@@ -239,6 +238,29 @@ class ReviewPipeline:
             return ModelRegistry.load(self.reviewer.config_path).get("reviewer").model
         except Exception:  # noqa: BLE001 - only a label on the live view
             return None
+
+    def _reusable_report(self, task_id: str, ws: Path):
+        """Re-run the gate only when the stored result cannot vouch for this code.
+
+        ``process()`` has just run the tests for the current workspace, so the Reviewer
+        normally reuses that artifact. It is re-run when the artifact is missing, targets
+        a different commit, or is a full-suite result from another scope — the code must
+        never be reviewed against evidence computed for different code.
+        """
+        stored = self.repo.latest_artifact(task_id, "TEST_REPORT")
+        head = _workspace_head(ws)
+        if stored is not None:
+            try:
+                previous = TestReport.model_validate(stored["metadata"])
+            except (ValueError, TypeError, KeyError):
+                previous = None
+            if previous is not None and not previous.is_stale_for(head):
+                log.info("%s: reusing the test report for %s", task_id, (head or "")[:10])
+                return previous
+            if previous is not None:
+                log.info("%s: stored test report is stale for %s; re-running",
+                         task_id, (head or "unknown")[:10])
+        return self.tester.run_checks(ws, scope_files=self._scope_files(task_id))
 
     def _scope_files(self, task_id: str) -> list[str] | None:
         """Files whose covering tests the per-task gate may run.

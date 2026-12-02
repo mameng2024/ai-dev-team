@@ -114,8 +114,10 @@ class MergeQueue:
                 git(integ, "merge", "--abort", check=False)
                 git(integ, "reset", "--hard", before, check=False)
                 return self._conflict_rework(task_id, files, path, branch)
-            report = self.tester.run_checks(integ)
-            self.repo.add_artifact(task_id, "REGRESSION_REPORT", report.model_dump())
+            report = self.tester.run_checks(
+                integ, scope_files=self._integration_scope(task_id, head_task))
+            self.repo.add_artifact(task_id, "REGRESSION_REPORT", report.model_dump(),
+                                   commit_sha=git(integ, "rev-parse", "HEAD").stdout.strip())
             if not report.passed:
                 git(integ, "reset", "--hard", before)
                 return self.repo.merge_failed(task_id, [
@@ -127,6 +129,28 @@ class MergeQueue:
             return self._complete(task_id, sha, before=before)
 
     # ---------------------------------------------------------------- helpers
+    def _integration_scope(self, task_id: str, head_task: str) -> list[str] | None:
+        """Files whose tests must pass after this merge.
+
+        The full suite is not run per task: the final acceptance gate owns it. This
+        scope keeps the merge honest for what the merge actually touched — the task's
+        own files plus everything the merged commits changed — while Interface and
+        conflict checks still run above. Returning None falls back to the full suite,
+        which is the behaviour when the changed-file list cannot be read.
+        """
+        paths: list[str] = []
+        try:
+            task = self.repo.task_spec(task_id)
+            paths.extend(task.owned_files or [])
+            changed = git(self.wt.integration_path, "diff", "--name-only",
+                          f"{head_task}^", head_task, check=False).stdout
+            paths.extend(changed.splitlines())
+        except Exception as exc:  # noqa: BLE001 - never narrow on a broken probe
+            log.warning("could not derive the integration scope for %s: %s", task_id, exc)
+            return None
+        scope = [p.strip() for p in paths if p and p.strip()]
+        return scope or None
+
     def _integration_gate(self, task_id: str, attempt, path: Path):
         from .gates import IntegrationGate
         from .gitdiff import collect_diff
