@@ -1,0 +1,273 @@
+"""Test responsibility boundaries: targeted per task, full only at integration/acceptance.
+
+Every stage runs the project's own commands through ``Tester.run_checks``. Only the
+per-task gate passes ``scope_files``; the merge regression and the acceptance run must
+keep the whole suite. ``TestReport.scope`` records which of the two actually ran so a
+targeted pass can never be reported as a full-project pass.
+"""
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from ai_dev_team.domain import TaskSpec
+from ai_dev_team.gitdiff import DiffBundle
+from ai_dev_team.pipeline import ReviewPipeline
+from ai_dev_team.reviewer import build_input
+from ai_dev_team.tester import (
+    TestReport,
+    Tester,
+    load_project_commands,
+    targeted_test_commands,
+)
+
+
+def _repo(tmp_path: Path) -> Path:
+    (tmp_path / "tests").mkdir()
+    for name in ("test_ui_smoke.py", "test_flow.py", "test_call_log.py", "test_runs.py"):
+        (tmp_path / "tests" / name).write_text("def test_ok():\n    assert True\n")
+    (tmp_path / "src" / "ai_dev_team").mkdir(parents=True)
+    (tmp_path / "src" / "ai_dev_team" / "app.html").write_text("<html></html>")
+    (tmp_path / "src" / "ai_dev_team" / "flow.py").write_text("x = 1\n")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    return tmp_path
+
+
+def test_targeted_scope_selects_ui_smoke_for_asset_tasks(tmp_path):
+    ws = _repo(tmp_path)
+    cmds = targeted_test_commands(
+        ws, ["src/ai_dev_team/app.html", "tests/test_ui_smoke.py"])
+    assert cmds == [["python", "-m", "pytest", "-q", "tests/test_ui_smoke.py"]]
+
+
+def test_targeted_scope_selects_matching_module_tests(tmp_path):
+    ws = _repo(tmp_path)
+    assert targeted_test_commands(ws, ["src/ai_dev_team/flow.py"]) == [
+        ["python", "-m", "pytest", "-q", "tests/test_flow.py"]]
+
+
+def test_targeted_scope_keeps_several_related_files(tmp_path):
+    ws = _repo(tmp_path)
+    cmds = targeted_test_commands(
+        ws, ["src/ai_dev_team/flow.py", "tests/test_call_log.py"])
+    assert cmds == [["python", "-m", "pytest", "-q",
+                     "tests/test_flow.py", "tests/test_call_log.py"]]
+
+
+def test_unknown_files_fall_back_to_the_full_suite(tmp_path):
+    """Never guess a narrow scope: an unmapped change keeps the project's own commands."""
+    ws = _repo(tmp_path)
+    assert targeted_test_commands(ws, ["docs/readme.md"]) == []
+    assert load_project_commands(ws)[0] == [["python", "-m", "pytest", "-q"]]
+
+
+def test_owned_test_paths_outside_tests_dir_are_rejected(tmp_path):
+    """`owned_files` comes from a plan, so it must not widen the gate to foreign code.
+
+    An absolute path, a `../` traversal, or a test outside `tests/` would otherwise let a
+    task satisfy its gate with files the worktree does not even contain.
+    """
+    ws = _repo(tmp_path)
+    (ws / "src" / "test_evil.py").write_text("def test_ok():\n    assert True\n")
+    (tmp_path / "test_escape.py").write_text("def test_ok():\n    assert True\n")
+    for claimed in ("../test_escape.py", "tests/../../test_escape.py",
+                    str(tmp_path / "test_escape.py"), "src/test_evil.py"):
+        assert targeted_test_commands(ws, [claimed]) == [], claimed
+
+
+def test_module_stem_runs_every_related_test_file(tmp_path):
+    """A stem-only mapping used to skip `test_flow_integration.py`.
+
+    A task breaking `flow` could then pass its gate on a green `test_flow.py` alone.
+    """
+    ws = _repo(tmp_path)
+    (ws / "tests" / "test_flow_integration.py").write_text("def test_ok():\n    assert True\n")
+    cmds = targeted_test_commands(ws, ["src/ai_dev_team/flow.py"])
+    assert cmds == [["python", "-m", "pytest", "-q",
+                     "tests/test_flow.py", "tests/test_flow_integration.py"]]
+
+
+def test_report_marks_targeted_runs_and_never_claims_a_full_pass():
+    targeted = TestReport(passed=True, scope="targeted")
+    full = TestReport(passed=True)
+    assert targeted.is_full_run is False
+    assert full.is_full_run is True
+    # Default must stay "full": an unlabelled report is the conservative reading.
+    assert TestReport(passed=True).scope == "full"
+
+
+def test_targeted_summary_is_distinguishable_from_a_full_pass():
+    targeted = TestReport(passed=True, scope="targeted").summary()
+    full = TestReport(passed=True, scope="full").summary()
+    assert targeted.startswith("overall: PASS (targeted")
+    assert full.startswith("overall: PASS") and "targeted" not in full
+
+
+def _empty_diff() -> DiffBundle:
+    return DiffBundle(base_ref="HEAD", head_sha=None)
+
+
+def test_reviewer_is_told_targeted_tests_are_expected():
+    task = TaskSpec(id="t", project_id="p", title="Adjust UI", description="d")
+    inp = build_input(task, [], _empty_diff(),
+                      TestReport(passed=True, scope="targeted"))
+    assert any("targeted run" in w for w in inp.warnings)
+    full = build_input(task, [], _empty_diff(),
+                       TestReport(passed=True, scope="full"))
+    assert not any("targeted run" in w for w in full.warnings)
+
+
+def test_run_checks_labels_a_narrowed_run_targeted(tmp_path, monkeypatch):
+    """The label must be produced by run_checks itself, not by the caller.
+
+    Narrowing `commands` without setting `scope` would report a task-scoped run as a
+    whole-project pass; only a test at this boundary can catch that.
+    """
+    ws = _repo(tmp_path)
+    (ws / ".ai-dev-team.yaml").write_text("test_commands:\n  - [python, -c, 'pass']\n")
+    monkeypatch.setattr("ai_dev_team.tester.targeted_test_commands",
+                        lambda workspace, owned: [["python", "-c", "pass"]])
+    report = Tester().run_checks(ws, scope_files=["src/ai_dev_team/flow.py"])
+    assert report.scope == "targeted"
+    assert report.is_full_run is False
+    assert report.summary().startswith("overall: PASS (targeted")
+
+
+def test_unscoped_run_checks_reports_full(tmp_path):
+    ws = _repo(tmp_path)
+    (ws / ".ai-dev-team.yaml").write_text("test_commands:\n  - [python, -c, 'pass']\n")
+    report = Tester().run_checks(ws)
+    assert report.scope == "full"
+    assert report.summary().startswith("overall: PASS")
+    assert "targeted" not in report.summary()
+
+
+def test_scope_vocabulary_is_closed():
+    with pytest.raises(ValidationError):
+        TestReport(passed=True, scope="fullsuite")
+
+
+def _pipeline(tmp_path, repo):
+    pipeline = ReviewPipeline.__new__(ReviewPipeline)
+    pipeline.repo = repo
+    pipeline.tester = Tester()
+    pipeline.workspace_fn = lambda task_id: tmp_path
+    pipeline.pretest = _OkPreTest()
+    pipeline.attempt_manager = None
+    pipeline.base_ref = "HEAD"
+    return pipeline
+
+
+class _Report:
+    ok = True
+
+    def as_dict(self):
+        return {}
+
+
+class _OkPreTest:
+    baseline = None
+
+    def validate(self, *args, **kwargs):
+        return _Report()
+
+
+class _PipelineRepo:
+    """Minimal repository surface used by process()/_review() before the gate."""
+
+    def __init__(self, status=None):
+        self._status = status
+
+    def status_of(self, task_id):
+        return self._status
+
+    def task_spec(self, task_id):
+        return TaskSpec(id=task_id, project_id="p", title="t", description="d",
+                        owned_files=["src/ai_dev_team/app.html"])
+
+    def add_artifact(self, *args, **kwargs):
+        return None
+
+    def rework_notes(self, task_id):
+        return []
+
+    def fail_tests(self, task_id, failures, **kwargs):
+        from ai_dev_team.domain import TaskStatus
+        return TaskStatus.REWORK
+
+
+def test_process_narrows_the_task_gate(tmp_path, monkeypatch):
+    """A regression that drops scope_files from process() must fail this test."""
+    from ai_dev_team.domain import TaskStatus
+
+    seen: list[list[str] | None] = []
+
+    def fake_run_checks(self, workspace, scope_files=None):
+        seen.append(scope_files)
+        return TestReport(passed=False, scope="targeted" if scope_files else "full")
+
+    monkeypatch.setattr(Tester, "run_checks", fake_run_checks)
+    pipeline = _pipeline(tmp_path, _PipelineRepo(status=TaskStatus.TESTING))
+    assert pipeline.process("p:t") == TaskStatus.REWORK
+    assert seen == [["src/ai_dev_team/app.html"]]
+
+
+def test_review_re_run_stays_scoped(tmp_path, monkeypatch):
+    """A regression that makes _review() narrow differently must fail this test."""
+    seen: list[list[str] | None] = []
+
+    def fake_run_checks(self, workspace, scope_files=None):
+        seen.append(scope_files)
+        return TestReport(passed=True, scope="targeted" if scope_files else "full")
+
+    def stop_after_gate(*args, **kwargs):
+        raise RuntimeError("stop after the gate call")
+
+    monkeypatch.setattr(Tester, "run_checks", fake_run_checks)
+    monkeypatch.setattr("ai_dev_team.pipeline.collect_diff", stop_after_gate)
+    pipeline = _pipeline(tmp_path, _PipelineRepo())
+    with pytest.raises(RuntimeError):
+        pipeline._review("p:t")
+    assert seen == [["src/ai_dev_team/app.html"]]
+
+
+def test_underscore_stems_are_not_mapped(tmp_path):
+    """Private modules have no predictable test file; fall back to the full suite."""
+    ws = _repo(tmp_path)
+    (ws / "tests" / "test__internal.py").write_text("def test_ok():\n    assert True\n")
+    assert targeted_test_commands(ws, ["src/ai_dev_team/_internal.py"]) == []
+
+
+def test_substring_stem_matching_is_intentionally_broad(tmp_path):
+    """`run.py` also selects `test_runs.py`: over-selecting is the safe direction,
+    under-selecting could pass a task that broke a related test."""
+    ws = _repo(tmp_path)
+    assert targeted_test_commands(ws, ["src/ai_dev_team/run.py"]) == [
+        ["python", "-m", "pytest", "-q", "tests/test_runs.py"]]
+
+
+def test_no_gate_module_narrows_its_test_run():
+    """merger/acceptance/verification must call run_checks with the workspace only.
+
+    Asserted structurally on the call nodes rather than on source text: a positional
+    scope (`run_checks(integ, ["tests/test_one.py"])`) leaves a substring check green
+    while silently narrowing the merge regression, which is the one way invariant 2 can
+    still break undetected.
+    """
+    import ast
+    import inspect
+
+    from ai_dev_team import acceptance, merger, verification
+
+    for module in (acceptance, merger, verification):
+        calls = [n for n in ast.walk(ast.parse(inspect.getsource(module)))
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr == "run_checks"]
+        assert calls, f"{module.__name__}: no run_checks call found"
+        for c in calls:
+            # run_checks(workspace) passes the workspace positionally, so at most one
+            # positional argument is correct.
+            assert len(c.args) <= 1, (
+                f"{module.__name__}: extra positional scope at line {c.lineno}")
+            assert not any(k.arg == "scope_files" for k in c.keywords), (
+                f"{module.__name__}: scope_files at line {c.lineno}")

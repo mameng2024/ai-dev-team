@@ -144,7 +144,8 @@ class ReviewPipeline:
     def _review(self, task_id: str, report=None, diff=None) -> TaskStatus:
         """Reviewer stage: deterministic preflight first, then the Reviewer LLM."""
         ws = self.workspace_fn(task_id)
-        report = report or self.tester.run_checks(ws)
+        report = report or self.tester.run_checks(
+            ws, scope_files=self._scope_files(task_id))
         diff = diff or collect_diff(ws, self._base(task_id))
         task = self.repo.task_spec(task_id)
         attempt = (self.attempt_manager.latest(task_id)

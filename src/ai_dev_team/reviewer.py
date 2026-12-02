@@ -78,6 +78,12 @@ def build_input(task: TaskSpec, previous_fixes: list[str], diff: DiffBundle,
         warnings.append("diff truncated; request smaller tasks if you cannot judge")
     if tests.detected:
         warnings.append("test commands were auto-detected (project has no .ai-dev-team.yaml)")
+    if not tests.is_full_run:
+        warnings.append(
+            "tests were scoped to this task's files (targeted run, not the full suite); "
+            "the full regression runs at integration/acceptance. Judge this task on its "
+            "own change, but do NOT pass a diff that visibly breaks behaviour outside the "
+            "tests that ran — request targeted coverage for it instead.")
     if contract_report and not contract_report.get("passed"):
         warnings.append("deterministic contract checks failed: " + "; ".join(
             c.get("name", "") for c in contract_report.get("checks", []) if not c.get("passed")))

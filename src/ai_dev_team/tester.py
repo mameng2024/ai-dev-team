@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -34,9 +35,20 @@ class TestReport(BaseModel):
     commands: list[CommandResult] = Field(default_factory=list)
     detected: bool = False      # commands were auto-detected, not configured
     note: str | None = None
+    # "targeted": only the tests covering one task's files. "full": the project's whole
+    # suite. A targeted run must never be reported as a full-project pass.
+    scope: Literal["targeted", "full"] = "full"
+
+    @property
+    def is_full_run(self) -> bool:
+        return self.scope == "full"
 
     def summary(self) -> str:
-        lines = [f"overall: {'PASS' if self.passed else 'FAIL'}"]
+        # A narrowed run must never read as a whole-project pass: the header states the
+        # scope, so stored TEST_REPORT artifacts and the Reviewer see it.
+        header = ("overall: " + ("PASS" if self.passed else "FAIL")
+                  + (" (targeted: task's own tests only)" if self.scope == "targeted" else ""))
+        lines = [header]
         if self.note:
             lines.append(f"note: {self.note}")
         for c in self.commands:
@@ -146,20 +158,45 @@ def _is_test_path(path: str) -> bool:
     return name.startswith("test_") and name.endswith(".py")
 
 
-def _module_test_candidates(workspace: Path, source: str) -> list[str]:
-    """Test files that plausibly cover a changed source file.
+def _safe_workspace_path(workspace: Path, path: str) -> Path | None:
+    """The path only when it is a plain file inside this workspace's tests/ dir.
 
-    `src/ai_dev_team/flow.py` maps to tests/test_flow.py; a frontend asset such as
-    `app.js` maps to the UI smoke tests that drive those pages.
+    ``owned_files`` comes from a plan, so it must be treated as untrusted input: an
+    absolute path, a ``../`` traversal, or a test living outside ``tests/`` would let a
+    task satisfy its gate with code the worktree does not even contain.
+    """
+    raw = Path(path)
+    if raw.is_absolute() or ".." in raw.parts:
+        return None
+    if raw.parts[:1] != ("tests",):
+        return None
+    root = (workspace / "tests").resolve()
+    target = (workspace / raw).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        return None
+    return raw
+
+
+def _module_test_candidates(workspace: Path, source: str) -> list[str]:
+    """Every test file whose name mentions the changed module.
+
+    `src/ai_dev_team/flow.py` covers `test_flow.py` but also `test_flow_integration.py`
+    and `test_flow_persistence.py`. Matching the stem anywhere in `test_*.py` keeps the
+    narrowed gate from passing a task that broke a related test the stem-only mapping
+    would have skipped.
     """
     stem = Path(source).stem
+    if not stem or stem.startswith("_"):
+        return []
     tests = workspace / "tests"
     if not tests.is_dir():
         return []
-    hits = [f"tests/test_{stem}.py"] if (tests / f"test_{stem}.py").is_file() else []
-    for candidate in (f"tests/test_{stem}s.py", f"tests/test_{stem}_ui.py"):
-        if (tests / Path(candidate).name).is_file():
-            hits.append(candidate)
+    hits = [f"tests/{p.name}" for p in sorted(tests.glob(f"test_*{stem}*.py"))]
+    # `test_flows.py` / `test_flow_ui.py` style plurals are covered by the glob above;
+    # keep an explicit exact match for stems the glob cannot express.
+    exact = tests / f"test_{stem}.py"
+    if exact.is_file() and f"tests/{exact.name}" not in hits:
+        hits.insert(0, f"tests/{exact.name}")
     return hits
 
 
@@ -179,8 +216,9 @@ def targeted_test_commands(workspace: Path, owned_files: list[str] | None) -> li
     ui_task = False
     for path in owned:
         if _is_test_path(path):
-            if (workspace / path).is_file():
-                selected.append(path)
+            safe = _safe_workspace_path(workspace, path)
+            if safe is not None:
+                selected.append(safe.as_posix())
             continue
         if path.endswith(UI_ASSET_SUFFIXES):
             ui_task = True
@@ -236,11 +274,13 @@ class Tester:
         """
         commands, detected, timeout_s = load_project_commands(workspace)
         narrowed = targeted_test_commands(workspace, scope_files) if scope_files else []
+        scope: Literal["targeted", "full"] = "full"
         if narrowed:
             commands = narrowed
+            scope = "targeted"
         if not commands:
             return TestReport(
-                passed=not self.require_tests, detected=detected,
+                passed=not self.require_tests, detected=detected, scope=scope,
                 note=f"no test commands found; add `test_commands:` to {PROJECT_CONFIG}")
         results: list[CommandResult] = []
         for cmd in commands:
@@ -264,4 +304,4 @@ class Tester:
                                              duration_s=time.monotonic() - start,
                                              output_tail=f"command not found: {cmd[0]}"))
         return TestReport(passed=all(c.exit_code == 0 for c in results), commands=results,
-                          detected=detected)
+                          detected=detected, scope=scope)
