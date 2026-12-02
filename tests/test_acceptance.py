@@ -1,6 +1,7 @@
 """Final acceptance: program checks decide, the Manager only judges with evidence,
 the person has the last word."""
 import os
+import subprocess
 import sys
 from pathlib import Path
 

@@ -188,6 +188,9 @@ class _PipelineRepo:
     def add_artifact(self, *args, **kwargs):
         return None
 
+    def latest_artifact(self, task_id, artifact_type):
+        return None
+
     def rework_notes(self, task_id):
         return []
 
@@ -265,7 +268,7 @@ def test_no_gate_module_narrows_its_test_run():
     # Verification and the merge stage both call run_checks; verification must stay
     # unscoped (it is the full-suite owner), the merge stage may pass its own scope.
     allowed_scope = {"ai_dev_team.merger"}
-    for module in (acceptance, merger, verification):
+    for module in (merger, verification):
         calls = [n for n in ast.walk(ast.parse(inspect.getsource(module)))
                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                  and n.func.attr == "run_checks"]
@@ -279,3 +282,149 @@ def test_no_gate_module_narrows_its_test_run():
                 continue
             assert not any(k.arg == "scope_files" for k in c.keywords), (
                 f"{module.__name__}: scope_files at line {c.lineno}")
+
+
+# ---------------------------------------------------------------- commit binding
+
+def test_run_checks_stamps_the_workspace_head(tmp_path):
+    """A report must say what code it verified, or nothing can safely reuse it."""
+    ws = _repo(tmp_path)
+    (ws / ".ai-dev-team.yaml").write_text("test_commands:\n  - [python, -c, 'pass']\n")
+    import subprocess
+    subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=ws, check=True)
+    subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t",
+                    "commit", "-qm", "init"], cwd=ws, check=True)
+    report = Tester().run_checks(ws)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ws,
+                          capture_output=True, text=True).stdout.strip()
+    assert report.commit_sha == head
+    assert not report.is_stale_for(head)
+
+
+def test_report_for_other_code_is_stale():
+    before = TestReport(passed=True, commit_sha="a" * 40)
+    assert before.is_stale_for("b" * 40)
+    assert before.is_stale_for(None)
+    assert TestReport(passed=True).is_stale_for("a" * 40), "unstamped results never count"
+
+
+def test_reviewer_reuses_a_fresh_stored_report(tmp_path, monkeypatch):
+    """The Reviewer must not re-run tests that already cover the same code."""
+    from ai_dev_team.pipeline import ReviewPipeline
+
+    ws = _repo(tmp_path)
+    recorded = TestReport(passed=True, scope="targeted", commit_sha="c" * 40)
+    calls: list = []
+
+    class Repo:
+        def latest_artifact(self, task_id, kind):
+            return {"metadata": recorded.model_dump()}
+
+        def task_spec(self, task_id):
+            return TaskSpec(id=task_id, project_id="p", title="t", description="d",
+                            owned_files=["src/ai_dev_team/app.html"])
+
+    def fake_checks(self, workspace, scope_files=None, commit_sha=None):
+        calls.append(scope_files)
+        return TestReport(passed=True, scope="targeted", commit_sha="c" * 40)
+
+    monkeypatch.setattr(Tester, "run_checks", fake_checks)
+    monkeypatch.setattr("ai_dev_team.pipeline._workspace_head", lambda w: "c" * 40)
+    pipeline = ReviewPipeline.__new__(ReviewPipeline)
+    pipeline.repo = Repo()
+    pipeline.tester = Tester()
+    reused = pipeline._reusable_report("p:t", ws)
+    assert reused.commit_sha == recorded.commit_sha
+    assert reused.scope == "targeted"
+    assert calls == [], "a fresh stored report must be reused, not re-run"
+
+
+def test_reviewer_reruns_when_the_stored_report_is_stale(tmp_path, monkeypatch):
+    from ai_dev_team.pipeline import ReviewPipeline
+
+    ws = _repo(tmp_path)
+    stale = TestReport(passed=True, scope="targeted", commit_sha="d" * 40)
+    calls: list = []
+
+    class Repo:
+        def latest_artifact(self, task_id, kind):
+            return {"metadata": stale.model_dump()}
+
+        def task_spec(self, task_id):
+            return TaskSpec(id=task_id, project_id="p", title="t", description="d",
+                            owned_files=["src/ai_dev_team/app.html"])
+
+    def fake_checks(self, workspace, scope_files=None, commit_sha=None):
+        calls.append(scope_files)
+        return TestReport(passed=True, scope="targeted", commit_sha="e" * 40)
+
+    monkeypatch.setattr(Tester, "run_checks", fake_checks)
+    monkeypatch.setattr("ai_dev_team.pipeline._workspace_head", lambda w: "e" * 40)
+    pipeline = ReviewPipeline.__new__(ReviewPipeline)
+    pipeline.repo = Repo()
+    pipeline.tester = Tester()
+    fresh = pipeline._reusable_report("p:t", ws)
+    assert calls == [["src/ai_dev_team/app.html"]], "stale evidence must be replaced"
+    assert fresh.commit_sha == "e" * 40
+
+
+def test_acceptance_refuses_a_missing_full_report():
+    """No stored full-suite report means no acceptance — it must not silently re-run."""
+    from ai_dev_team.acceptance import AcceptanceError, ManagerAcceptance
+
+    class Repo:
+        def latest_artifact(self, task_id, kind):
+            return None
+
+    acc = ManagerAcceptance.__new__(ManagerAcceptance)
+    acc.repo = Repo()
+    with pytest.raises(AcceptanceError, match="no stored full-suite test report"):
+        acc._verified_full_suite({"task_ids": ["p:T1"]}, "f" * 40)
+
+
+def test_acceptance_refuses_a_targeted_report_as_evidence():
+    from ai_dev_team.acceptance import AcceptanceError, ManagerAcceptance
+
+    targeted = TestReport(passed=True, scope="targeted", commit_sha="f" * 40)
+
+    class Repo:
+        def latest_artifact(self, task_id, kind):
+            return {"metadata": targeted.model_dump()}
+
+    acc = ManagerAcceptance.__new__(ManagerAcceptance)
+    acc.repo = Repo()
+    with pytest.raises(AcceptanceError, match="no stored full-suite test report"):
+        acc._verified_full_suite({"task_ids": ["p:T1"]}, "f" * 40)
+
+
+def test_acceptance_refuses_a_stale_full_report():
+    from ai_dev_team.acceptance import AcceptanceError, ManagerAcceptance
+
+    old = TestReport(passed=True, commit_sha="1" * 40)
+
+    class Repo:
+        def latest_artifact(self, task_id, kind):
+            return {"metadata": old.model_dump()}
+
+    acc = ManagerAcceptance.__new__(ManagerAcceptance)
+    acc.repo = Repo()
+    acc.wt = type("W", (), {"repo": "nope"})()
+    with pytest.raises(AcceptanceError, match="does not cover integration"):
+        acc._verified_full_suite({"task_ids": ["p:T1"]}, "2" * 40)
+
+
+def test_acceptance_refuses_a_failing_full_report():
+    from ai_dev_team.acceptance import AcceptanceError, ManagerAcceptance
+
+    failed = TestReport(passed=False, commit_sha="3" * 40)
+
+    class Repo:
+        def latest_artifact(self, task_id, kind):
+            return {"metadata": failed.model_dump()}
+
+    acc = ManagerAcceptance.__new__(ManagerAcceptance)
+    acc.repo = Repo()
+    acc.wt = type("W", (), {"repo": "nope"})()
+    with pytest.raises(AcceptanceError, match="failed"):
+        acc._verified_full_suite({"task_ids": ["p:T1"]}, "3" * 40)
