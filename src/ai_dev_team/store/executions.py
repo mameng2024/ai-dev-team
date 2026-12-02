@@ -180,6 +180,53 @@ class ExecutionStore:
                 or ex["status"] != "ACTIVE":
             raise TransitionError(f"{claim.task.id}: lease lost by {claim.worker_id}")
 
+    def reopen_task(self, task_id: str, *, reason: str) -> TaskStatus:
+        """Reopen a COMPLETED task whose work was never really done.
+
+        The only supported way out of the terminal COMPLETED state. It exists because a
+        task can be marked complete without a Developer/Reviewer pass ever running (for
+        example when it was misclassified as verification-only). Unlike
+        ``retry_blocked`` it does **not** reset ``retry_count``: the reopen is an audit
+        correction, not a retry the model earned.
+
+        Refuses while the task still holds a live execution or a fresh RUNNING model
+        call, so a worker is never writing to a worktree the queue just requeued.
+        """
+        reason = (reason or "").strip()
+        if not reason:
+            raise ValueError("reopen_task requires a reason: it is recorded for audit")
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown task: {task_id}")
+            if TaskStatus(row["status"]) != S.COMPLETED:
+                raise TransitionError(
+                    f"{task_id} is {row['status']}, only COMPLETED tasks can be reopened")
+            busy = conn.execute(
+                "SELECT 1 FROM executions WHERE task_id=? AND status='ACTIVE' LIMIT 1",
+                (task_id,)).fetchone()
+            if busy is not None:
+                raise TransitionError(f"{task_id} still has an ACTIVE execution; stop it first")
+            fresh = conn.execute(
+                """SELECT 1 FROM model_calls WHERE task_id=? AND status='RUNNING'
+                   AND created_at >= datetime('now','-35 minutes') LIMIT 1""",
+                (task_id,)).fetchone()
+            if fresh is not None:
+                raise TransitionError(f"{task_id} still has a running model call; wait it out")
+            deps = conn.execute(
+                """SELECT COUNT(*) FROM task_dependencies d JOIN tasks t
+                   ON t.id=d.depends_on_task_id
+                   WHERE d.task_id=? AND d.dependency_type <> 'optional'
+                     AND t.status <> 'COMPLETED'""", (task_id,)).fetchone()[0]
+            self._transition(
+                conn, task_id, S.PENDING if deps else S.READY,
+                reason=f"reopened: {reason}",
+                expected=S.COMPLETED,
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "assigned_worker=NULL")
+            return TaskStatus(conn.execute(
+                "SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()["status"])
+
     def retry_blocked(self, project_id: str,
                       task_ids: list[str] | None = None) -> list[str]:
         """Give BLOCKED tasks a fresh set of retries (user's 重试).

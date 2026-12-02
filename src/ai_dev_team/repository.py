@@ -97,7 +97,7 @@ ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
     S.MERGED: {S.COMPLETED},
     S.BLOCKED: {S.READY, S.PENDING, S.CANCELLED},
     S.FAILED: {S.READY, S.BLOCKED, S.CANCELLED},
-    S.COMPLETED: set(),
+    S.COMPLETED: {S.READY},   # only via reopen_task(reason=...), never a silent transition
     S.CANCELLED: set(),
 }
 
@@ -118,6 +118,8 @@ _TRANSITION_HINTS = {
     (S.BLOCKED, S.READY): "Next: retry_blocked() after fixing the cause (or re-plan).",
     (S.FAILED, S.READY): "Next: retry the task from the scheduler/rework path, not directly.",
     (S.REWORK, S.READY): "Next: apply_review(REWORK) requeues it; do not force READY.",
+    (S.COMPLETED, S.READY): "Next: reopen_task(task_id, reason=...) for a task that was "
+                            "marked complete without real work; it is audited.",
 }
 
 

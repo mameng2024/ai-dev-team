@@ -338,6 +338,27 @@ def retry_blocked(
         print("点「正式开发」继续。")
 
 
+@app.command("reopen")
+def reopen(task_id: str,
+           reason: str = typer.Option(..., "--reason",
+                                      help="Why this completed task must run again (audited)")):
+    """Reopen a COMPLETED task that never actually did its work.
+
+    Unlike retry-blocked this keeps retry_count: the reopen is an audit correction, not
+    a retry the task earned. Refuses while the task has a live execution or model call.
+    """
+    _, repo = _repo()
+    try:
+        status = repo.reopen_task(task_id, reason=reason)
+    except (KeyError, ValueError) as exc:
+        print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    except Exception as exc:  # noqa: BLE001 - TransitionError and friends
+        print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    print(f"[green]{task_id} reopened[/green] -> {status.value}")
+
+
 @app.command()
 def recover():
     """Return tasks with expired leases (crashed/stopped workers) to READY."""
