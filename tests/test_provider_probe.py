@@ -181,5 +181,9 @@ def test_registry_listing_and_factory():
     from ai_dev_team.executors import DryRunExecutor
 
     assert isinstance(create_executor("dry-run"), DryRunExecutor)
+    from ai_dev_team.executors.omp import OmpExecutor
+
+    assert isinstance(create_executor("omp"), OmpExecutor)
+    assert entries["omp"]["planned"] is False
     with pytest.raises(KeyError):
-        create_executor("omp")
+        create_executor("no-such-executor")
