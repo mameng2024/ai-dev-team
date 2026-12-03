@@ -16,6 +16,7 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; }
 .compare-card tr.click:hover td { background: var(--surface-2); }
 
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.grid > .card { margin-bottom: 0; }
 @media (max-width: 919px) { .grid { grid-template-columns: 1fr; } }
 @media (min-width: 920px) {
   .grid > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
@@ -31,7 +32,7 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 input.model { flex: 1; min-width: 180px; font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-base); }
 textarea { width: 100%; font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-base); min-height: 48px; }
 
-button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 5px 11px; cursor: pointer; }
+button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 5px 11px; cursor: pointer; white-space: nowrap; }
 button:hover { border-color: var(--line-strong); }
 button.danger { color: var(--err); }
 button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
@@ -45,16 +46,19 @@ button:disabled { opacity: .5; cursor: default; }
 .livechip::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
 
 .tablewrap { overflow-x: auto; }
+.tablewrap table { min-width: 900px; }
+.keystat { white-space: nowrap; }
 .tablewrap th { white-space: nowrap; }
 .tablewrap td { min-width: 0; }
 .tablewrap td input { width: 100%; min-width: 0; }
 .tablewrap td .keyedit input { width: 130px; min-width: 90px; }
 .btn-group { display: flex; gap: 6px; flex-wrap: nowrap; align-items: center; }
 
-details.adv { margin-top: 12px; }
+details.adv { margin-top: 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg, 10px); padding: 12px 14px; }
 details.adv > summary { cursor: pointer; color: var(--mute); font-size: var(--text-base); font-weight: 600; }
 details.adv > summary:hover { color: var(--ink); }
-details.adv .card { margin-top: 10px; }
+details.adv .card { margin-top: 10px; border: none; background: transparent; padding: 0; }
+.settings-pair details.adv { margin-top: 0; }
 
 .title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .title b { font-size: var(--text-md); }

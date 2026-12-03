@@ -523,7 +523,7 @@ function renderProviders(){
         oninput:e=>{const v=e.target.value.trim(); if(v) p.api_base=v; else delete p.api_base; syncSibs("api_base",v||undefined); changed();}})),
       el("td",{},el("input",{type:"number",min:"1",value:p.max_concurrency??"",placeholder:"不限",
         oninput:e=>{const v=e.target.value.trim(); if(v==="") delete p.max_concurrency; else p.max_concurrency=Number(v); changed();}})),
-      el("td",{},status),
+      el("td",{class:"keystat"},status),
       actions));
   }
 }
