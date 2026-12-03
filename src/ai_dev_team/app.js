@@ -466,7 +466,7 @@ function renderAgents(d){
     box.classList.toggle("blocked", false);
     box.classList.toggle("done", !info.thinking && !!info.last_done);
     const state = info.thinking ? `思考中 ${flowSecs(info.elapsed_s)}`
-      : info.last_done ? (info.last_done.status === "OK" ? "✓ 已完成" : "上次未成功")
+      : info.last_done ? (info.last_done.status === "OK" ? "已完成" : "上次未成功")
       : "尚未开始";
     const st = box.querySelector(".state"); st.textContent = state; st.title = state;
     const t = box.querySelector(".task");
@@ -509,7 +509,7 @@ function renderDevelopers(d){
     name.title = dev.id;
     const st = box.querySelector(".state");
     const state = dev.thinking ? `执行中 ${flowSecs(dev.elapsed_s)}`
-      : dev.last_done ? (dev.last_done.status === "OK" ? "✓ 已完成" : "上次未成功") : "尚未开始";
+      : dev.last_done ? (dev.last_done.status === "OK" ? "已完成" : "上次未成功") : "尚未开始";
     st.textContent = state; st.title = state;
     const m = box.querySelector(".model");
     m.textContent = shortModel(dev.model || "") + (dev.executor && dev.executor !== "llm" ? " · " + dev.executor : "");
@@ -521,10 +521,13 @@ function renderDevelopers(d){
   }
 }
 // Line geometry between two boxes. kind: "fwd" (flow direction), "back"
-// (reviewer -> developer, routed along the bottom), "return" (reviewer ->
-// manager, routed along the top). Handles the wide 4-column layout and the
-// narrow 2x2 fallback, including the stacked Developer column.
-function edgeGeom(fromId, toId, kind, flow){
+// (reviewer -> developer: the bottom-most Developer is routed along the
+// bottom; any Developer above it is reached through the gap between its own
+// card and the card below, so the line never sweeps across a sibling card),
+// "return" (reviewer -> manager, routed along the top). Handles the wide
+// 4-column layout and the narrow 2x2 fallback, including the stacked
+// Developer column.
+function edgeGeom(fromId, toId, kind, flow, nextId){
   const fr = flow.getBoundingClientRect();
   const R = id => { const b = $(id).getBoundingClientRect();
     return {l:b.left-fr.left, r:b.right-fr.left, t:b.top-fr.top, b:b.bottom-fr.top,
@@ -532,6 +535,11 @@ function edgeGeom(fromId, toId, kind, flow){
   const a = R(fromId), z = R(toId), pad = 5;
   const wide = Math.abs(R("ag-manager").cy - R("ag-reviewer").cy) < 20;
   if(kind === "back"){
+    if(nextId){  // a sibling card sits below: thread the inter-card gap
+      const nz = R(nextId), yc = (z.b + nz.t) / 2, x2 = z.cx + 10;
+      return {d:`M${a.l-pad},${yc} L${x2},${yc} L${x2},${z.b+2}`,
+              lx:(a.l + x2)/2, ly:yc-6, anchor:"middle"};
+    }
     const y = Math.max(a.b, z.b) + 22, x1 = a.cx - 10, x2 = z.cx + 10;
     return {d:`M${x1},${a.b+2} Q${(x1+x2)/2},${y} ${x2},${z.b+2}`, lx:(x1+x2)/2, ly:y+2, anchor:"middle"};
   }
@@ -569,15 +577,16 @@ function renderEdges(d){
     const rk = e.from+">"+e.to;
     const kind = rk === "reviewer>developer" ? "back" : rk === "reviewer>manager" ? "return" : "fwd";
     let pairs;
-    if(e.from === "developer") pairs = devs.map(x => ["ag-"+x.id, elId(e.to), x]);
-    else if(e.to === "developer") pairs = devs.map(x => [elId(e.from), "ag-"+x.id, x]);
-    else pairs = [[elId(e.from), elId(e.to), null]];
+    if(e.from === "developer") pairs = devs.map(x => ["ag-"+x.id, elId(e.to), x, null]);
+    else if(e.to === "developer") pairs = devs.map((x, i) => [elId(e.from), "ag-"+x.id, x,
+      i + 1 < devs.length ? "ag-"+devs[i+1].id : null]);
+    else pairs = [[elId(e.from), elId(e.to), null, null]];
     let labelled = false;
-    for(const [fid, tid, dev] of pairs){
+    for(const [fid, tid, dev, nextId] of pairs){
       if(!$(fid) || !$(tid)) continue;
       let active = e.active;
       if(dev && e.to === "developer" && dev.thinking) active = true;
-      const geo = edgeGeom(fid, tid, kind, flow); if(!geo) continue;
+      const geo = edgeGeom(fid, tid, kind, flow, nextId); if(!geo) continue;
       const color = active ? (EDGE_COLOR[rk]||"#2f5bea") : "var(--line-strong, #c9c9c4)";
       const mid = "arrow-"+fid+"-"+tid;
       const marker = mk("marker",{id:mid, viewBox:"0 0 10 10", refX:"6", refY:"5", markerWidth:"3.2", markerHeight:"3.2", orient:"auto-start-reverse"});
