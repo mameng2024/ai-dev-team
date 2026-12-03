@@ -29,6 +29,9 @@ class ProviderConfig(BaseModel):
     litellm_provider: str | None = None
     # Where to create a key; shown when the key is missing.
     key_url: str | None = None
+    # Web console of the provider (e.g. a local router's admin page). When unset, the
+    # settings page derives it from api_base for local providers.
+    console_url: str | None = None
     max_concurrency: int | None = Field(default=None, ge=1)
     # Set for endpoints on the local machine: the system proxy (macOS HTTPProxy) applies
     # to 127.0.0.1 too unless it is excluded, and a proxied loopback call just times out.
@@ -219,4 +222,6 @@ class Settings(BaseModel):
                 problems.append(msg)
         if shutil.which(self.opencode_bin) is None:
             problems.append(f"OpenCode binary '{self.opencode_bin}' not found on PATH")
+        if not reg.by_role(AgentRole.DEVELOPER):
+            problems.append("no DEVELOPER configured: nobody is assigned to write code")
         return problems

@@ -380,7 +380,7 @@ def run(project_id: str,
             False, "--all-tasks",
             help="Run every READY task in the project, not only the latest plan.")):
     """Dispatch READY tasks to developer-a / developer-b (max 2 concurrent)."""
-    from .executors import DryRunExecutor
+    from .executors.registry import create_executor
     from .scheduler import DurableScheduler, WorkerSpec
 
     settings, repo = _repo()
@@ -400,12 +400,12 @@ def run(project_id: str,
             src.backup(dst)
         repo = TaskRepository(Database(copy), run_id=os.getenv("AI_DEV_TEAM_RUN_ID") or None)
         print("[dim]Dry run on a copy of the database; real task states are not changed.[/dim]")
-        executor = DryRunExecutor()
+        executor = create_executor("dry-run")
         workspace_fn = lambda claim: Path(".")
         if review:
             print("[yellow]--review needs --opencode (dry-run writes no code).[/yellow]")
     else:
-        from .executors.opencode import OpenCodeExecutor, probe
+        from .executors.opencode import probe
 
         wt = _worktrees(repo, project_id)
         attempt_manager = _attempts(repo, project_id)
@@ -413,7 +413,8 @@ def run(project_id: str,
         if caps.error:
             print(f"[red]{caps.error}[/red]")
             raise typer.Exit(1)
-        executor = OpenCodeExecutor(
+        executor = create_executor(
+            "opencode",
             settings.opencode_bin, settings.command_timeout_seconds,
             auto_approve=reg.opencode.auto_approve, env=reg.key_env(),
             model_map=reg.opencode.model_map, caps=caps)

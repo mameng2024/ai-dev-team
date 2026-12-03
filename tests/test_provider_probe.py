@@ -1,0 +1,160 @@
+"""Stage 0: provider probe, executor registry, and new config checks."""
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from ai_dev_team.config_service import check, console_url_for, is_local_base, probe_provider
+from ai_dev_team.executors.registry import create_executor, list_executors
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_DEV_TEAM_HOME", str(tmp_path / "aidt-home"))
+    yield
+
+
+class _ModelsHandler(BaseHTTPRequestHandler):
+    code = 200
+
+    def log_message(self, *args):  # quiet
+        pass
+
+    def do_GET(self):
+        body = json.dumps({"data": [{"id": "a"}, {"id": "b"}, {"id": "c"}]}).encode()
+        self.send_response(type(self).code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture()
+def stub_server():
+    servers = []
+
+    def start(code: int = 200) -> str:
+        handler = type("H", (_ModelsHandler,), {"code": code})
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        servers.append(srv)
+        return f"http://127.0.0.1:{srv.server_address[1]}/v1"
+
+    yield start
+    for srv in servers:
+        srv.shutdown()
+
+
+def _cfg(base: str, env: str = "PROBE_TEST_KEY") -> dict:
+    return {"providers": {"router": {"api_key_env": env, "api_base": base,
+                                     "no_proxy": True}},
+            "agents": {}}
+
+
+def test_probe_ok_counts_models(stub_server, monkeypatch):
+    monkeypatch.setenv("PROBE_TEST_KEY", "secret")
+    out = probe_provider(_cfg(stub_server(200)), "router")
+    assert out["status"] == "ok"
+    assert out["models"] == 3
+    assert out["local"] is True
+
+
+def test_probe_auth(stub_server, monkeypatch):
+    monkeypatch.setenv("PROBE_TEST_KEY", "bad")
+    out = probe_provider(_cfg(stub_server(401)), "router")
+    assert out["status"] == "auth"
+
+
+def test_probe_unreachable(monkeypatch):
+    monkeypatch.setenv("PROBE_TEST_KEY", "secret")
+    out = probe_provider(_cfg("http://127.0.0.1:1/v1"), "router", timeout_s=1.0)
+    assert out["status"] == "unreachable"
+
+
+def test_probe_no_key(monkeypatch):
+    monkeypatch.delenv("PROBE_TEST_KEY", raising=False)
+    out = probe_provider(_cfg("http://127.0.0.1:20128/v1"), "router")
+    assert out["status"] == "no_key"
+
+
+def test_probe_unknown_provider():
+    assert probe_provider({"providers": {}}, "nope")["status"] == "unknown_provider"
+
+
+def test_console_url_derivation():
+    assert console_url_for({"api_base": "http://127.0.0.1:20128/v1"}) == \
+        "http://127.0.0.1:20128"
+    assert console_url_for({"api_base": "https://openrouter.ai/api/v1"}) == \
+        "https://openrouter.ai"
+    assert console_url_for({"console_url": "http://x:9/ui",
+                            "api_base": "http://127.0.0.1:20128/v1"}) == "http://x:9/ui"
+    assert is_local_base("http://localhost:8080/v1") is True
+    assert is_local_base("https://openrouter.ai/api/v1") is False
+    assert is_local_base(None) is False
+
+
+def _base_config(devs: dict | None) -> dict:
+    agents = {
+        "manager": {"role": "MANAGER", "provider": "p1", "model": "p1/m-a"},
+        "reviewer": {"role": "REVIEWER", "provider": "p2", "model": "p2/m-b"},
+    }
+    agents.update(devs or {})
+    return {"providers": {"p1": {"api_key_env": "P1_KEY"},
+                          "p2": {"api_key_env": "P2_KEY"},
+                          "router": {"api_key_env": "R_KEY",
+                                     "api_base": "http://127.0.0.1:20128/v1"}},
+            "agents": agents}
+
+
+@pytest.fixture()
+def _keys(monkeypatch):
+    for name in ("P1_KEY", "P2_KEY", "R_KEY"):
+        monkeypatch.setenv(name, "x")
+
+
+def test_check_warns_without_developer(_keys):
+    errors, warnings = check(_base_config(None))
+    assert errors == []
+    assert any("没有配置 Developer" in w for w in warnings)
+
+
+def test_check_opencode_base_warning_and_fix(_keys, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    dev = {"dev-a": {"role": "DEVELOPER", "provider": "router",
+                     "model": "router/m-c", "executor": "opencode"}}
+    _, warnings = check(_base_config(dev))
+    assert any("opencode.json" in w for w in warnings)
+
+    cfg_dir = tmp_path / ".config" / "opencode"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "opencode.json").write_text(json.dumps(
+        {"provider": {"9router": {"options": {"baseURL": "http://127.0.0.1:20128/v1"}}}}),
+        encoding="utf-8")
+    _, warnings = check(_base_config(dev))
+    assert not any("opencode.json" in w for w in warnings)
+
+
+def test_config_problems_flags_zero_developers(tmp_path, monkeypatch):
+    import yaml
+
+    from ai_dev_team.config import Settings
+
+    path = tmp_path / "agents.yaml"
+    path.write_text(yaml.safe_dump(_base_config(None)), encoding="utf-8")
+    monkeypatch.setenv("AI_DEV_TEAM_CONFIG", str(path))
+    problems = Settings().config_problems()
+    assert any("DEVELOPER" in p for p in problems)
+
+
+def test_registry_listing_and_factory():
+    entries = {e["name"]: e for e in list_executors("definitely-not-a-real-binary-xyz")}
+    assert entries["opencode"]["available"] is False
+    assert entries["dry-run"]["internal"] is True
+    from ai_dev_team.executors import DryRunExecutor
+
+    assert isinstance(create_executor("dry-run"), DryRunExecutor)
+    with pytest.raises(KeyError):
+        create_executor("omp")

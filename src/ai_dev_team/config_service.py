@@ -78,7 +78,40 @@ def check(data: dict) -> tuple[list[str], list[str]]:
                    for a in reg.agents.values())
         if used and not secret_source(p.api_key_env):
             warnings.append(f"{name}: 还没有设置 {p.api_key_env}")
+    if not reg.by_role(AgentRole.DEVELOPER):
+        warnings.append("没有配置 Developer：没有角色负责写代码")
+    warnings.extend(_opencode_provider_warnings(reg))
     return [], warnings
+
+
+def _opencode_provider_warnings(reg: ModelRegistry) -> list[str]:
+    """Developers running through OpenCode need a matching provider entry (with the
+    same baseURL) in ~/.config/opencode/opencode.json; warn for each custom-base
+    provider that is missing there. Never raises: this is advisory only."""
+    try:
+        bases: dict[str, str] = {}
+        for a in reg.by_role(AgentRole.DEVELOPER):
+            if a.executor != "opencode":
+                continue
+            p = reg.providers.get(a.provider)
+            if p is not None and p.api_base:
+                bases[p.api_base.rstrip("/")] = a.provider
+        if not bases:
+            return []
+        configured: set[str] = set()
+        cfg_path = Path.home() / ".config" / "opencode" / "opencode.json"
+        if cfg_path.is_file():
+            doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+            for entry in (doc.get("provider") or {}).values():
+                url = ((entry or {}).get("options") or {}).get("baseURL")
+                if url:
+                    configured.add(str(url).rstrip("/"))
+        return [f"Developer 使用 OpenCode 执行器，但 ~/.config/opencode/opencode.json 里"
+                f"没有 baseURL 为 {base} 的 provider（{name}）：Developer 调用会失败，"
+                "请在设置页的执行器区补上"
+                for base, name in sorted(bases.items()) if base not in configured]
+    except Exception:  # noqa: BLE001 - advisory only, never break validation
+        return []
 
 
 def dump_yaml(data: dict) -> str:
@@ -257,3 +290,83 @@ def state(path: Path) -> dict:
     keys = key_status(data)
     return {"config": data, "errors": errors, "warnings": warnings, "keys": keys,
             "path": str(path.resolve())}
+
+
+# --- Provider liveness probe (local routers such as 9Router) -----------------
+
+_probe_cache: dict[str, tuple[float, dict]] = {}
+_PROBE_TTL_S = 20.0
+
+
+def is_local_base(api_base: str | None) -> bool:
+    if not api_base:
+        return False
+    from urllib.parse import urlparse
+
+    host = (urlparse(api_base).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def console_url_for(provider: dict) -> str | None:
+    """The provider's web console: explicit console_url, else api_base minus a
+    trailing /v1-style segment (http://127.0.0.1:20128/v1 -> http://127.0.0.1:20128)."""
+    if provider.get("console_url"):
+        return provider["console_url"]
+    base = (provider.get("api_base") or "").rstrip("/")
+    if not base:
+        return None
+    for suffix in ("/api/v1", "/v1"):
+        if base.endswith(suffix):
+            return base[: -len(suffix)] or None
+    return base
+
+
+def probe_provider(data: dict, name: str, timeout_s: float = 2.5) -> dict:
+    """Liveness of one provider's /models endpoint.
+
+    Returns {"status": ok|unreachable|auth|no_key|error|unknown_provider, ...}.
+    Cached for a few seconds so page polling cannot hammer a sick local service.
+    """
+    import urllib.error
+    import urllib.request
+
+    providers = data.get("providers") or {}
+    p = providers.get(name)
+    if p is None:
+        return {"provider": name, "status": "unknown_provider"}
+    base = (p.get("api_base") or "").rstrip("/")
+    result: dict = {"provider": name, "local": is_local_base(base),
+                    "console_url": console_url_for(p)}
+    if not base:
+        return {**result, "status": "error", "detail": "provider has no api_base"}
+    from .secrets import get_secret
+
+    key = get_secret(p.get("api_key_env") or "")
+    if not key:
+        return {**result, "status": "no_key"}
+    cache_key = f"{name}|{base}|{p.get('api_key_env')}"
+    now = time.monotonic()
+    hit = _probe_cache.get(cache_key)
+    if hit is not None and now - hit[0] < _PROBE_TTL_S:
+        return hit[1]
+    req = urllib.request.Request(
+        base + "/models", headers={"Authorization": f"Bearer {key}",
+                                   "User-Agent": "ai-dev-team"})
+    if p.get("no_proxy"):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    else:
+        opener = urllib.request.build_opener()
+    try:
+        with opener.open(req, timeout=timeout_s) as r:
+            payload = json.loads(r.read().decode("utf-8"))
+        models = payload.get("data") if isinstance(payload, dict) else None
+        result = {**result, "status": "ok",
+                  "models": len(models) if isinstance(models, list) else None}
+    except urllib.error.HTTPError as exc:
+        result = {**result, "status": "auth" if exc.code in (401, 403) else "error",
+                  "detail": f"HTTP {exc.code}"}
+    except Exception as exc:  # noqa: BLE001 - unreachable/timeout/DNS: all "not up"
+        result = {**result, "status": "unreachable",
+                  "detail": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    _probe_cache[cache_key] = (now, result)
+    return result

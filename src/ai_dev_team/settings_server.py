@@ -187,6 +187,17 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 return self._send(200, model_catalog())
             if route == "/api/state":
                 return self._send(200, state(config_path))
+            if route == "/api/router-status":
+                from .config_service import load_raw, probe_provider
+
+                name = (q.get("provider") or [""])[0]
+                return self._send(200, probe_provider(load_raw(config_path), name))
+            if route == "/api/executors":
+                from .config import Settings
+                from .executors.registry import list_executors
+
+                return self._send(200, {"executors": list_executors(
+                    Settings.load().opencode_bin)})
             if route == "/api/backups":
                 return self._send(200, {"backups": list_backups(config_path)})
             if route == "/dashboard":
