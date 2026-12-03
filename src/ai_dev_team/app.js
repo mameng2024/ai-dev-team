@@ -747,6 +747,8 @@ function syncInspector(force){
   if(info.thinking && (info.task_title||info.task_id)) meta.append(el("div",{},"当前任务："+(info.task_title||info.task_id)));
   if(info.last_done){ const dn=info.last_done;
     meta.append(el("div",{},"上次任务："+(dn.task_title||dn.task_id||"")+(dn.duration_ms!=null?` · 用时 ${flowSecs(Math.round(dn.duration_ms/1000))}`:""))); }
+  const tid = info.thinking ? info.task_id : info.last_done?.task_id;
+  if(tid) meta.append(el("div",{},el("button",{class:"btn btn-sm",onclick:()=>openTaskOnBoard(tid)},"在看板查看此任务")));
   body.append(meta);
   const listBox=el("div",{});
   body.append(el("h4",{style:"margin:4px 0 6px;font-size:var(--text-base)"},"最近调用（点击展开全文）"), listBox);
@@ -808,6 +810,13 @@ let sseOpen = false;
 function syncBoardProject(){
   const f=$("boardFrame");
   if(f && f.src) f.contentWindow?.postMessage({type:"aidt-project", project:current}, location.origin);
+}
+function openTaskOnBoard(taskId){
+  const f=$("boardFrame"), q="token="+encodeURIComponent(TOKEN)+"&embed=1";
+  const fresh=!f.src;
+  if(fresh) f.src="/dashboard?"+q+(current?"&project="+encodeURIComponent(current):"");
+  showTab("board");
+  setTimeout(()=>f.contentWindow?.postMessage({type:"aidt-task", project:current, task:taskId}, location.origin), fresh?600:80);
 }
 function notifyFrames(){
   for(const id of ["boardFrame","settingsFrame"]){

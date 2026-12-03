@@ -339,6 +339,12 @@ function connectEvents(){
           load();
         }
       }
+      if(e.data.type==="aidt-task"){
+        const sel = document.getElementById("project");
+        if(e.data.project && sel.value !== e.data.project) sel.value = e.data.project;
+        taskFilter = e.data.task || "";
+        load();
+      }
     });
     return;
   }
