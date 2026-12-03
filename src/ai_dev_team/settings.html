@@ -20,30 +20,40 @@
   <a id="navBoard" href="#" style="color:var(--mute);text-decoration:none">看板 →</a>
 </header>
 <main>
+  <nav id="sideNav" aria-label="设置分区">
+    <a href="#checkbox">检查结果</a>
+    <a href="#sec-agents">Agent 模型</a>
+    <a href="#sec-routing">复杂度路由</a>
+    <a href="#sec-executors">执行器</a>
+    <a href="#sec-providers">厂商与 API Key</a>
+    <a href="#sec-defaults">运行参数</a>
+    <a href="#sec-history">历史数据</a>
+  </nav>
+  <div class="settings-body">
   <div class="card" id="checkbox"><div class="title"><b>检查结果</b><span id="saveState" class="hint">修改会自动保存</span><span style="flex:1"></span><button class="btn-sm" id="previewDiff" disabled>变更预览</button><button class="btn-sm" id="restoreBackup" hidden>恢复上次备份</button></div><ul id="checks"></ul><details id="diffWrap" class="diffbox" hidden><summary>与磁盘配置差异</summary><pre id="cfgDiff"></pre></details></div>
   <div id="routerCards"></div>
   <div class="card" id="liveCard" style="display:none"><div class="title"><b>当前运行</b><span class="hint">实时</span></div><div class="row" id="liveModels"></div></div>
 
-  <h2>Agent 模型</h2>
+  <h2 id="sec-agents">Agent 模型</h2>
   <div class="hint" style="margin:-4px 0 10px">Manager / Architect / Reviewer 失败后按备用模型顺序降级。Developer 主模型是默认值；若下方配置了 simple / complex 复杂度路由，会覆盖对应任务的主模型，看板显示实际运行模型。</div>
   <div class="card compare-card" id="agentCompare"></div>
   <div class="grid" id="agents"></div>
 
   <div class="settings-pair">
     <div>
-      <h2>Developer 复杂度路由</h2>
+      <h2 id="sec-routing">Developer 复杂度路由</h2>
       <details class="adv">
         <summary>可选，按任务复杂度覆盖主模型</summary>
         <div class="card" id="routing"></div>
       </details>
     </div>
     <div>
-      <h2>执行器</h2>
+      <h2 id="sec-executors">执行器</h2>
       <div class="card" id="opencode"></div>
     </div>
   </div>
 
-  <h2>厂商与 API Key</h2>
+  <h2 id="sec-providers">厂商与 API Key</h2>
   <div class="card">
     <div class="tablewrap"><table><thead><tr><th>厂商（模型前缀）</th><th>Key 变量名</th><th>API Base</th><th>并发上限</th><th>Key 状态</th><th></th></tr></thead>
       <tbody id="providers"></tbody></table></div>
@@ -54,11 +64,11 @@
 
   <div class="settings-pair">
     <div>
-      <h2>运行参数</h2>
+      <h2 id="sec-defaults">运行参数</h2>
       <div class="card" id="defaults"></div>
     </div>
     <div>
-      <h2>历史数据</h2>
+      <h2 id="sec-history">历史数据</h2>
       <div class="card">
         <div class="row">
           <label>保留最近 <input type="number" id="keepDays" value="30" min="0" style="width:80px"> 天</label>
@@ -67,6 +77,7 @@
         </div>
       </div>
     </div>
+  </div>
   </div>
 </main>
 <div class="toast" id="toast"></div>

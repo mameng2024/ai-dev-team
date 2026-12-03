@@ -6,7 +6,18 @@ header {
 header h1 { font-size: var(--text-lg); margin: 0; flex: 1; }
 header .path { color: var(--mute); font-size: var(--text-sm); }
 
-main { max-width: 1180px; margin: 0 auto; padding: 16px 20px 72px; }
+main { max-width: 1360px; margin: 0 auto; padding: 16px 20px 72px;
+  display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 22px; align-items: start; }
+#sideNav { position: sticky; top: 66px; display: flex; flex-direction: column; gap: 2px; }
+#sideNav a { padding: 6px 10px; border-radius: 8px; color: var(--mute); text-decoration: none;
+  font-size: var(--text-base); white-space: nowrap; }
+#sideNav a:hover { color: var(--ink); background: var(--surface-2); }
+#sideNav a.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; }
+  #sideNav { position: static; flex-direction: row; overflow-x: auto; padding-bottom: 6px; }
+}
+#checkbox, h2[id] { scroll-margin-top: 64px; }
 h2 { font-size: var(--text-md); margin: 22px 0 10px; }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg, 10px); padding: 14px 16px; margin-bottom: 12px; }

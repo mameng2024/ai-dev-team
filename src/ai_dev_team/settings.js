@@ -639,3 +639,17 @@ if(IN_IFRAME){
 }
 document.addEventListener("visibilitychange",()=>{ if(isPageVisible()) loadLive(); });
 loadLive(); setInterval(loadLive, IN_IFRAME ? 20000 : 5000);
+
+// Settings section navigation: highlight the section currently in view.
+(function(){
+  const links=[...document.querySelectorAll("#sideNav a")];
+  if(!links.length || !("IntersectionObserver" in window)) return;
+  const byId=new Map(links.map(a=>[a.getAttribute("href").slice(1),a]));
+  const spy=new IntersectionObserver(es=>{
+    for(const e of es) if(e.isIntersecting){
+      links.forEach(a=>a.classList.remove("on"));
+      byId.get(e.target.id)?.classList.add("on");
+    }
+  },{rootMargin:"-15% 0px -70% 0px"});
+  for(const id of byId.keys()){ const t=document.getElementById(id); if(t) spy.observe(t); }
+})();
