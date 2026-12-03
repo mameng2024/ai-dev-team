@@ -192,7 +192,10 @@ class DurableScheduler:
         A configured complexity route is an explicit override of the Developer's main
         model; an empty route keeps the normal main model. The value is written back to
         the claim, so the execution row and task show the model that actually ran.
+        A per-task override (the user's "retry with a different model") beats both.
         """
+        if task.model_override:
+            return task.model_override
         for level in ("complex", "simple"):
             if level in task.required_capabilities and self.routing.get(level):
                 return self.routing[level]
@@ -245,6 +248,17 @@ class DurableScheduler:
                     prepare_prompt = getattr(self.executor, "prepare_prompt", None)
                     prompt = (prepare_prompt(claim.task, claim.rework_notes, workspace)
                               if prepare_prompt else None)
+                    # Queued user steering notes join this execution exactly once.
+                    notes = self.repo.consume_steering_notes(claim.task.id)
+                    if notes:
+                        block = "\n".join("- " + n for n in notes)
+                        if prompt is not None:
+                            prompt = (prompt + "\n\n## 用户追加指示（优先遵循）\n"
+                                      + block)
+                        else:
+                            claim = claim.model_copy(update={
+                                "rework_notes": list(claim.rework_notes)
+                                + ["【用户追加指示】\n" + block]})
                     call_id = self._start_call(claim, worker, input_text=prompt or "")
                     execute_kwargs = {"timeout": self.timeout_seconds,
                                       "rework_notes": claim.rework_notes}

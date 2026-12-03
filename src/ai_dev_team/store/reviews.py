@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 
 from ..domain import Claim, ReviewResult, TaskSpec, TaskStatus
@@ -247,6 +248,43 @@ class ReviewStore:
                    VALUES(?,?,?,?,?,?)""",
                 (str(uuid.uuid4()), task_id, artifact_type, path, commit_sha,
                  json.dumps(metadata, ensure_ascii=False)))
+
+    # ----- steering notes: user instructions queued for the next execution -----
+    def add_steering_note(self, task_id: str, text: str) -> None:
+        self.add_artifact(task_id, "STEERING_NOTE",
+                          {"text": text, "consumed_at": None})
+
+    def steering_notes(self, task_id: str, *, pending_only: bool = False) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = [dict(r) for r in conn.execute(
+                """SELECT * FROM artifacts WHERE task_id=? AND artifact_type='STEERING_NOTE'
+                   ORDER BY created_at, rowid""", (task_id,))]
+        out = []
+        for r in rows:
+            try:
+                meta = json.loads(r["metadata_json"] or "{}")
+            except (TypeError, ValueError):
+                meta = {}
+            if pending_only and meta.get("consumed_at"):
+                continue
+            out.append({"id": r["id"], "text": meta.get("text", ""),
+                        "created_at": r["created_at"],
+                        "consumed_at": meta.get("consumed_at")})
+        return out
+
+    def consume_steering_notes(self, task_id: str) -> list[str]:
+        """Mark every pending note consumed; return their texts for the prompt."""
+        notes = self.steering_notes(task_id, pending_only=True)
+        if not notes:
+            return []
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+        with self.db.transaction() as conn:
+            for n in notes:
+                conn.execute(
+                    "UPDATE artifacts SET metadata_json=? WHERE id=?",
+                    (json.dumps({"text": n["text"], "consumed_at": stamp},
+                                ensure_ascii=False), n["id"]))
+        return [n["text"] for n in notes]
 
     def latest_artifact(self, task_id: str, artifact_type: str) -> dict | None:
         with self.db.connect() as conn:

@@ -54,6 +54,8 @@ class TaskSpec(BaseModel):
     contract_refs: list[str] = Field(default_factory=list)
     priority: int = 5
     max_retries: int = 3
+    # Set by "retry with a different model": beats routing and the worker default.
+    model_override: str | None = None
 
 
 class Claim(BaseModel):

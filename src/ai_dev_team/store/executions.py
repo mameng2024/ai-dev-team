@@ -72,6 +72,8 @@ class ExecutionStore:
                 owned_files=json.loads(row["owned_files_json"] or "[]"),
                 required_symbols=json.loads(row["required_symbols_json"] or "[]"),
                 contract_refs=json.loads(row["contract_refs_json"] or "[]"),
+                model_override=(row["model_override"]
+                                if "model_override" in row.keys() else None),
             )
             return Claim(
                 execution_id=execution_id, task=task, worker_id=worker_id, model_id=model_id,
@@ -281,6 +283,42 @@ class ExecutionStore:
                               "lease_pid=NULL, assigned_worker=NULL")
                 done.append(r["id"])
         return done
+
+    def retry_task(self, task_id: str, model: str | None = None) -> str:
+        """Requeue one BLOCKED/FAILED task, optionally with a model override.
+
+        Returns the new status.  A FAILED task whose dependencies are not all
+        COMPLETED detours through BLOCKED (FAILED -> PENDING is not a legal
+        transition); the second hop lands it in PENDING like retry_blocked.
+        """
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT status FROM tasks WHERE id=?",
+                               (task_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown task: {task_id}")
+            status = TaskStatus(row["status"])
+            if status not in (S.BLOCKED, S.FAILED):
+                raise TransitionError(f"{task_id} 是 {status.value}，只有阻塞/失败的任务能重试")
+            deps = conn.execute(
+                """SELECT COUNT(*) FROM task_dependencies d JOIN tasks t
+                   ON t.id=d.depends_on_task_id
+                   WHERE d.task_id=? AND t.status!='COMPLETED'""",
+                (task_id,)).fetchone()[0]
+            extra = (", retry_count=0, lease_owner=NULL, lease_expires_at=NULL, "
+                     "lease_pid=NULL, assigned_worker=NULL, assigned_model=NULL")
+            if status is S.FAILED and deps:
+                self._transition(conn, task_id, S.BLOCKED,
+                                 reason="retry with new model: waiting on dependencies")
+                status = S.BLOCKED
+            target = S.PENDING if deps else S.READY
+            self._transition(conn, task_id, target,
+                             reason="retried by user"
+                             + (f" with model {model}" if model else ""),
+                             extra_sql=extra)
+            if model:
+                conn.execute("UPDATE tasks SET model_override=? WHERE id=?",
+                             (model, task_id))
+            return target.value
 
     def recover_expired_leases(self, now: float | None = None,
                                project_id: str | None = None) -> list[str]:

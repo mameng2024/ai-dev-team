@@ -245,6 +245,17 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 if repo is None or not pid:
                     return self._send(200, {"items": []})
                 return self._send(200, {"items": repo.recent_events(pid)})
+            if route == "/api/task/detail":
+                return self._task_detail(q)
+            if route == "/api/about":
+                from . import __version__
+                from .secrets import home_dir
+
+                return self._send(200, {
+                    "version": __version__,
+                    "config_path": str(config_path),
+                    "db_path": str(db_path),
+                    "data_dir": str(home_dir())})
             if route == "/api/calls" or route.startswith("/api/calls/"):
                 return self._calls(route, q)
             if route == "/api/plan/draft":
@@ -378,6 +389,77 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 pass
             return self._send(200, state)
 
+        def _task_detail(self, q: dict):
+            """Attempts, checkpoints (worktree commits) and queued notes for one task."""
+            repo = _repo()
+            tid = (q.get("task") or [""])[0]
+            if repo is None or not tid:
+                return self._send(404, {"error": "没有这个任务"})
+            try:
+                task = repo.get_task(tid)
+            except KeyError:
+                return self._send(404, {"error": "没有这个任务"})
+            from datetime import datetime
+
+            def _secs(a, b):
+                try:
+                    return int((datetime.fromisoformat(b)
+                                - datetime.fromisoformat(a)).total_seconds())
+                except (TypeError, ValueError):
+                    return None
+
+            attempts, checkpoints, attempt = [], [], None
+            with repo.db.connect() as conn:
+                arows = [dict(r) for r in conn.execute(
+                    """SELECT a.*, (SELECT e.model_id FROM executions e
+                       WHERE e.attempt_id=a.id ORDER BY e.started_at DESC,
+                       e.rowid DESC LIMIT 1) AS model
+                       FROM task_attempts a WHERE a.task_id=? ORDER BY a.attempt_no""",
+                    (tid,))]
+            for a in arows:
+                attempts.append({
+                    "no": a["attempt_no"], "status": a["status"],
+                    "failure_type": a["failure_type"], "model": a["model"],
+                    "duration_s": _secs(a["started_at"], a["finished_at"]),
+                    "final_commit": (a["final_commit"] or "")[:7] or None,
+                    "created_at": a["created_at"]})
+                attempt = a
+            if attempt is not None and attempt.get("branch_name"):
+                try:
+                    from pathlib import Path as _P
+
+                    from .worktrees import git as _git
+
+                    proj = repo.get_project(task["project_id"])
+                    rng = (f"{attempt['base_commit']}..{attempt['branch_name']}"
+                           if attempt.get("base_commit") else attempt["branch_name"])
+                    r = _git(_P(proj["repo_path"]), "log",
+                             "--format=%H%x1f%h%x1f%s%x1f%ct", "-n", "30", rng,
+                             check=False)
+                    if r.returncode == 0:
+                        for line in r.stdout.splitlines():
+                            parts = line.split("\x1f")
+                            if len(parts) != 4:
+                                continue
+                            sha, short, subj, ts = parts
+                            checkpoints.append({
+                                "sha": sha, "short": short, "subject": subj,
+                                "at": int(ts),
+                                "final": sha == attempt.get("final_commit")})
+                    if attempt.get("base_commit"):
+                        checkpoints.append({
+                            "sha": attempt["base_commit"],
+                            "short": attempt["base_commit"][:7],
+                            "subject": "起点（本次尝试开始前）", "at": None,
+                            "final": False, "base": True})
+                except Exception:  # noqa: BLE001 - checkpoints are best-effort
+                    checkpoints = []
+            return self._send(200, {
+                "task": tid, "status": task["status"],
+                "model_override": task.get("model_override"),
+                "attempts": attempts, "checkpoints": checkpoints,
+                "notes": repo.steering_notes(tid, pending_only=True)})
+
         def _price_overrides(self) -> dict:
             try:
                 reg = ModelRegistry.load(config_path)
@@ -437,6 +519,87 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     return self._send(200, jobs.stop(route.split("/")[3]).view())
                 if route == "/api/pick-folder":
                     return self._send(200, {"path": pick_folder()})
+                if route == "/api/task/retry-model":
+                    repo = _repo()
+                    if repo is None:
+                        return self._send(404, {"error": "数据库还没初始化"})
+                    from .store.errors import TransitionError
+
+                    model = str(body.get("model") or "").strip()
+                    if not model or len(model) > 200:
+                        return self._send(400, {"error": "请填写要换的模型"})
+                    try:
+                        status = repo.retry_task(str(body.get("task") or ""), model)
+                    except KeyError:
+                        return self._send(404, {"error": "没有这个任务"})
+                    except TransitionError as exc:
+                        return self._send(400, {"error": str(exc)})
+                    _git_cache_clear()
+                    return self._send(200, {"status": status, "model": model})
+                if route == "/api/task/note":
+                    repo = _repo()
+                    if repo is None:
+                        return self._send(404, {"error": "数据库还没初始化"})
+                    text = str(body.get("text") or "").strip()
+                    if not 1 <= len(text) <= 2000:
+                        return self._send(400, {"error": "指示内容为空或太长"})
+                    tid = str(body.get("task") or "")
+                    try:
+                        repo.get_task(tid)
+                    except KeyError:
+                        return self._send(404, {"error": "没有这个任务"})
+                    repo.add_steering_note(tid, text)
+                    return self._send(200, {"queued": len(
+                        repo.steering_notes(tid, pending_only=True))})
+                if route == "/api/task/restore":
+                    repo = _repo()
+                    if repo is None:
+                        return self._send(404, {"error": "数据库还没初始化"})
+                    tid = str(body.get("task") or "")
+                    sha = str(body.get("sha") or "").strip()
+                    try:
+                        task = repo.get_task(tid)
+                    except KeyError:
+                        return self._send(404, {"error": "没有这个任务"})
+                    if task["status"] not in ("BLOCKED", "FAILED", "REWORK"):
+                        return self._send(400, {
+                            "error": "只有阻塞/失败/返工中的任务能恢复检查点"})
+                    from pathlib import Path as _P
+
+                    from .worktrees import GitError, git as _git
+
+                    with repo.db.connect() as conn:
+                        attempt = conn.execute(
+                            "SELECT * FROM task_attempts WHERE task_id=? "
+                            "ORDER BY attempt_no DESC LIMIT 1", (tid,)).fetchone()
+                    if attempt is None or not attempt["worktree_path"]:
+                        return self._send(400, {"error": "这个任务还没有尝试记录"})
+                    wt = _P(attempt["worktree_path"])
+                    if not wt.exists():
+                        return self._send(400, {"error": "任务的 worktree 已不存在"})
+                    try:
+                        valid = set()
+                        rng = (f"{attempt['base_commit']}..{attempt['branch_name']}"
+                               if attempt["base_commit"] else attempt["branch_name"])
+                        r = _git(wt, "log", "--format=%H", rng, check=False)
+                        if r.returncode == 0:
+                            valid = set(r.stdout.split())
+                        if attempt["base_commit"]:
+                            valid.add(attempt["base_commit"])
+                        if sha not in valid:
+                            return self._send(400, {"error": "这个提交不在该任务的检查点里"})
+                        dirty = _git(wt, "status", "--porcelain", check=False)
+                        if dirty.returncode == 0 and dirty.stdout.strip():
+                            return self._send(400, {
+                                "error": "worktree 有未提交的改动，先处理再恢复"})
+                        _git(wt, "reset", "--hard", sha)
+                    except (GitError, OSError) as exc:
+                        return self._send(500, {"error": str(exc)})
+                    repo.add_event("TASK_CHECKPOINT_RESTORE",
+                                   project_id=task["project_id"], task_id=tid,
+                                   sha=sha[:7])
+                    _git_cache_clear()
+                    return self._send(200, {"restored": sha})
                 if route == "/api/plan/discard":
                     repo = _repo()
                     if repo is None:

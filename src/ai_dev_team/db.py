@@ -33,6 +33,8 @@ MIGRATIONS_V2 = [
     ("task_dependencies", "created_at", "TEXT"),
     ("executions", "attempt_id", "TEXT"),
     ("reviews", "gate_json", "TEXT NOT NULL DEFAULT '{}'"),
+    # v10: per-task model override set by "retry with a different model".
+    ("tasks", "model_override", "TEXT"),
 ]
 
 SCHEMA = """
@@ -70,6 +72,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     priority INTEGER NOT NULL DEFAULT 5,
     assigned_worker TEXT REFERENCES agents(id),
     assigned_model TEXT,
+    model_override TEXT,
     retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count >= 0),
     max_retries INTEGER NOT NULL DEFAULT 3 CHECK(max_retries BETWEEN 0 AND 3),
     worktree_path TEXT,
