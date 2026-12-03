@@ -20,9 +20,17 @@ body { display: flex; flex-direction: column; margin: 0; }
 .cmdk-hint { color: var(--mute); }
 .cmdk-hint kbd { font-family: var(--font-mono, monospace); font-size: var(--text-xs);
   background: var(--surface-3); border-radius: 4px; padding: 1px 5px; margin-left: 4px; }
-#cmdk { position: fixed; inset: 0; z-index: 60; background: rgba(10, 10, 12, .38);
+#cmdk, #keysHelp { position: fixed; inset: 0; z-index: 60; background: rgba(10, 10, 12, .38);
   display: flex; justify-content: center; align-items: flex-start; padding: 12vh 16px 16px; }
-#cmdk[hidden] { display: none; }
+#cmdk[hidden], #keysHelp[hidden] { display: none; }
+.keys-head { display: flex; align-items: center; padding: 12px 16px 6px; }
+.keys-head b { flex: 1; font-size: var(--text-md); }
+.keys-list { padding: 6px 16px 10px; display: flex; flex-direction: column; gap: 8px; }
+.keys-list > div { display: flex; align-items: center; gap: 12px; }
+.keys-list .kk { display: flex; gap: 4px; min-width: 92px; }
+.keys-list kbd { font-family: var(--font-mono, monospace); font-size: var(--text-xs);
+  background: var(--surface-3); border-radius: 4px; padding: 2px 6px; }
+.keys-note { padding: 0 16px 14px; color: var(--mute); font-size: var(--text-sm); }
 .cmdk-box { width: min(580px, 94vw); background: var(--card); border: 1px solid var(--line);
   border-radius: 12px; box-shadow: var(--shadow-md); overflow: hidden; }
 #cmdkInput { width: 100%; border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
@@ -47,11 +55,15 @@ iframe { border: 0; width: 100%; height: 100%; background: var(--bg); }
 
 #runView.on {
   display: grid;
-  grid-template-columns: 250px minmax(480px, 1fr) 380px;
-  gap: 14px;
+  grid-template-columns: var(--colL, 250px) 14px minmax(420px, 1fr) 14px var(--colR, 380px);
+  gap: 14px 0;
   padding: 14px 16px;
   overflow: hidden;
 }
+.coldrag { cursor: col-resize; position: relative; }
+.coldrag::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 3px;
+  transform: translateX(-50%); border-radius: 2px; background: transparent; transition: background .15s; }
+.coldrag:hover::after, .coldrag.on::after { background: var(--line-strong); }
 .col { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 .left { overflow: auto; min-width: 0; }
 .mid { overflow: auto; min-width: 0; container-type: inline-size; }
@@ -126,6 +138,12 @@ textarea { min-height: 96px; resize: vertical; }
 .alert-bar .alert-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
 .steps-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.steps-grid .card.folded > :not(h3) { display: none; }
+.fold-head { cursor: pointer; }
+.fold-chev { margin-left: auto; display: inline-flex; flex: none; color: var(--mute);
+  transform: rotate(90deg); transition: transform .15s; }
+.fold-chev svg { width: 14px; height: 14px; }
+.steps-grid .card.folded .fold-chev { transform: rotate(0deg); }
 @container (max-width: 700px) {
   .steps-grid { grid-template-columns: 1fr; }
 }
@@ -311,6 +329,7 @@ textarea { min-height: 96px; resize: vertical; }
 
 @media (max-width: 1100px) {
   #runView.on { display: flex; flex-direction: column; overflow: auto; padding: 12px; }
+  .coldrag { display: none; }
   .left, .mid, .right { width: 100%; min-width: 0; flex: none; overflow: visible; }
   .logcard pre { min-height: 220px; max-height: 400px; }
 }

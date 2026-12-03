@@ -63,6 +63,7 @@
     </details>
   </div>
 
+  <div class="coldrag" id="dragL" title="拖动调整左栏宽度"></div>
   <div class="col mid">
     <div class="card" id="flowCard">
       <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
@@ -78,6 +79,7 @@
     <div class="col" id="detail"></div>
   </div>
 
+  <div class="coldrag" id="dragR" title="拖动调整右栏宽度"></div>
   <div class="col right">
     <div class="card" id="inspectorCard" hidden>
       <div class="insp-head" id="inspHead"></div>
@@ -127,6 +129,20 @@
   <div class="cmdk-box" role="dialog" aria-label="全局搜索与命令">
     <input id="cmdkInput" placeholder="搜索项目、设置分区、动作…" autocomplete="off">
     <div id="cmdkList"></div>
+  </div>
+</div>
+<div id="keysHelp" hidden>
+  <div class="cmdk-box" role="dialog" aria-label="快捷键">
+    <div class="keys-head"><b>快捷键</b><button class="btn btn-sm" id="keysClose">关闭</button></div>
+    <div class="keys-list">
+      <div><span class="kk"><kbd>⌘K</kbd><kbd>Ctrl K</kbd></span><span>全局搜索与命令</span></div>
+      <div><span class="kk"><kbd>1</kbd></span><span>项目与运行</span></div>
+      <div><span class="kk"><kbd>2</kbd></span><span>看板</span></div>
+      <div><span class="kk"><kbd>3</kbd></span><span>模型设置</span></div>
+      <div><span class="kk"><kbd>?</kbd></span><span>打开这份说明</span></div>
+      <div><span class="kk"><kbd>Esc</kbd></span><span>关闭面板</span></div>
+    </div>
+    <div class="keys-note">在主窗口聚焦、且不在输入框里打字时可用。</div>
   </div>
 </div>
 <script src="/app.js"></script>

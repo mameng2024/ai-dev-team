@@ -105,6 +105,43 @@ document.addEventListener("keydown",e=>{
   if((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==="k"){ e.preventDefault(); $("cmdk").hidden ? cmdkOpen() : cmdkClose(); }
   else if(e.key==="Escape" && !$("cmdk").hidden) cmdkClose();
 });
+// ---------- resizable side columns (widths persist)
+(function(){
+  const rv=$("runView"); if(!rv) return;
+  for(const [prop,key] of [["--colL","aidt.colL"],["--colR","aidt.colR"]]){
+    const v=localStorage.getItem(key); if(v) rv.style.setProperty(prop, v+"px");
+  }
+  let rafPending=false;
+  const redrawEdges=()=>{ if(rafPending) return; rafPending=true;
+    requestAnimationFrame(()=>{ rafPending=false; if(flowData) renderEdges(flowData); }); };
+  const drag=(id, prop, key, sel, min, max, invert)=>{
+    const h=$(id); if(!h) return;
+    h.addEventListener("pointerdown", e=>{
+      e.preventDefault(); h.classList.add("on"); h.setPointerCapture(e.pointerId);
+      const startX=e.clientX, startW=rv.querySelector(sel).offsetWidth;
+      const move=ev=>{ const dw=invert ? startX-ev.clientX : ev.clientX-startX;
+        rv.style.setProperty(prop, Math.min(max, Math.max(min, startW+dw))+"px"); redrawEdges(); };
+      const up=()=>{ h.classList.remove("on");
+        h.removeEventListener("pointermove",move); h.removeEventListener("pointerup",up);
+        localStorage.setItem(key, parseInt(getComputedStyle(rv).getPropertyValue(prop))||""); };
+      h.addEventListener("pointermove",move); h.addEventListener("pointerup",up);
+    });
+  };
+  drag("dragL","--colL","aidt.colL",".left",200,460,false);
+  drag("dragR","--colR","aidt.colR",".right",300,620,true);
+})();
+$("keysClose").onclick=()=>{ $("keysHelp").hidden=true; };
+$("keysHelp").addEventListener("click",e=>{ if(e.target.id==="keysHelp") $("keysHelp").hidden=true; });
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape" && !$("keysHelp").hidden){ $("keysHelp").hidden=true; return; }
+  const tag=(e.target.tagName||"").toLowerCase();
+  if(tag==="input"||tag==="textarea"||tag==="select"||e.target.isContentEditable) return;
+  if(e.metaKey||e.ctrlKey||e.altKey) return;
+  if(e.key==="1") showTab("run");
+  else if(e.key==="2") showTab("board");
+  else if(e.key==="3") showTab("settings");
+  else if(e.key==="?") $("keysHelp").hidden = !$("keysHelp").hidden;
+});
 
 // ---------- overview
 let lastOvAt = 0, netErrs = 0;
@@ -163,6 +200,18 @@ function renderProjects(){
   }
 }
 function busy(kind){ return jobsCache.some(j=>j.status==="running" && j.project===current && (!kind || j.kind===kind)); }
+const foldState = new Map();
+function foldable(card, key, startFolded){
+  const h = card.querySelector("h3"); if(!h) return card;
+  const folded = foldState.has(key) ? foldState.get(key) : startFolded;
+  if(folded) card.classList.add("folded");
+  h.classList.add("fold-head");
+  const chev = el("span",{class:"fold-chev"});
+  chev.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>';
+  h.append(chev);
+  h.addEventListener("click",()=>{ foldState.set(key, card.classList.toggle("folded")); });
+  return card;
+}
 function renderDetail(){
   const box=$("detail");
   const openDet = saveOpenDetails(box);
@@ -193,12 +242,13 @@ function renderDetail(){
   req.value = keepReq ?? (localStorage.getItem("aidt.req."+current) || "");
   req.oninput = () => localStorage.setItem("aidt.req."+current, req.value);
   const stepsGrid = el("div",{class:"steps-grid"});
-  stepsGrid.append(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 写需求，让 Manager 和 Architect 规划"), req,
+  const integ = p.integration, acc = p.acceptance || {};
+  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 写需求，让 Manager 和 Architect 规划"), req,
     el("div",{class:"row",style:"margin-top:10px"},
       el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,save:true})},"规划并保存任务")),
-    el("div",{class:"hint"},"规划会调用 Manager 和 Architect 模型，并把任务写入看板。")));
+    el("div",{class:"hint"},"规划会调用 Manager 和 Architect 模型，并把任务写入看板。")), "s1", !!planned));
 
-  stepsGrid.append(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"② 开发", planned?"":lockBadge()),
+  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"② 开发", planned?"":lockBadge()),
     el("div",{class:"row"},
       el("button",{class:"btn primary",disabled:devDisabled?"":null,onclick:()=>start("run",{project:p.id,mode:"opencode"})},"开始正式开发"),
       el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"),
@@ -207,13 +257,12 @@ function renderDetail(){
     el("div",{class:"hint"}, (planned ? "OpenCode 在独立 worktree 写代码，测试、审核后合并到集成分支；main 不会被改动。" : "先完成第①步：写出需求并点击“规划并保存任务”，这里才会启用。")
       + (ov.concurrency ? ` 有效并发 ${ov.concurrency.effective}（配置 ${ov.concurrency.configured}，Developer ${ov.concurrency.developers}${ov.concurrency.provider_limit!=null?`，提供商限制 ${ov.concurrency.provider_limit}`:""}）。` : "")
       + (ov.process_probe === false ? " 系统进程探测不可用：中断的租约只会在到期后恢复。" : "")),
-    running ? el("div",{class:"hint"},"这个项目正在执行操作，结束或停止后才能开始新的。") : ""));
+    running ? el("div",{class:"hint"},"这个项目正在执行操作，结束或停止后才能开始新的。") : ""), "s2", false));
 
-  stepsGrid.append(acceptanceCard(p, running, planned));
+  stepsGrid.append(foldable(acceptanceCard(p, running, planned), "s3", acc.status==="APPROVED"));
 
-  const integ = p.integration, acc = p.acceptance || {};
   const canMerge = acc.status==="APPROVED" && !running;
-  stepsGrid.append(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"④ 检查集成分支，合并到 main", planned?"":lockBadge()),
+  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"④ 检查集成分支，合并到 main", planned?"":lockBadge()),
     integ && integ.commits.length ? [
       acc.status!=="APPROVED" && acc.status!=="NO_PLAN" ? el("div",{class:"problems"},el("li",{},"还没通过人工验收，验收通过后才能合并。")) : "",
       el("div",{class:"row"}, el("span",{},"集成分支 "),
@@ -224,7 +273,7 @@ function renderDetail(){
           onclick:()=>{ if(confirm(`把 ${integ.branch} 合并到 ${p.default_branch||"main"}？\n要求主仓库在 ${p.default_branch||"main"} 分支且没有未提交的改动；有冲突会自动取消。`)) start("merge_main",{project:p.id}); }},
           "合并到 "+(p.default_branch||"main")),
         el("button",{class:"btn",title:"查看相对 main 的全部改动",onclick:()=>showIntegrationDiff(p)},"查看 diff"))
-    ] : el("div",{class:"empty"}, planned ? (integ ? "集成分支没有未合并到 main 的提交。" : "还没有完成合并的任务。") : "先完成第①步：规划并保存任务，然后开始开发。")));
+    ] : el("div",{class:"empty"}, planned ? (integ ? "集成分支没有未合并到 main 的提交。" : "还没有完成合并的任务。") : "先完成第①步：规划并保存任务，然后开始开发。")), "s4", planned && !(integ && integ.commits.length)));
   box.append(stepsGrid);
   restoreOpenDetails(box, openDet);
 }
