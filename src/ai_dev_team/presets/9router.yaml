@@ -55,28 +55,28 @@ agents:
     fallbacks: []
   architect:
     role: ARCHITECT
-    provider: 9router
-    model: 9router/glm-5.1
+    provider: 9router-bailian
+    model: 9router-bailian/glm-5.3-prime
     reasoning: high
     fallbacks: []
   developer-a:
     role: DEVELOPER
-    provider: 9router
-    model: 9router/glm-5.1
+    provider: 9router-bailian
+    model: 9router-bailian/glm-5.3-prime
     reasoning: high
     fallbacks: []
     executor: opencode
   developer-b:
     role: DEVELOPER
-    provider: 9router
-    model: 9router/glm-5.1
+    provider: 9router-bailian
+    model: 9router-bailian/glm-5.3-prime
     reasoning: high
     fallbacks: []
     executor: opencode
   reviewer:
     role: REVIEWER
-    provider: 9router
-    model: 9router/glm-5.1
+    provider: 9router-bailian
+    model: 9router-bailian/glm-5.3-prime
     reasoning: high
     fallbacks: []
     independent: true
