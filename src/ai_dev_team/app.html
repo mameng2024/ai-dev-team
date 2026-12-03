@@ -57,7 +57,7 @@
   <div class="col mid">
     <div class="card" id="flowCard">
       <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
-        <span class="flowlegend"><span><i class="ring"></i>执行中</span><span><i class="done"></i>已完成</span><span><i class="act"></i>交接中</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span></div>
+        <span class="flowlegend"><span><i class="ring"></i>执行中</span><span><i class="done"></i>已完成</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span><span class="flowedge-note"><i></i>交接中</span></div>
       <div class="flow" id="flow">
         <svg id="flowSvg" aria-hidden="true"><defs></defs><g id="flowEdges"></g></svg>
         <div class="agent" id="ag-manager"><div class="body"><div class="name" data-role="manager">经理 <small>Manager</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div></div></div>
@@ -70,20 +70,20 @@
   </div>
 
   <div class="col right">
-    <div class="card">
-      <h3>操作记录</h3>
-      <div class="jobs" id="jobs"></div>
-    </div>
-    <div class="card" id="recentCard">
-      <h3>最近运行</h3>
-      <div class="jobs" id="recentRuns"></div>
+    <div class="card" id="recordsCard">
+      <div class="records-tabs" role="tablist" aria-label="记录">
+        <button type="button" class="on" data-rtab="ops" role="tab" aria-selected="true">操作记录</button>
+        <button type="button" data-rtab="recent" role="tab" aria-selected="false">最近运行</button>
+      </div>
+      <div class="rtab-pane" id="pane-ops"><div class="jobs" id="jobs"></div></div>
+      <div class="rtab-pane" id="pane-recent" hidden><div class="jobs" id="recentRuns"></div></div>
     </div>
     <div class="card" id="errCard" hidden>
       <h3>最近错误</h3>
       <div class="col err-list" id="errList"></div>
     </div>
-    <div class="card logcard">
-      <div class="loghead"><b id="logTitle">日志</b><span class="pill" id="logStatus" hidden></span><span class="spacer"></span><button class="btn btn-sm" id="copyLog" type="button">复制</button><button class="btn btn-sm danger" id="stop" disabled>停止</button></div>
+    <div class="card logcard collapsed">
+      <div class="loghead"><b id="logTitle">日志</b><span class="pill" id="logStatus" hidden></span><span class="spacer"></span><button class="btn btn-sm" id="logToggle" type="button">展开</button><button class="btn btn-sm" id="copyLog" type="button">复制</button><button class="btn btn-sm danger" id="stop" disabled>停止</button></div>
       <pre id="log">选择一条操作记录查看输出。</pre>
     </div>
   </div>

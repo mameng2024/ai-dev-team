@@ -109,7 +109,16 @@ textarea { min-height: 96px; resize: vertical; }
 .step b { display: block; font-size: var(--text-base); }
 .step p { margin: 4px 0 8px; font-size: var(--text-sm); color: var(--mute); }
 
-.jobs { display: flex; flex-direction: column; gap: 5px; max-height: 160px; overflow: auto; }
+.records-tabs { display: flex; gap: 4px; margin-bottom: 10px; }
+.records-tabs button {
+  border: 0; background: transparent; padding: 5px 10px; border-radius: 8px;
+  font: inherit; font-size: var(--text-base); color: var(--mute); cursor: pointer; white-space: nowrap;
+}
+.records-tabs button:hover { color: var(--ink); background: var(--surface-2); }
+.records-tabs button.on { background: var(--surface-3); color: var(--ink); font-weight: 600; }
+.rtab-pane[hidden] { display: none; }
+
+.jobs { display: flex; flex-direction: column; gap: 5px; max-height: 240px; overflow: auto; }
 .job { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 8px; cursor: pointer; font-size: var(--text-base); }
 .job:hover { background: var(--surface-2); }
 .job.on { background: var(--accent-soft); }
@@ -121,6 +130,8 @@ textarea { min-height: 96px; resize: vertical; }
 @keyframes pulse { 50% { opacity: .35; } }
 
 .logcard { flex: 1; display: flex; flex-direction: column; min-height: 220px; }
+.logcard.collapsed { flex: none; min-height: 0; }
+.logcard.collapsed pre { flex: none; height: 110px; min-height: 0; }
 .loghead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .logcard pre {
   margin: 0; flex: 1; min-height: 160px; overflow: auto;
@@ -184,11 +195,12 @@ textarea { min-height: 96px; resize: vertical; }
 .flowhead { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
 .flowhead h3 { margin: 0; }
 .flowlegend { display: flex; gap: 10px; font-size: var(--text-xs); color: var(--mute); flex-wrap: wrap; }
-.flowlegend i { display: inline-block; width: 14px; height: 4px; border-radius: 2px; vertical-align: middle; margin-right: 4px; background: var(--line-strong); }
-.flowlegend i.act { background: var(--accent); }
-.flowlegend i.ring { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
-.flowlegend i.done { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
-.flowlegend i.blk { width: 9px; height: 9px; border-radius: 50%; background: var(--err); }
+.flowlegend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: middle; margin-right: 4px; background: var(--line-strong); }
+.flowlegend i.ring { background: var(--accent); }
+.flowlegend i.done { background: var(--ok); }
+.flowlegend i.blk { background: var(--err); }
+.flowedge-note { display: inline-flex; align-items: center; font-size: var(--text-xs); color: var(--mute); white-space: nowrap; }
+.flowedge-note i { display: inline-block; width: 16px; border-top: 3px dashed var(--accent); margin-right: 5px; }
 
 #flowCard { container-type: inline-size; border-color: var(--line-strong); box-shadow: var(--shadow-md); }
 .flow { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 48px; row-gap: 36px; padding: 8px 2px; }

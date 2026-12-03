@@ -371,7 +371,9 @@ async function loadJobs(){
       el("span",{class:"spacer"}), el("span",{class:"empty"},`${JOBST[j.status]} ${t}`)));
   }
 }
-function selectJob(id){ jobId=id; since=0; $("log").textContent=""; pollLog(); loadJobs(); }
+function selectJob(id){ jobId=id; since=0; $("log").textContent=""; pollLog(); loadJobs();
+  const lc = document.querySelector(".logcard");
+  if(lc && lc.classList.contains("collapsed")){ lc.classList.remove("collapsed"); const t = $("logToggle"); if(t) t.textContent = "收起"; } }
 async function pollLog(){
   if(!jobId) return;
   let j; try { j = await api(`/api/jobs/${jobId}?since=${since}`); } catch(e){ return; }
@@ -577,6 +579,24 @@ for(const el2 of document.querySelectorAll(".agent .name[data-role]")){
   const r=el2.dataset.role, [zh,en]=AIDT.label("role",r).split(" ");
   el2.textContent=""; el2.append(zh+" "); el2.append(el("small",{},en||""));
 }
+for(const btn of document.querySelectorAll(".records-tabs button[data-rtab]")){
+  btn.onclick = () => {
+    const k = btn.dataset.rtab;
+    for(const b of document.querySelectorAll(".records-tabs button[data-rtab]")){
+      const on = b.dataset.rtab === k;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", String(on));
+    }
+    for(const p of document.querySelectorAll(".rtab-pane")){
+      p.hidden = p.id !== "pane-"+k;
+    }
+  };
+}
+if($("logToggle")) $("logToggle").onclick = () => {
+  const lc = document.querySelector(".logcard"); if(!lc) return;
+  const collapsed = lc.classList.toggle("collapsed");
+  $("logToggle").textContent = collapsed ? "展开" : "收起";
+};
 if($("copyLog")) $("copyLog").onclick = async () => {
   const txt = $("log").textContent || "";
   try { await navigator.clipboard.writeText(txt); toast("已复制日志"); }
