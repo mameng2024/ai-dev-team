@@ -1,82 +1,70 @@
-# AI Dev Team - per-agent model configuration (edited by `ai-dev-team ui`)
-# Model IDs use LiteLLM format "<provider>/<model-id>". Verify IDs in your provider console.
-# API keys are NOT stored here: environment variables or ~/.ai-dev-team/secrets.env.
+# AI Dev Team - 智谱 BigModel FREE preset (China mainland, one key: ZHIPU_API_KEY)
+# Free models only (checked 2026-11-28 on https://docs.bigmodel.cn/cn/guide/start/pricing):
+#   GLM-4.7-Flash (200K context, free), GLM-4.6V-Flash (free), GLM-4-Flash-250414 (128K, free).
+# Free models are limited by concurrency, so max_concurrency is 1.
+#
+# Model IDs are "zhipuai/<model>": "zhipuai" is OpenCode's provider id for open.bigmodel.cn
+# (models.dev), so Developers pass the same id to `opencode run --model` (no model_map).
+# For LiteLLM the provider routes "zhipuai/x" to "openai/x" at the OpenAI-compatible
+# endpoint below. OpenCode reads ZHIPU_API_KEY from the environment the app hands it.
+#
+# Manager and Reviewer may not share a model, so the Reviewer uses GLM-4.6V-Flash
+# (a different free model; same vendor, so the settings page shows an independence warning).
 
 defaults:
-  timeout_s: 180
+  timeout_s: 300          # GLM-4.7 thinks by default: replies can take a while
   max_retries: 3
-  max_concurrency: 2
-  lease_seconds: 900
+  max_concurrency: 1
+  lease_seconds: 1200
+
 providers:
-  openrouter:
-    api_key_env: OPENROUTER_API_KEY
-    api_base: https://openrouter.ai/api/v1
-    max_concurrency: 2
-  agnes:
-    api_key_env: AGNES_API_KEY
-    api_base: https://apihub.agnes-ai.com/v1
-    max_concurrency: 3
-  9router:
-    # Local OpenAI-compatible router (http://127.0.0.1:20128/v1). Model IDs carry a
-    # router-internal prefix ("cbai/..."), so the LiteLLM route is openai and the model
-    # part is passed through unchanged.
-    api_key_env: NINEROUTER_API_KEY
-    api_base: http://127.0.0.1:20128/v1
+  zhipuai:
+    api_key_env: ZHIPU_API_KEY
+    api_base: https://open.bigmodel.cn/api/paas/v4
     litellm_provider: openai
-    # The router requires its own namespace, and it lives on loopback: both the model
-    # prefix and the proxy bypass are part of addressing this provider.
-    model_prefix: "cbai/"
-    no_proxy: true
-    max_concurrency: 3
-  9router-bailian:
-    # The same local router, for model IDs it serves outside the "cbai/" namespace
-    # ("bailian/kimi-k3.1-pro"). LiteLLM only routes a nested id (`openai/<ns>/<model>`);
-    # a flat `openai/kimi-k3.1-pro` fails as "No active credentials for provider: openai".
-    api_key_env: NINEROUTER_API_KEY
-    api_base: http://127.0.0.1:20128/v1
-    litellm_provider: openai
-    model_prefix: "bailian/"
-    no_proxy: true
-    max_concurrency: 3
+    key_url: https://bigmodel.cn/usercenter/proj-mgmt/apikeys
+    max_concurrency: 1
+
 agents:
   manager:
     role: MANAGER
-    # Deliberately a different model from the Reviewer: the registry rejects a Manager
-    # and Reviewer that share one provider+model, because the check would be self-review.
-    provider: 9router-bailian
-    model: 9router-bailian/kimi-k3.1-pro
+    provider: zhipuai
+    model: zhipuai/glm-4.7-flash
     reasoning: high
     fallbacks: []
   architect:
     role: ARCHITECT
-    provider: 9router-bailian
-    model: 9router-bailian/glm-5.3-prime
+    provider: zhipuai
+    model: zhipuai/glm-4.7-flash
     reasoning: high
     fallbacks: []
   developer-a:
     role: DEVELOPER
-    provider: 9router-bailian
-    model: 9router-bailian/glm-5.3-prime
-    reasoning: high
+    provider: zhipuai
+    model: zhipuai/glm-4.7-flash
+    reasoning: medium
     fallbacks: []
     executor: opencode
   developer-b:
     role: DEVELOPER
-    provider: 9router-bailian
-    model: 9router-bailian/glm-5.3-prime
-    reasoning: high
+    provider: zhipuai
+    model: zhipuai/glm-4.7-flash
+    reasoning: medium
     fallbacks: []
     executor: opencode
   reviewer:
     role: REVIEWER
-    provider: 9router-bailian
-    model: 9router-bailian/glm-5.3-prime
+    provider: zhipuai
+    model: zhipuai/glm-4.6v-flash
     reasoning: high
-    fallbacks: []
+    # Never the Manager's model; the older free text model if 4.6V-Flash is unavailable.
+    fallbacks: [zhipuai/glm-4-flash-250414]
     independent: true
+
 opencode:
   auto_approve: true
   model_map: {}
+
 developer_routing:
-  simple: ""
-  complex: ""
+  simple: zhipuai/glm-4.7-flash
+  complex: zhipuai/glm-4.7-flash
