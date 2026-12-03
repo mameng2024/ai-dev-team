@@ -166,6 +166,16 @@ class CallStore:
                 else:
                     r["elapsed_s"] = age
         return rows
+    def usage_by_model(self, project_id: str | None = None) -> list[dict]:
+        """Token totals grouped by model, for display-time cost rollups."""
+        where = "WHERE project_id=?" if project_id else ""
+        params = (project_id,) if project_id else ()
+        with self.db.connect() as conn:
+            return [dict(r) for r in conn.execute(
+                f"""SELECT model, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens,
+                    SUM(output_tokens) AS output_tokens
+                    FROM model_calls {where} GROUP BY model""", params)]
+
     def model_call(self, call_id: int) -> dict | None:
         with self.db.connect() as conn:
             r = conn.execute("SELECT * FROM model_calls WHERE id=?", (call_id,)).fetchone()

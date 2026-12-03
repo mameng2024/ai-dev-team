@@ -110,6 +110,11 @@ class OmpConfig(BaseModel):
     model_map: dict[str, str] = Field(default_factory=dict)
 
 
+class ModelPrice(BaseModel):
+    input: float = 0.0    # USD per 1M input tokens
+    output: float = 0.0   # USD per 1M output tokens
+
+
 class ModelRegistry(BaseModel):
     defaults: Defaults = Field(default_factory=Defaults)
     opencode: OpenCodeConfig = Field(default_factory=OpenCodeConfig)
@@ -117,6 +122,8 @@ class ModelRegistry(BaseModel):
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     agents: dict[str, AgentConfig] = Field(default_factory=dict)
     developer_routing: dict[str, str] = Field(default_factory=dict)
+    # User price overrides (model-id substring -> price), see pricing.py.
+    prices: dict[str, ModelPrice] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod

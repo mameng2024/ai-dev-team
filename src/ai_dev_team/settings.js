@@ -618,9 +618,31 @@ function renderDefaults(){
   box.append(row);
 }
 
+function renderPrices(){
+  const box=document.getElementById("prices"); if(!box) return; box.innerHTML="";
+  cfg.prices = cfg.prices || {};
+  const table=el("table",{},
+    el("thead",{},el("tr",{},el("th",{},"模型名包含"),el("th",{},"输入 $/1M"),el("th",{},"输出 $/1M"),el("th",{}))));
+  const tb=el("tbody",{});
+  for(const [key, val] of Object.entries(cfg.prices)){
+    const kin=el("input",{value:key,style:"width:220px",onchange:e=>{
+      const nk=e.target.value.trim();
+      if(nk && nk!==key){ cfg.prices[nk]=cfg.prices[key]; delete cfg.prices[key]; changed(); renderPrices(); }
+      else if(!nk){ delete cfg.prices[key]; changed(); renderPrices(); } }});
+    const iin=el("input",{value:val.input??"",type:"number",step:"0.01",min:"0",style:"width:110px",
+      onchange:e=>{ cfg.prices[key].input=parseFloat(e.target.value)||0; changed(); }});
+    const iout=el("input",{value:val.output??"",type:"number",step:"0.01",min:"0",style:"width:110px",
+      onchange:e=>{ cfg.prices[key].output=parseFloat(e.target.value)||0; changed(); }});
+    const del=el("button",{class:"btn-sm danger",onclick:()=>{ delete cfg.prices[key]; changed(); renderPrices(); }},"删除");
+    tb.append(el("tr",{},el("td",{},kin),el("td",{},iin),el("td",{},iout),el("td",{},del)));
+  }
+  table.append(tb); box.append(table);
+  box.append(el("div",{class:"row"},
+    el("button",{class:"btn-sm",onclick:()=>{ cfg.prices["新模型"]={input:0,output:0}; changed(); renderPrices(); }},"+ 添加一行")));
+}
 function renderAll(){
   renderAgents(); renderRouting(); renderExecutors(); renderProviders(); renderDefaults(); refreshDatalist();
-  renderChecks(S.errors,S.warnings); renderRouterCards(); }
+  renderChecks(S.errors,S.warnings); renderRouterCards(); renderPrices(); }
 
 async function load(){ S=await api("/api/state"); cfg=structuredClone(S.config); setDirty(false); renderAll(); refreshBackups(); loadExecInfra(); }
 

@@ -267,7 +267,7 @@ async function loadCalls(p){
       el("td",{class:"mono mute"},c.model||""),
       el("td",{class:"mono"},c.task_id||"（规划/验收）"),
       el("td",{},el("span",{class:"st "+c.status},CALLST[c.status]||c.status)),
-      el("td",{},c.kind==="llm"?`${c.input_tokens} / ${c.output_tokens}`:""),
+      el("td",{},c.kind==="llm"?`${c.input_tokens} / ${c.output_tokens}`+(c.cost_usd!=null?` · $${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`:""):""),
       el("td",{class:"mute"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
       el("td",{class:"mono mute"},(c.output_preview||"").replace(/\s+/g," ").slice(0,80)));
     row.onclick=()=>openCall(c.id); tb.append(row);

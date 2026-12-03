@@ -32,6 +32,7 @@
     <a href="#sec-routing">复杂度路由</a>
     <a href="#sec-executors">执行器</a>
     <a href="#sec-providers">厂商与 API Key</a>
+    <a href="#sec-prices">模型价格</a>
     <a href="#sec-defaults">运行参数</a>
     <a href="#sec-history">历史数据</a>
   </nav>
@@ -66,6 +67,12 @@
     <div class="row"><input id="newProvider" placeholder="厂商名，例如 openrouter、openai、moonshot" autocomplete="off" style="width:290px">
       <button id="addProvider">+ 添加厂商</button>
       <span class="hint">Key 只保存在本机 ~/.ai-dev-team/secrets.env（权限 600），页面不会回显；环境变量优先。</span></div>
+  </div>
+
+  <h2 id="sec-prices">模型价格</h2>
+  <div class="card">
+    <div id="prices"></div>
+    <div class="hint">按模型名包含的字符串匹配（取最长匹配），单位是美元 / 每百万令牌。这里填的是你的覆盖价；没填的模型用内置价格表（DeepSeek、GPT、Claude、Gemini、Qwen、GLM 等官方价，含 free 的按 0 计）。调用记录与流转图头部的金额都是按这张表折算的<b>估算值</b>，走免费额度时实际不花钱；没有价格的模型只显示令牌数。</div>
   </div>
 
   <div class="settings-pair">

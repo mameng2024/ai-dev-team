@@ -555,6 +555,7 @@ const EDGE_COLOR = {"manager>architect":"#8e44ef","architect>developer":"#2f5bea
   "reviewer>developer":"#c62828","reviewer>manager":"#1f8a4c"};
 let flowData = null;
 function flowSecs(s){ return s==null ? "" : s<60 ? `${s} 秒` : `${Math.floor(s/60)} 分 ${s%60} 秒`; }
+function fmtUsd(v){ if(v==null) return ""; return "$"+(v>=1 ? v.toFixed(2) : v>=0.01 ? v.toFixed(3) : v.toFixed(4)); }
 function relAgo(iso){
   if(!iso) return "";
   const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
@@ -758,7 +759,12 @@ function renderEdges(d){
     }
   }
 }
-function renderFlow(d){ if(!d) return; flowData = d; $("flowLoad")?.remove(); renderAgents(d); renderEdges(d); syncInspector(false); updateTopStat(); }
+function renderFlow(d){ if(!d) return; flowData = d; $("flowLoad")?.remove(); renderAgents(d); renderEdges(d); syncInspector(false); updateTopStat();
+  const fc=$("flowCost");
+  if(fc){ const cst=d.cost;
+    fc.textContent = cst && cst.calls ? `累计估算 ${fmtUsd(cst.usd)} · 令牌 ${((cst.input_tokens||0)+(cst.output_tokens||0)).toLocaleString("en-US")}` : "";
+    fc.title = "按价格表（设置→模型价格）把全部调用令牌折算的估算值；走免费额度时实际不花钱。未定价模型的调用只计令牌、不计金额。";
+  } }
 
 // ---------- flow node inspector: click a card, see its recent model calls
 let inspectKey=null, inspectSig="";
@@ -822,7 +828,8 @@ function callRow(c){
       el("span",{class:"md mono"},c.model||c.kind||""),
       el("span",{class:stCls},c.status||""),
       el("span",{class:"tm"},dur),
-      el("span",{class:"tm"},`in ${c.input_tokens||0} / out ${c.output_tokens||0}`)),
+      el("span",{class:"tm"},`in ${c.input_tokens||0} / out ${c.output_tokens||0}`),
+      c.cost_usd!=null ? el("span",{class:"tm"},fmtUsd(c.cost_usd)) : ""),
     c.output_preview ? el("div",{class:"pv"},c.output_preview) : "");
   let open=false, det=null;
   row.addEventListener("click",async()=>{
