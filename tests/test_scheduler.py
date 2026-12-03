@@ -238,6 +238,34 @@ def test_failed_execution_is_retried(repo):
     assert repo.get_task("x")["retry_count"] == 1
 
 
+def test_permanent_provider_error_blocks_without_spending_a_retry(repo):
+    """A dead account is not a bug: one attempt, BLOCKED, retry budget untouched.
+
+    The old path retried three times in two seconds and then parked the task with the
+    budget gone, so `retry-blocked` was the only way out even after the account recovered.
+    """
+    repo.create_tasks(specs({"x": []}))
+
+    class Arrearage(DryRunExecutor):
+        async def execute(self, task, *a, **k):
+            r = await super().execute(task, *a, **k)
+            r.exit_code = 1
+            r.stderr = ('Error: [400]: {"error":{"message":"Access denied, please make '
+                        'sure your account is in good standing.","type":"Arrearage"}}')
+            return r
+
+    sched = DurableScheduler(repo, Arrearage(0.01), WORKERS, lambda c: Path("."),
+                             poll_seconds=0.01)
+    report = asyncio.run(sched.run_until_idle())
+    assert [t for t, _ in report.claimed] == ["x"]          # exactly one attempt
+    assert repo.status_of("x").value == "BLOCKED"
+    assert repo.get_task("x")["retry_count"] == 0           # budget untouched
+    last_error = repo.get_task("x")["last_error"]
+    assert last_error.startswith("[PERMANENT_PROVIDER:arrearage]")   # basis recorded
+    assert "Arrearage" in last_error                                # original text kept
+    assert report.fatal["x"]["code"] == "PERMANENT_PROVIDER"
+
+
 def test_obsolete_task_with_contract_is_completed(repo, tmp_path):
     """The completion guard needs a CONTRACT_REPORT; the obsolete path must write it."""
     (tmp_path / "textstats").mkdir()

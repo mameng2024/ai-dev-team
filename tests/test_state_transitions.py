@@ -162,3 +162,19 @@ def test_retry_blocked_can_be_limited_to_one_plan(repo):
             repo.finish_execution(c, success=False, exit_code=1)
     assert repo.retry_blocked("p1", ["new"]) == ["new"]
     assert repo.status_of("old") == S.BLOCKED
+
+
+def test_retry_blocked_respects_unfinished_dependencies(repo):
+    """A requeued task must not jump ahead of an upstream that has not completed.
+
+    ``retry_blocked`` clears BLOCKED, but its dependency guard still decides between
+    READY (upstream done) and PENDING (still waiting). Requeueing everything at once must
+    not put a dependent back in the queue ahead of its upstream.
+    """
+    repo.create_tasks([spec("up"), spec("down", deps=["up"])])
+    repo.promote_ready()                       # `up` READY, `down` stays PENDING
+    repo.transition("down", S.BLOCKED, reason="upstream failed")
+
+    assert repo.retry_blocked("p1") == ["down"]
+    assert repo.status_of("down") == S.PENDING  # `up` is READY, not COMPLETED
+    assert repo.status_of("up") == S.READY

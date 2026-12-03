@@ -17,6 +17,9 @@ class FailureType(StrEnum):
     REVIEWER_REJECTION = "reviewer_rejection"
     TIMEOUT = "timeout"
     PROVIDER_ERROR = "provider_error"
+    # The provider will keep refusing until a human tops up / reinstates the account.
+    # Same request, same answer: retrying only delays the report.
+    PERMANENT_PROVIDER = "permanent_provider"
 
 
 # Failures that should not consume the Developer's rework budget.
@@ -26,10 +29,38 @@ NON_REWORK = {
     FailureType.ENVIRONMENT_ERROR,
     FailureType.TIMEOUT,
     FailureType.PROVIDER_ERROR,
+    FailureType.PERMANENT_PROVIDER,
 }
 
 _TRANSIENT = ("ratelimit", "rate limit", "429", "timeout", "timed out", "503", "502",
               "serviceunavailable", "apiconnection", "internalserver")
+
+# Billing / account markers, matched against the response body. Deliberately NOT a rule
+# about HTTP status: a 401 or 403 alone can be a bad key path or a missing scope, and
+# treating those as permanent would park a task nobody has to fix. Only text that names
+# the account state counts.
+_PERMANENT_PROVIDER = (
+    "arrearage",                 # aliyun / bailian: unpaid balance
+    "account overdue", "account_overdue",
+    "credits exhausted",         # codebuddy: out of credits
+    "credit balance",            # "insufficient credit balance"
+    "insufficient quota", "quota exhausted",
+    "not in good standing",
+    "no active credentials",
+)
+
+
+def permanent_provider_marker(text: str) -> str | None:
+    """The marker that proves this is a permanent provider failure, else None.
+
+    Returned so the caller can record *why* it classified the failure that way: a task
+    parked as BLOCKED has to be explainable months later.
+    """
+    lowered = (text or "").lower()
+    for marker in _PERMANENT_PROVIDER:
+        if marker in lowered:
+            return marker
+    return None
 
 
 def attempt_status_for_task(status_value: str) -> str:
@@ -50,6 +81,9 @@ def classify_execution(*, timed_out: bool = False, exit_code: int = 0,
         return FailureType.TIMEOUT
     if exit_code == 127 or "command not found" in text or "permission denied" in text:
         return FailureType.ENVIRONMENT_ERROR
+    # Before the transient rules: a body that names a dead account is not a 429 to retry.
+    if permanent_provider_marker(stderr):
+        return FailureType.PERMANENT_PROVIDER
     if any(marker in text for marker in _TRANSIENT):
         return FailureType.PROVIDER_ERROR
     return FailureType.IMPLEMENTATION_ERROR

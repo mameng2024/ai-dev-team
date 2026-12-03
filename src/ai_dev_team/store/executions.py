@@ -171,6 +171,35 @@ class ExecutionStore:
                         cause="programming error", error=error)
             return S.BLOCKED
 
+    def fail_execution_permanent_provider(self, claim: Claim, *, error: str,
+                                          exit_code: int = -1,
+                                          timed_out: bool = False) -> TaskStatus:
+        """Close an execution whose provider will keep failing until a human acts.
+
+        Billing/account errors (credits exhausted, arrears, access revoked) are not the
+        Developer's bug and do not improve with retries, so the task leaves the queue with
+        its retry budget untouched — ``retry-blocked`` once the account is restored. Unlike
+        ``fail_execution_fatal`` the real exit code and timeout flag are kept, so the
+        recorded execution still shows what actually happened.
+        """
+        with self.db.transaction() as conn:
+            self._check_owner(conn, claim)
+            conn.execute(
+                """UPDATE executions SET finished_at=datetime('now'), exit_code=?,
+                   timed_out=?, status='FAILED' WHERE id=?""",
+                (exit_code, int(timed_out), claim.execution_id))
+            conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
+            self._transition(
+                conn, claim.task.id, S.FAILED, expected=S.RUNNING, reason=error,
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "last_error=?",
+                extra_params=(error,))
+            self._transition(conn, claim.task.id, S.BLOCKED,
+                             reason="permanent provider error")
+            self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id,
+                        cause="permanent provider error", error=error)
+            return S.BLOCKED
+
     def _check_owner(self, conn, claim: Claim) -> None:
         row = conn.execute(
             "SELECT lease_owner FROM tasks WHERE id=?", (claim.task.id,)).fetchone()

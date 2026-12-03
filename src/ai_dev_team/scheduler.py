@@ -24,7 +24,8 @@ from .contract_verifier import is_verification_task, obsolete_reason
 from .domain import Claim, TaskSpec, TaskStatus
 from .errors import classify, describe, is_programming
 from .executors import CodeExecutor
-from .failures import FailureType, attempt_status_for_task, classify_execution
+from .failures import (FailureType, attempt_status_for_task, classify_execution,
+                       permanent_provider_marker)
 from .repository import TaskRepository, TransitionError
 from .verification import VerificationResult, VerificationRunner
 
@@ -257,14 +258,35 @@ class DurableScheduler:
                     final_commit = result.commit_sha
                     self._record_call(claim, worker, result, ok, call_id)
                     call_id = None
-                    status = self.repo.finish_execution(
-                        claim, success=ok, exit_code=result.exit_code,
-                        timed_out=result.timed_out, commit_sha=result.commit_sha,
-                        error=None if ok else (result.stderr[-2000:] or "execution failed"))
-                    if status != TaskStatus.TESTING:
-                        attempt_failure = classify_execution(
-                            timed_out=result.timed_out, exit_code=result.exit_code,
-                            stderr=result.stderr)
+                    failure = None if ok else classify_execution(
+                        timed_out=result.timed_out, exit_code=result.exit_code,
+                        stderr=result.stderr)
+                    if failure is FailureType.PERMANENT_PROVIDER:
+                        # Checked before finish_execution, which would spend a retry on a
+                        # provider that cannot recover without a human.
+                        marker = permanent_provider_marker(result.stderr) or "provider"
+                        log.error("%s: permanent provider error (%s); not retrying",
+                                  claim.task.id, marker)
+                        self.report.fatal[claim.task.id] = {
+                            "code": "PERMANENT_PROVIDER",
+                            "message": f"{marker}: {result.stderr[-500:]}",
+                            "hint": "账号欠费/额度耗尽/被封禁。恢复额度后执行 "
+                                    "`ai-dev-team retry-blocked <project>`。"}
+                        status = self.repo.fail_execution_permanent_provider(
+                            claim, exit_code=result.exit_code,
+                            timed_out=result.timed_out,
+                            error=f"[PERMANENT_PROVIDER:{marker}] "
+                                  + (result.stderr[-1800:] or "execution failed"))
+                        attempt_failure = failure
+                    else:
+                        status = self.repo.finish_execution(
+                            claim, success=ok, exit_code=result.exit_code,
+                            timed_out=result.timed_out, commit_sha=result.commit_sha,
+                            error=None if ok else (result.stderr[-2000:] or "execution failed"))
+                        if status != TaskStatus.TESTING:
+                            attempt_failure = failure or classify_execution(
+                                timed_out=result.timed_out, exit_code=result.exit_code,
+                                stderr=result.stderr)
         except BaselineError as exc:
             # A missing dependency commit or a broken baseline is not an implementation
             # bug: do not send the Developer to edit business code, and do not burn a retry.
