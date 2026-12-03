@@ -149,6 +149,31 @@ def test_config_problems_flags_zero_developers(tmp_path, monkeypatch):
     assert any("DEVELOPER" in p for p in problems)
 
 
+def test_opencode_config_status_and_write(_keys, tmp_path, monkeypatch):
+    from ai_dev_team.config_service import opencode_config_status, write_opencode_provider
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    dev = {"dev-a": {"role": "DEVELOPER", "provider": "router",
+                     "model": "router/m-c", "executor": "opencode"}}
+    cfg = _base_config(dev)
+    st = opencode_config_status(cfg)
+    assert st["exists"] is False
+    assert st["needed"] and st["needed"][0]["present"] is False
+
+    out = write_opencode_provider(cfg, "router")
+    row = out["needed"][0]
+    assert row["present"] is True and row["entry"] == "router"
+    path = tmp_path / ".config" / "opencode" / "opencode.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    entry = doc["provider"]["router"]
+    assert entry["options"]["baseURL"] == "http://127.0.0.1:20128/v1"
+    assert entry["options"]["apiKey"] == "{env:R_KEY}"
+    # Idempotent: a second write changes nothing and makes no backup.
+    out2 = write_opencode_provider(cfg, "router")
+    assert out2["needed"][0]["present"] is True
+    assert not list((tmp_path / ".config" / "opencode").glob("*.bak-*"))
+
+
 def test_registry_listing_and_factory():
     entries = {e["name"]: e for e in list_executors("definitely-not-a-real-binary-xyz")}
     assert entries["opencode"]["available"] is False

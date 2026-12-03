@@ -292,6 +292,87 @@ def state(path: Path) -> dict:
             "path": str(path.resolve())}
 
 
+# --- OpenCode executor config (~/.config/opencode/opencode.json) -------------
+
+def _opencode_json_path() -> Path:
+    return Path.home() / ".config" / "opencode" / "opencode.json"
+
+
+def _opencode_needed_providers(reg: ModelRegistry) -> dict[str, dict]:
+    """Providers that OpenCode-driven Developers use and that have a custom
+    api_base: base -> {provider, api_key_env}. These need a matching provider
+    entry in opencode.json."""
+    out: dict[str, dict] = {}
+    for a in reg.by_role(AgentRole.DEVELOPER):
+        if a.executor != "opencode":
+            continue
+        p = reg.providers.get(a.provider)
+        if p is not None and p.api_base:
+            out[p.api_base.rstrip("/")] = {"provider": a.provider,
+                                           "api_key_env": p.api_key_env}
+    return out
+
+
+def _read_opencode_json() -> dict:
+    path = _opencode_json_path()
+    if not path.is_file():
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def opencode_config_status(data: dict) -> dict:
+    """Which of the needed providers are present in opencode.json (by baseURL)."""
+    reg = ModelRegistry.model_validate(json.loads(json.dumps(data)))
+    needed = _opencode_needed_providers(reg)
+    doc = _read_opencode_json()
+    present: dict[str, str] = {}
+    for entry_name, entry in (doc.get("provider") or {}).items():
+        url = ((entry or {}).get("options") or {}).get("baseURL")
+        if url:
+            present[str(url).rstrip("/")] = entry_name
+    rows = [{"provider": info["provider"], "api_base": base,
+             "api_key_env": info["api_key_env"],
+             "present": base in present, "entry": present.get(base)}
+            for base, info in sorted(needed.items())]
+    return {"path": str(_opencode_json_path()),
+            "exists": _opencode_json_path().is_file(), "needed": rows}
+
+
+def write_opencode_provider(data: dict, provider_name: str) -> dict:
+    """Add the missing provider entry to opencode.json (with a timestamped
+    backup). Only adds; never edits or removes existing entries."""
+    reg = ModelRegistry.model_validate(json.loads(json.dumps(data)))
+    p = reg.providers.get(provider_name)
+    if p is None or not p.api_base:
+        raise ValueError(f"provider '{provider_name}' has no api_base to write")
+    base = p.api_base.rstrip("/")
+    path = _opencode_json_path()
+    doc = _read_opencode_json()
+    providers = doc.setdefault("provider", {})
+    for entry in providers.values():
+        url = ((entry or {}).get("options") or {}).get("baseURL")
+        if url and str(url).rstrip("/") == base:
+            return opencode_config_status(data)  # already there; nothing to do
+    backup = None
+    if path.is_file():
+        backup = path.with_name(f"opencode.json.bak-{datetime.now():%Y%m%d-%H%M%S}")
+        backup.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    providers[provider_name] = {
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {"baseURL": p.api_base,
+                    "apiKey": "{env:" + p.api_key_env + "}"},
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8")
+    return {**opencode_config_status(data),
+            "backup": str(backup) if backup else None}
+
+
 # --- Provider liveness probe (local routers such as 9Router) -----------------
 
 _probe_cache: dict[str, tuple[float, dict]] = {}

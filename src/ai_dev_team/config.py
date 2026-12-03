@@ -64,6 +64,8 @@ class ProviderConfig(BaseModel):
 
 class AgentConfig(BaseModel):
     id: str
+    # Optional display name; the UI falls back to the id when empty.
+    name: str = ""
     role: AgentRole
     provider: str
     model: str

@@ -10,6 +10,7 @@ import shutil
 
 _META: dict[str, dict] = {
     "opencode": {"title": "OpenCode", "internal": False},
+    "omp": {"title": "omp (oh-my-pi)", "internal": False, "planned": True},
     "dry-run": {"title": "Dry Run（仅测试）", "internal": True},
 }
 
@@ -18,15 +19,23 @@ def list_executors(opencode_bin: str = "opencode") -> list[dict]:
     """Registry entries with on-this-machine availability, for the settings page."""
     out: list[dict] = []
     for name, meta in _META.items():
+        planned = bool(meta.get("planned"))
         if name == "opencode":
             path = shutil.which(opencode_bin)
             out.append({"name": name, "title": meta["title"],
-                        "internal": meta["internal"],
+                        "internal": meta["internal"], "planned": planned,
                         "available": path is not None,
                         "detail": path or f"未在 PATH 中找到 {opencode_bin}"})
+        elif planned:
+            path = shutil.which(name)
+            out.append({"name": name, "title": meta["title"],
+                        "internal": meta["internal"], "planned": True,
+                        "available": False,
+                        "detail": ("本机已装，适配器待接入" if path
+                                   else "未在本机检测到，适配器待接入")})
         else:
             out.append({"name": name, "title": meta["title"],
-                        "internal": meta["internal"],
+                        "internal": meta["internal"], "planned": planned,
                         "available": True, "detail": ""})
     return out
 

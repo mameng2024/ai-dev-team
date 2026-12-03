@@ -198,6 +198,10 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
 
                 return self._send(200, {"executors": list_executors(
                     Settings.load().opencode_bin)})
+            if route == "/api/opencode-config":
+                from .config_service import load_raw, opencode_config_status
+
+                return self._send(200, opencode_config_status(load_raw(config_path)))
             if route == "/api/backups":
                 return self._send(200, {"backups": list_backups(config_path)})
             if route == "/dashboard":
@@ -377,6 +381,11 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 if route == "/api/validate":
                     errors, warnings = check(body["config"])
                     return self._send(200, {"errors": errors, "warnings": warnings})
+                if route == "/api/opencode-config":
+                    from .config_service import write_opencode_provider
+
+                    return self._send(200, write_opencode_provider(
+                        body["config"], str(body.get("provider") or "")))
                 if route == "/api/diff":
                     return self._send(200, {"diff": diff_config(config_path, body["config"])})
                 if route == "/api/restore":

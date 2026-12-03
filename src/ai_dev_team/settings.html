@@ -21,6 +21,7 @@
 </header>
 <main>
   <div class="card" id="checkbox"><div class="title"><b>检查结果</b><span id="saveState" class="hint">修改会自动保存</span><span style="flex:1"></span><button class="btn-sm" id="previewDiff" disabled>变更预览</button><button class="btn-sm" id="restoreBackup" hidden>恢复上次备份</button></div><ul id="checks"></ul><details id="diffWrap" class="diffbox" hidden><summary>与磁盘配置差异</summary><pre id="cfgDiff"></pre></details></div>
+  <div id="routerCards"></div>
   <div class="card" id="liveCard" style="display:none"><div class="title"><b>当前运行</b><span class="hint">实时</span></div><div class="row" id="liveModels"></div></div>
 
   <h2>Agent 模型</h2>
@@ -37,7 +38,7 @@
       </details>
     </div>
     <div>
-      <h2>OpenCode（Developer 执行器）</h2>
+      <h2>执行器</h2>
       <div class="card" id="opencode"></div>
     </div>
   </div>

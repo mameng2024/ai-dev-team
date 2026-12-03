@@ -83,11 +83,88 @@ function validateSoon(){ clearTimeout(vt); vt=setTimeout(async()=>{
     if(r.errors.length){ if(dirty) saveState("✕ 有错误，修改还没保存","err"); }
     else await autoSave(); }
   catch(e){ renderChecks([e.message],[]); } },800); }
+let extraChecks=[];
 function renderChecks(errors, warnings){
   const ul=document.getElementById("checks"); ul.innerHTML="";
   errors.forEach(e=>ul.append(el("li",{class:"err"},"✕ "+e)));
   warnings.forEach(w=>ul.append(el("li",{class:"warn"},"! "+w)));
-  if(!errors.length && !warnings.length) ul.append(el("li",{class:"ok"},"✓ 配置有效"));
+  extraChecks.forEach(w=>ul.append(el("li",{class:"warn"},"! "+w)));
+  if(!errors.length && !warnings.length && !extraChecks.length) ul.append(el("li",{class:"ok"},"✓ 配置有效"));
+}
+
+// ---- local router services (9Router etc.): status card + probe ----
+function isLocalBase(base){ if(!base) return false;
+  try { const h=new URL(base).hostname; return h==="127.0.0.1"||h==="localhost"||h==="::1"; }
+  catch(e){ return false; } }
+function routerGroups(){
+  const groups=new Map();
+  for (const [name,p] of Object.entries(cfg.providers||{})) {
+    if(!isLocalBase(p.api_base)) continue;
+    const key=(p.api_base||"")+"|"+(p.api_key_env||"");
+    if(!groups.has(key)) groups.set(key,{names:[], base:p.api_base, keyEnv:p.api_key_env});
+    groups.get(key).names.push(name);
+  }
+  return [...groups.values()];
+}
+function providerSiblings(name){
+  const p=(cfg.providers||{})[name]; if(!p) return [name];
+  return Object.entries(cfg.providers||{})
+    .filter(([,q])=>q.api_base===p.api_base && q.api_key_env===p.api_key_env)
+    .map(([n])=>n);
+}
+async function renderRouterCards(){
+  const wrap=document.getElementById("routerCards"); if(!wrap) return;
+  const groups=routerGroups();
+  wrap.innerHTML="";
+  extraChecks=[];
+  for (const g of groups) {
+    const first=g.names[0];
+    const k=(S.keys||{})[first]||{};
+    const hasKey=k.source==="env"||k.source==="file";
+    const usedBy=Object.entries(cfg.agents||{})
+      .filter(([,a])=>g.names.includes(a.provider)).map(([id])=>id);
+    const card=el("div",{class:"card"});
+    const status=el("span",{class:"hint"},"检测中…");
+    const dot=el("span",{class:"sdot"});
+    const steps=el("ul",{class:"router-steps"});
+    const probe=async()=>{
+      status.textContent="检测中…";
+      try {
+        const r=await api("/api/router-status?provider="+encodeURIComponent(first));
+        const map={ok:["ok","已连接"+(r.models!=null?` · ${r.models} 个模型可用`:"")],
+                   unreachable:["err","未连接（服务未启动或地址不对）"],
+                   auth:["err","Key 被拒绝（401/403）"],
+                   no_key:["warn","还没有设置 Key"],
+                   error:["err","检测失败"], unknown_provider:["err","厂商不存在"]};
+        const [cls,text]=map[r.status]||["err","检测失败"];
+        dot.className="sdot "+cls; status.textContent=text;
+        status.className = cls==="ok" ? "ok" : (cls==="warn" ? "warn" : "err");
+        steps.innerHTML="";
+        const step=(done,label)=>steps.append(el("li",{class:done?"done":"todo"},(done?"✓ ":"○ ")+label));
+        step(hasKey,"填写 API Key（"+g.keyEnv+"）");
+        step(r.status==="ok","启动本地服务并保持连接");
+        step(r.status==="ok" && (r.models==null || r.models>0),"在服务控制台里添加模型");
+        if(r.status!=="ok" && usedBy.length){
+          const msg=`本地路由 ${g.names.join(" / ")} 未连接，使用它的角色将无法运行：${usedBy.join("、")}`;
+          if(!extraChecks.includes(msg)){ extraChecks.push(msg); renderChecks(S.errors||[], S.warnings||[]); }
+        }
+        const consoleBtn=card.querySelector("[data-console]");
+        if(consoleBtn && r.console_url){ consoleBtn.href=r.console_url; consoleBtn.style.display=""; }
+      } catch(e){ dot.className="sdot err"; status.textContent="检测失败："+e.message; }
+    };
+    card.append(
+      el("div",{class:"title"},dot,el("b",{},g.names.join(" / ")),el("span",{class:"hint"},"本地路由服务"),
+        el("span",{style:"flex:1"}),
+        el("a",{href:"#",target:"_blank",rel:"noopener","data-console":"",style:"text-decoration:none;display:none"},
+          el("button",{class:"btn-sm",type:"button"},"打开控制台")),
+        el("button",{class:"btn-sm",onclick:probe},"重新检测")),
+      el("div",{class:"row"},el("span",{class:"hint"},"服务地址"),el("span",{class:"mono"},g.base),
+        el("span",{class:"hint"},"Key（"+g.keyEnv+"）"),hasKey?el("span",{class:"ok"},"✓ 已设置"):el("span",{class:"warn"},"✕ 未设置，在下方厂商表里填写")),
+      el("div",{class:"row"},status),
+      steps);
+    wrap.append(card);
+    probe();
+  }
 }
 
 async function testModel(model, reasoning, out){
@@ -151,7 +228,7 @@ function positionPicker(box, input){
     box.style.top=(r.bottom+window.scrollY+4)+"px";
   }
 }
-function attachPicker(input, roleFn, provFn, set){
+function attachPicker(input, roleFn, provFn, set, onProv){
   const moveActive=(delta)=>{
     if(!openPicker || openPicker._input!==input) return;
     const items=[...openPicker.querySelectorAll(".pi[data-val]")];
@@ -173,9 +250,25 @@ function attachPicker(input, roleFn, provFn, set){
     const pick=v=>{ input.value=v; set(v); closePicker(); };
     box.innerHTML="";
     if(!isOpenRouter(prov)){
-      box.append(el("div",{class:"sec"},"该厂商没有在线模型列表，可直接输入 ID；下面是配置里 "+prov+" 已用过的"));
-      const mine=allModels().filter(m=>m.startsWith(prov+"/"));
-      (mine.length?mine:allModels()).forEach(m=>box.append(el("div",{class:"pi","data-val":m,onmousedown:e=>{e.preventDefault(); pick(m);}},el("span",{class:"id"},m))));
+      box.append(el("div",{class:"sec"},"该厂商没有在线模型列表，可直接输入 ID；下面是配置里已用过的"));
+      // Providers that share one service (same base + key env, e.g. the 9Router
+      // namespaces) are shown as groups; picking a sibling's model switches the
+      // agent's provider to that sibling.
+      const sibs=providerSiblings(prov);
+      const ordered=[prov, ...sibs.filter(s=>s!==prov)];
+      let any=false;
+      for (const s of ordered) {
+        const mine=allModels().filter(m=>m.startsWith(s+"/"));
+        if(!mine.length) continue;
+        any=true;
+        const pfx=(cfg.providers[s]||{}).model_prefix;
+        if(ordered.length>1 || pfx)
+          box.append(el("div",{class:"sec"},s+(pfx?` · 命名空间 ${String(pfx).replace(/\/$/,"")}`:"")));
+        mine.forEach(m=>box.append(el("div",{class:"pi","data-val":m,
+          onmousedown:e=>{e.preventDefault(); pick(m); if(s!==prov && onProv) onProv(s);}},
+          el("span",{class:"id"},m))));
+      }
+      if(!any) allModels().forEach(m=>box.append(el("div",{class:"pi","data-val":m,onmousedown:e=>{e.preventDefault(); pick(m);}},el("span",{class:"id"},m))));
       positionPicker(box, input);
       return;
     }
@@ -224,7 +317,7 @@ function renderAgentCompare(){
   box.append(el("table",{},
     el("thead",{},el("tr",{},el("th",{},"Agent"),el("th",{},"角色"),el("th",{},"厂商"),el("th",{},"主模型"),el("th",{},"推理强度"),el("th",{},"备用数"))),
     el("tbody",{}, entries.map(([id,a])=>el("tr",{class:"click",onclick:()=>document.getElementById("ag-card-"+id)?.scrollIntoView({behavior:"smooth",block:"center"})},
-      el("td",{},el("b",{},id)),
+      el("td",{},el("b",{},a.name||id)),
       el("td",{},el("span",{class:"badge "+a.role},a.role)),
       el("td",{},a.provider||"—"),
       el("td",{class:"mono"},a.model||"—"),
@@ -241,16 +334,31 @@ function renderAgents(){
       providers.map(p=>{const o=el("option",{value:p},p); if(p===a.provider) o.selected=true; return o;}));
     const model=el("input",{class:"model",value:a.model,autocomplete:"off",placeholder:"点击选择或直接输入",
       oninput:e=>{a.model=e.target.value.trim(); changed();}});
-    attachPicker(model, ()=>a.role, ()=>a.provider, v=>{a.model=v; changed();});
+    attachPicker(model, ()=>a.role, ()=>a.provider, v=>{a.model=v; changed();},
+      p=>{a.provider=p; changed(); renderAgents();});
     const reas=el("select",{onchange:e=>{a.reasoning=e.target.value; changed();}},
       ["low","medium","high"].map(r=>{const o=el("option",{value:r},r); if(r===(a.reasoning||"medium")) o.selected=true; return o;}));
     const fb=el("textarea",{placeholder:a.role==="REVIEWER"?"建议留空：Reviewer 不静默降级":"每行一个，按顺序尝试",
       oninput:e=>{a.fallbacks=e.target.value.split("\n").map(s=>s.trim()).filter(Boolean); changed();}});
     fb.value=(a.fallbacks||[]).join("\n");
+    let execRow=null;
+    if(a.role==="DEVELOPER"){
+      const names=executorOptions();
+      const sel=el("select",{onchange:e=>{a.executor=e.target.value; changed(); renderAgents();}},
+        names.map(n=>{const o=el("option",{value:n},n==="llm"?"内置（LiteLLM 直连）":n); if(n===(a.executor||"llm")) o.selected=true; return o;}));
+      execRow=el("div",{class:"row"},el("label",{},"执行器"),sel,
+        el("span",{class:"hint"},a.executor==="opencode"?"通过 OpenCode CLI 在 worktree 里执行":"由程序直接调用模型 API"));
+    }
     box.append(el("div",{class:"card",id:"ag-card-"+id},
-      el("div",{class:"title"},el("b",{},id),el("span",{class:"badge "+a.role},a.role)),
+      el("div",{class:"title"},el("b",{},id),
+        el("input",{class:"namein",value:a.name||"",placeholder:"显示名（可选）",
+          oninput:e=>{a.name=e.target.value; changed();}}),
+        el("span",{class:"badge "+a.role},a.role),
+        ...(a.role==="DEVELOPER"?[el("span",{style:"flex:1"}),
+          el("button",{class:"btn-sm danger",onclick:()=>removeDeveloper(id)},"删除")]:[])),
       el("div",{class:"hint"},ROLE_CN[a.role]||"", a.executor==="opencode"?"；模型通过 OpenCode --model 传入":""),
       el("div",{class:"row"},el("label",{},"厂商"),prov,el("label",{},"推理强度"),reas),
+      ...(execRow?[execRow]:[]),
       el("div",{class:"row"},el("label",{},"主模型（优先）"),model,
         el("button",{onclick:()=>testModel(a.model,a.reasoning,out)},"测试"),
         el("button",{title:"选择能力最强的免费 OpenRouter 模型",onclick:()=>applyRecommended(a,out)},"推荐")),
@@ -258,6 +366,36 @@ function renderAgents(){
       el("div",{class:"row"},el("button",{onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out);}},"依次测试全部"),out)
     ));
   }
+  box.append(el("button",{class:"adddev",onclick:addDeveloper},"＋ 添加 Developer"));
+}
+
+let EXECS=null;
+function executorOptions(){
+  const names=(EXECS||[]).filter(e=>!e.internal && !e.planned).map(e=>e.name);
+  const out=[...new Set([...(names.length?names:["opencode"]), "llm"])];
+  return out;
+}
+function addDeveloper(){
+  cfg.agents=cfg.agents||{};
+  const devs=Object.entries(cfg.agents).filter(([,a])=>a.role==="DEVELOPER");
+  let id="";
+  for (const ch of "abcdefghijklmnopqrstuvwxyz") { const cand="developer-"+ch; if(!cfg.agents[cand]){ id=cand; break; } }
+  if(!id) id="developer-"+Date.now().toString(36);
+  const base=devs.length? structuredClone(devs[devs.length-1][1])
+    : {provider:Object.keys(cfg.providers||{})[0]||"", model:"", reasoning:"medium", fallbacks:[], executor:"opencode"};
+  cfg.agents[id]={...base, id, role:"DEVELOPER", name:""};
+  changed(); renderAll();
+  setTimeout(()=>document.getElementById("ag-card-"+id)?.scrollIntoView({behavior:"smooth",block:"center"}),50);
+  toast("已添加 "+id+"，选好厂商和模型后会自动保存");
+}
+async function removeDeveloper(id){
+  try {
+    const f=await api("/api/flow");
+    const active=(f.roles&&f.roles.developer&&f.roles.developer.active)||[];
+    if(active.some(x=>x.id===id)){ toast("✕ "+id+" 正在执行任务，不能删除"); return; }
+  } catch(e){ /* flow unavailable: fall through to the confirm below */ }
+  if(!confirm("删除 Developer "+id+"？保存后将从配置中移除。")) return;
+  delete cfg.agents[id]; changed(); renderAll(); toast("已删除 "+id);
 }
 
 function renderRouting(){
@@ -274,31 +412,96 @@ function renderRouting(){
   box.append(el("div",{class:"hint"},"任务被规划为 simple / complex 时，这里配置的模型会覆盖 Developer 主模型；留空则使用主模型。看板会显示实际使用的模型。"));
 }
 
-function renderOpenCode(){
-  const box=document.getElementById("opencode"); box.innerHTML="";
+let EXECFG=null;
+async function loadExecInfra(){
+  try { const r=await api("/api/executors"); EXECS=r.executors||[]; } catch(e){ EXECS=EXECS||[]; }
+  try { EXECFG=await api("/api/opencode-config"); } catch(e){ EXECFG=null; }
+  renderExecutors(); renderAgents();
+}
+function renderExecutors(){
+  const box=document.getElementById("opencode"); if(!box) return; box.innerHTML="";
   cfg.opencode = cfg.opencode || {auto_approve:true, model_map:{}};
   const oc=cfg.opencode; oc.model_map = oc.model_map || {};
+  const list=EXECS||[];
+  const ocEntry=list.find(e=>e.name==="opencode");
+  const block=el("div",{class:"exec-block"});
+  block.append(el("div",{class:"exec-head"},el("b",{},"OpenCode"),
+    ocEntry ? el("span",{class:ocEntry.available?"ok":"err"},ocEntry.available?"✓ 已安装":"✕ 未安装")
+            : el("span",{class:"hint"},"检测中…"),
+    ocEntry&&ocEntry.detail ? el("span",{class:"hint"},ocEntry.detail) : ""));
   const cb=el("input",{type:"checkbox",onchange:e=>{oc.auto_approve=e.target.checked; changed();}});
   cb.checked = oc.auto_approve !== false;
   const ta=el("textarea",{placeholder:"deepseek/deepseek-flash = deepseek/deepseek-v4-flash",
     oninput:e=>{ const m={}; e.target.value.split("\n").forEach(l=>{ const [a,b]=l.split("=").map(x=>x&&x.trim());
       if(a&&b) m[a]=b; }); oc.model_map=m; changed(); }});
   ta.value = Object.entries(oc.model_map).map(([a,b])=>`${a} = ${b}`).join("\n");
-  box.append(el("div",{class:"row"},cb,el("span",{},"自动批准工具权限（--auto，只在一次性 worktree 里运行）")),
+  block.append(el("div",{class:"row"},cb,el("span",{},"自动批准工具权限（--auto，只在一次性 worktree 里运行）")),
     el("div",{class:"row"},el("label",{},"模型名映射"),ta),
     el("div",{class:"hint"},"OpenCode 的模型名和上面不一样时才需要填，每行「上面的模型 = OpenCode 的模型」。用 ai-dev-team opencode-check 检查。"));
+  if(EXECFG){
+    if(!EXECFG.needed.length)
+      block.append(el("div",{class:"hint"},"当前没有 Developer 通过 OpenCode 使用带自定义地址的厂商，无需配置 opencode.json。"));
+    for (const row of EXECFG.needed) {
+      if(row.present){
+        block.append(el("div",{class:"row"},el("span",{class:"ok"},`✓ opencode.json 已包含 ${row.provider}（${row.api_base}）`)));
+      } else {
+        const snippet=JSON.stringify({provider:{[row.provider]:{npm:"@ai-sdk/openai-compatible",
+          options:{baseURL:row.api_base, apiKey:"{env:"+row.api_key_env+"}"}}}},null,2);
+        block.append(el("div",{class:"row"},
+          el("span",{class:"warn"},`! opencode.json 还没有 ${row.provider} 的条目（${row.api_base}），Developer 经 OpenCode 调用它会失败`),
+          el("button",{class:"btn-sm",onclick:async()=>{ try{ await navigator.clipboard.writeText(snippet); toast("已复制配置片段，粘贴到 ~/.config/opencode/opencode.json"); }catch(e){ toast("复制失败："+e.message); } }},"复制配置片段"),
+          el("button",{class:"btn-sm",onclick:async()=>{ try{ EXECFG=await api("/api/opencode-config",{config:cfg, provider:row.provider}); toast("✓ 已写入 opencode.json"); renderExecutors(); validateSoon(); }catch(e){ toast("✕ "+e.message); } }},"一键写入")));
+      }
+    }
+  }
+  box.append(block);
+  for (const e of list.filter(x=>!x.internal && x.name!=="opencode")) {
+    box.append(el("div",{class:"exec-block"},
+      el("div",{class:"exec-head"},el("b",{},e.title),el("span",{class:"badge"},"待接入")),
+      el("div",{class:"hint"},(e.detail?e.detail+"。":"")+"执行器适配器将在后续版本接入，现在还不能选用。")));
+  }
 }
 
+function providerGroups(){
+  // Providers sharing one service (same api_base + key env) render as one main
+  // row plus namespace sub-rows: e.g. 9router and 9router-bailian.
+  const groups=new Map();
+  for (const [name,p] of Object.entries(cfg.providers||{})) {
+    if(!p.api_base || !p.api_key_env) continue;
+    const key=p.api_base+"|"+p.api_key_env;
+    if(!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(name);
+  }
+  const out=new Map();
+  for (const names of groups.values())
+    if(names.length>1) names.forEach((n,i)=>out.set(n,{main:names[0], first:i===0, members:names}));
+  return out;
+}
 function renderProviders(){
   const tb=document.getElementById("providers"); tb.innerHTML="";
+  const groups=providerGroups();
   for (const [name,p] of Object.entries(cfg.providers||{})) {
+    const grp=groups.get(name);
+    if(grp && !grp.first){
+      tb.append(el("tr",{class:"prov-sub","data-name":name},
+        el("td",{},"↳ ",el("b",{},name),p.model_prefix?el("span",{class:"hint"}," 前缀 "+p.model_prefix):""),
+        el("td",{},"与 "+grp.main+" 共用"),
+        el("td",{},"同上"),
+        el("td",{},el("input",{type:"number",min:"1",value:p.max_concurrency??"",placeholder:"不限",
+          oninput:e=>{const v=e.target.value.trim(); if(v==="") delete p.max_concurrency; else p.max_concurrency=Number(v); changed();}})),
+        el("td",{},"共用 Key"),
+        el("td",{},el("button",{class:"btn-sm danger",onclick:()=>removeProvider(name,p,S.keys[name]||{})},"删除厂商"))));
+      continue;
+    }
+    const sibs=grp? grp.members.filter(n=>n!==name) : [];
+    const syncSibs=(field,value)=>{ for (const s of sibs){ const q=cfg.providers[s]; if(value) q[field]=value; else delete q[field]; } };
     const k=S.keys[name]||{}; const has=k.source==="env"||k.source==="file";
     const status = k.source==="env" ? el("span",{class:"ok"},"✓ 已设置（环境变量）")
                  : k.source==="file" ? el("span",{class:"ok"},"✓ 已保存") : el("span",{class:"warn"},"✕ 未设置");
     const keyIn=el("input",{type:"password",placeholder:"粘贴 Key",autocomplete:"off"});
     const saveKey=async()=>{ if(!keyIn.value){ keyIn.focus(); toast("先粘贴 Key"); return; }
       try{ S=await api("/api/key",{name:p.api_key_env,value:keyIn.value,config:cfg}); toast("✓ "+name+" 的 Key 已保存");
-        renderProviders(); validateSoon(); }
+        renderProviders(); renderRouterCards(); validateSoon(); }
       catch(e){ toast("✕ "+e.message); } };
     keyIn.addEventListener("keydown",e=>{ if(e.key==="Enter") saveKey(); });
     const editor=el("span",{class:"keyedit btn-group"},keyIn,el("button",{class:"btn-sm",onclick:saveKey},"保存 Key"));
@@ -309,15 +512,15 @@ function renderProviders(){
       actWrap.append(replace, editor);
       if(k.source==="file") actWrap.append(el("button",{class:"btn-sm",onclick:async()=>{
         if(!confirm("删除 "+name+" 的 Key？")) return;
-        S=await api("/api/key",{name:p.api_key_env,delete:true,config:cfg}); toast(name+" 的 Key 已删除"); renderProviders(); validateSoon(); }},"删除 Key"));
+        S=await api("/api/key",{name:p.api_key_env,delete:true,config:cfg}); toast(name+" 的 Key 已删除"); renderProviders(); renderRouterCards(); validateSoon(); }},"删除 Key"));
     } else actWrap.append(editor);
     actWrap.append(el("button",{class:"btn-sm danger",onclick:()=>removeProvider(name,p,k)},"删除厂商"));
     const actions=el("td",{},actWrap);
     tb.append(el("tr",{"data-name":name},
-      el("td",{},el("b",{},name)),
-      el("td",{},el("input",{value:p.api_key_env||"",oninput:e=>{p.api_key_env=e.target.value.trim(); changed();}})),
+      el("td",{},el("b",{},name),...(sibs.length?[el("div",{class:"hint"},"同服务命名空间："+[name,...sibs].join("、"))]:[])),
+      el("td",{},el("input",{value:p.api_key_env||"",oninput:e=>{p.api_key_env=e.target.value.trim(); syncSibs("api_key_env",p.api_key_env); changed();}})),
       el("td",{},el("input",{value:p.api_base||"",placeholder:"留空用默认",
-        oninput:e=>{const v=e.target.value.trim(); if(v) p.api_base=v; else delete p.api_base; changed();}})),
+        oninput:e=>{const v=e.target.value.trim(); if(v) p.api_base=v; else delete p.api_base; syncSibs("api_base",v||undefined); changed();}})),
       el("td",{},el("input",{type:"number",min:"1",value:p.max_concurrency??"",placeholder:"不限",
         oninput:e=>{const v=e.target.value.trim(); if(v==="") delete p.max_concurrency; else p.max_concurrency=Number(v); changed();}})),
       el("td",{},status),
@@ -355,10 +558,10 @@ function renderDefaults(){
 }
 
 function renderAll(){
-  renderAgents(); renderRouting(); renderOpenCode(); renderProviders(); renderDefaults(); refreshDatalist();
-  renderChecks(S.errors,S.warnings); }
+  renderAgents(); renderRouting(); renderExecutors(); renderProviders(); renderDefaults(); refreshDatalist();
+  renderChecks(S.errors,S.warnings); renderRouterCards(); }
 
-async function load(){ S=await api("/api/state"); cfg=structuredClone(S.config); setDirty(false); renderAll(); refreshBackups(); }
+async function load(){ S=await api("/api/state"); cfg=structuredClone(S.config); setDirty(false); renderAll(); refreshBackups(); loadExecInfra(); }
 
 // No JS prompt dialog: older pywebview builds on macOS ignore it, so the button did nothing.
 const KNOWN_PROVIDERS={openrouter:{api_key_env:"OPENROUTER_API_KEY",api_base:"https://openrouter.ai/api/v1"},

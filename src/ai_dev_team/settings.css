@@ -85,6 +85,24 @@ body.embed header { display: none; }
 .tag.no { background: var(--err-soft); color: var(--err); }
 .theme-select { width: auto; min-width: 104px; max-width: none; }
 
+.sdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--mute); flex: none; }
+.sdot.ok { background: var(--ok); }
+.sdot.warn { background: var(--warn); }
+.sdot.err { background: var(--err); }
+.router-steps { margin: 6px 0 2px; padding-left: 18px; font-size: var(--text-base); }
+.router-steps li { margin: 2px 0; }
+.router-steps li.done { color: var(--ok); }
+.router-steps li.todo { color: var(--warn); }
+.prov-sub td { background: var(--surface-2); color: var(--mute); font-size: var(--text-sm); }
+.prov-sub td input { width: 100%; min-width: 0; }
+.exec-block { padding: 10px 0 4px; }
+.exec-block + .exec-block { border-top: 1px solid var(--line); margin-top: 8px; }
+.exec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.exec-head b { font-size: var(--text-base); }
+.namein { width: 128px; padding: 3px 7px; font-size: var(--text-sm); }
+button.adddev { border: 1px dashed var(--line-strong); border-radius: var(--r-lg, 10px); color: var(--mute); font-size: var(--text-base); min-height: 120px; }
+button.adddev:hover { color: var(--ink); border-color: var(--accent); }
+
 .diffbox { margin-top: 8px; }
 .diffbox summary { cursor: pointer; color: var(--mute); font-size: var(--text-sm); }
 .diffbox pre { margin: 6px 0 0; max-height: 240px; overflow: auto; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: var(--text-sm)/1.45 var(--font-mono, ui-monospace, Menlo, monospace); white-space: pre; color: var(--ink); }
