@@ -488,16 +488,54 @@ async function loadJobs(){
       el("span",{class:"dot "+j.status}), el("span",{},`${j.label}${j.project?" · "+j.project:""}`),
       el("span",{class:"spacer"}), el("span",{class:"empty"},`${JOBST[j.status]} ${t}`)));
   }
+  if(jobId === null && jobsCache.length){ jobId = jobsCache[0].id; openJobId = jobId; pollLog(); }
+  renderLogBlocks();
 }
-function selectJob(id){ jobId=id; since=0; $("log").textContent=""; pollLog(); loadJobs();
+const jobBuf = new Map();  // job id -> {lines: [], next: 0}
+let openJobId = null;
+function bufFor(id){ let b = jobBuf.get(id); if(!b){ b = {lines: [], next: 0}; jobBuf.set(id, b); } return b; }
+function renderLogBlocks(){
+  const box = $("logBlocks"); if(!box) return;
+  const openPre = box.querySelector(".logblock.open pre");
+  const keepScroll = openPre ? {top: openPre.scrollTop,
+    atBottom: openPre.scrollTop + openPre.clientHeight >= openPre.scrollHeight - 30} : null;
+  box.innerHTML = "";
+  if(!jobsCache.length){ box.append(el("div",{class:"hint"},"还没有操作。")); return; }
+  for(const j of jobsCache.slice(0, 10)){
+    const buf = bufFor(j.id), open = j.id === openJobId;
+    const head = el("div",{class:"lb-head"},
+      el("span",{class:"dot "+j.status}),
+      el("span",{class:"lb-label"}, j.label),
+      j.project ? el("span",{class:"lb-meta"}, j.project) : "",
+      el("span",{class:"lb-meta"}, JOBST[j.status] || j.status),
+      el("span",{class:"lb-meta"}, new Date(j.started*1000).toLocaleTimeString("zh-CN",{hour12:false})),
+      el("span",{class:"lb-lines"}, buf.lines.length ? buf.lines.length + " 行" : ""),
+      el("span",{class:"lb-meta"}, open ? "▾" : "▸"));
+    head.onclick = () => { if(openJobId === j.id){ openJobId = null; renderLogBlocks(); } else selectJob(j.id); };
+    const block = el("div",{class:"logblock"+(open?" open":"")}, head);
+    if(open){
+      const pre = el("pre",{}, buf.lines.length ? buf.lines.join("\n") + "\n" : "（暂无输出）");
+      pre.dataset.job = j.id;
+      block.append(pre);
+    }
+    box.append(block);
+  }
+  if(keepScroll){ const pre = box.querySelector(".logblock.open pre");
+    if(pre) pre.scrollTop = keepScroll.atBottom ? pre.scrollHeight : keepScroll.top; }
+}
+function selectJob(id){ jobId=id; openJobId=id; pollLog(); loadJobs();
   const lc = document.querySelector(".logcard");
   if(lc && lc.classList.contains("collapsed")){ lc.classList.remove("collapsed"); const t = $("logToggle"); if(t) t.textContent = "收起"; } }
 async function pollLog(){
   if(!jobId) return;
-  let j; try { j = await api(`/api/jobs/${jobId}?since=${since}`); } catch(e){ return; }
-  const pre=$("log"), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
-  if(j.lines.length){ pre.textContent += j.lines.join("\n") + "\n"; if(atBottom) pre.scrollTop = pre.scrollHeight; }
-  since = j.next;
+  const buf = bufFor(jobId);
+  let j; try { j = await api(`/api/jobs/${jobId}?since=${buf.next}`); } catch(e){ return; }
+  if(j.lines.length){ buf.lines.push(...j.lines); if(buf.lines.length > 2000) buf.lines.splice(0, buf.lines.length - 2000);
+    const pre = document.querySelector(`.logblock.open pre[data-job="${jobId}"]`);
+    if(pre){ const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+      pre.textContent = buf.lines.join("\n") + "\n"; if(atBottom) pre.scrollTop = pre.scrollHeight; }
+    const cnt = document.querySelector(".logblock.open .lb-lines"); if(cnt) cnt.textContent = buf.lines.length + " 行"; }
+  buf.next = j.next; since = j.next;
   $("logTitle").textContent = `${j.label}${j.project?" · "+j.project:""} — ${JOBST[j.status]}${j.exit_code!=null&&j.status==="failed"?" (退出码 "+j.exit_code+")":""}`;
   const stPill = $("logStatus");
   if(stPill){ stPill.hidden = false; stPill.className = "pill" + (j.status==="failed"?" warn":""); stPill.textContent = JOBST[j.status] || j.status; }
@@ -928,7 +966,9 @@ if($("logToggle")) $("logToggle").onclick = () => {
   $("logToggle").textContent = collapsed ? "展开" : "收起";
 };
 if($("copyLog")) $("copyLog").onclick = async () => {
-  const txt = $("log").textContent || "";
+  const id = openJobId || jobId, buf = id ? jobBuf.get(id) : null;
+  const txt = buf ? buf.lines.join("\n") : "";
+  if(!txt){ toast("先展开一个操作块"); return; }
   try { await navigator.clipboard.writeText(txt); toast("已复制日志"); }
   catch(e){ toast("复制失败"); }
 };
