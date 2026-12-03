@@ -30,6 +30,46 @@ from ..domain import ExecutionResult, TaskSpec
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # colour codes from opencode
 
 
+def _descendants(pid: int) -> list[int]:
+    """Every live descendant of ``pid``, deepest last. Best effort via `ps`."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True,
+                             text=True, check=False, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children: dict[int, list[int]] = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found: list[int] = []
+    frontier = [pid]
+    while frontier:
+        frontier = [c for p in frontier for c in children.get(p, ())]
+        found.extend(frontier)
+    return found
+
+
+def _kill_pid(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+async def _drain(proc: asyncio.subprocess.Process,
+                 grace: float = 5.0) -> tuple[bytes, bytes]:
+    """Collect what a killed worker wrote, without waiting for EOF forever.
+
+    A descendant that survived SIGKILL can still hold the inherited pipe open, which
+    would block ``communicate()`` indefinitely and stall the scheduler for hours.
+    """
+    try:
+        return await asyncio.wait_for(proc.communicate(), grace)
+    except TimeoutError:  # leaked pipe: drop partial output instead of stalling
+        return b"", b""
+
+
 @dataclass
 class OpenCodeCapabilities:
     version: str = "unknown"
@@ -199,7 +239,7 @@ class OpenCodeExecutor:
         except TimeoutError:
             timed_out = True
             self._kill_group(proc)
-            stdout_b, stderr_b = await proc.communicate()
+            stdout_b, stderr_b = await _drain(proc)
         except asyncio.CancelledError:
             self._kill_group(proc)
             raise
@@ -214,6 +254,12 @@ class OpenCodeExecutor:
 
     @staticmethod
     def _kill_group(proc: asyncio.subprocess.Process) -> None:
+        # `opencode serve --stdio` calls setsid() and leaves this process group while
+        # still holding the inherited stdout/stderr pipes, so killpg alone leaves it
+        # alive and any later read of those pipes never sees EOF. Collect the tree
+        # first (while it is still attached), then the group.
+        for pid in _descendants(proc.pid):
+            _kill_pid(pid)
         if proc.returncode is None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)

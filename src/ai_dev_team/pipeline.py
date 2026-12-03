@@ -18,7 +18,7 @@ from .gitdiff import collect_diff
 from .pretest import PreTestReport, PreTestValidator
 from .repository import TaskRepository
 from .reviewer import Reviewer, build_input
-from .tester import TestReport, Tester, _workspace_head
+from .tester import TestReport, Tester, _workspace_stamp
 
 log = logging.getLogger(__name__)
 
@@ -248,18 +248,19 @@ class ReviewPipeline:
         never be reviewed against evidence computed for different code.
         """
         stored = self.repo.latest_artifact(task_id, "TEST_REPORT")
-        head = _workspace_head(ws)
+        stamp = _workspace_stamp(ws)
         if stored is not None:
             try:
                 previous = TestReport.model_validate(stored["metadata"])
             except (ValueError, TypeError, KeyError):
                 previous = None
-            if previous is not None and not previous.is_stale_for(head):
-                log.info("%s: reusing the test report for %s", task_id, (head or "")[:10])
+            if previous is not None and not previous.is_stale_for_workspace(stamp):
+                log.info("%s: reusing the test report for %s",
+                         task_id, (previous.commit_sha or "")[:10])
                 return previous
             if previous is not None:
-                log.info("%s: stored test report is stale for %s; re-running",
-                         task_id, (head or "unknown")[:10])
+                log.info("%s: stored test report does not cover this workspace; re-running",
+                         task_id)
         return self.tester.run_checks(ws, scope_files=self._scope_files(task_id))
 
     def _scope_files(self, task_id: str) -> list[str] | None:

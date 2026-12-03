@@ -27,6 +27,11 @@ from .gitdiff import is_junk
 from .secrets import home_dir
 
 PROTECTED = {"main", "master", "develop", "trunk"}
+
+# Attempt branches live outside `aidt/` on purpose: git cannot hold both `aidt/p/T1`
+# (the legacy per-task branch) and `aidt/p/T1/<attempt>`, so sharing the root would
+# permanently block every retry of a task that ever had a legacy worktree.
+ATTEMPT_PREFIX = "aidt-attempts"
 _REPO_LOCKS: dict[str, RepoLock] = {}
 _LOCKS_GUARD = threading.Lock()
 
@@ -180,7 +185,10 @@ class WorktreeManager:
         return self.root / "_attempts" / safe_key(task_id) / safe_key(attempt_id)
 
     def branch_for_attempt(self, task_id: str, attempt_id: str) -> str:
-        return (f"aidt/{self.project}/{safe_key(task_id)}/"
+        # A separate root, not `aidt/<project>/<task>/...`: git cannot keep the ref
+        # `a/b` and refs `a/b/c` at the same time, so the legacy per-task branch
+        # (`branch_for`) would make every attempt branch for that task fail to create.
+        return (f"{ATTEMPT_PREFIX}/{self.project}/{safe_key(task_id)}/"
                 f"{safe_key(attempt_id)}")
 
     def ensure_attempt(self, task_id: str, attempt_id: str, base_commit: str) -> Path:
@@ -197,7 +205,8 @@ class WorktreeManager:
                             self.branch_for_attempt(task_id, attempt_id), base_commit)
 
     def _guard(self, branch: str) -> None:
-        if branch in PROTECTED or branch == self.default_branch or not branch.startswith("aidt/"):
+        if branch in PROTECTED or branch == self.default_branch or not (
+                branch.startswith("aidt/") or branch.startswith(f"{ATTEMPT_PREFIX}/")):
             raise GitError(f"refusing to operate on protected branch '{branch}'")
 
     def _branch_exists(self, branch: str) -> bool:

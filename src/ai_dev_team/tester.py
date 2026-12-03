@@ -6,6 +6,7 @@ without a shell, with a timeout and a scrubbed environment (no API keys reach te
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import shlex
 import shutil
@@ -41,6 +42,9 @@ class TestReport(BaseModel):
     # The workspace HEAD the commands actually ran against. A later consumer may reuse
     # this report only while the code still has this commit; otherwise it must re-run.
     commit_sha: str | None = None
+    # HEAD plus a hash of the uncommitted content. Developers do not commit, so this is
+    # what actually distinguishes two attempts that share a baseline commit.
+    content_stamp: str | None = None
 
     @property
     def is_full_run(self) -> bool:
@@ -49,6 +53,16 @@ class TestReport(BaseModel):
     def is_stale_for(self, commit_sha: str | None) -> bool:
         """True when this report cannot vouch for ``commit_sha`` any more."""
         return not self.commit_sha or not commit_sha or self.commit_sha != commit_sha
+
+    def is_stale_for_workspace(self, stamp: str | None) -> bool:
+        """True unless this report was produced from exactly this workspace content.
+
+        Unlike ``is_stale_for`` this also notices uncommitted edits, which is the normal
+        state of a task worktree.
+        """
+        if not self.content_stamp or not stamp:
+            return True
+        return self.content_stamp != stamp
 
     def summary(self) -> str:
         # A narrowed run must never read as a whole-project pass: the header states the
@@ -269,15 +283,35 @@ def scrubbed_env() -> dict[str, str]:
 def _workspace_head(workspace: Path) -> str | None:
     """HEAD of the workspace, or None when it is not a Git checkout.
 
-    Test reports are stamped with this so a later stage can refuse to reuse results
-    computed for different code.
+    Kept as a real commit SHA: acceptance checks ancestry against it.
     """
+    return _git_text(workspace, "rev-parse", "HEAD", strip=True)
+
+
+def _workspace_stamp(workspace: Path) -> str | None:
+    """A stamp that changes whenever the workspace content changes.
+
+    HEAD alone is not enough: a Developer works in an uncommitted worktree (the prompt
+    forbids committing), so every attempt of a task shares its baseline HEAD while the
+    files differ. Reusing a report keyed only on HEAD would vouch for code it never ran.
+    """
+    head = _workspace_head(workspace)
+    if head is None:
+        return None
+    status = _git_text(workspace, "status", "--porcelain", "-uall") or ""
+    diff = _git_text(workspace, "diff", "HEAD", "--binary") or ""
+    return f"{head}+{hashlib.sha256((status + diff).encode()).hexdigest()[:16]}"
+
+
+def _git_text(workspace: Path, *args: str, strip: bool = False) -> str | None:
     try:
-        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=workspace,
-                           capture_output=True, text=True, timeout=30, check=False)
+        r = subprocess.run(["git", *args], cwd=workspace, capture_output=True,
+                           text=True, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return r.stdout.strip() or None if r.returncode == 0 else None
+    if r.returncode != 0:
+        return None
+    return r.stdout.strip() if strip else r.stdout
 
 
 class Tester:
@@ -304,10 +338,11 @@ class Tester:
             commands = narrowed
             scope = "targeted"
         head = commit_sha or _workspace_head(workspace)
+        stamp = _workspace_stamp(workspace)
         if not commands:
             return TestReport(
                 passed=not self.require_tests, detected=detected, scope=scope,
-                commit_sha=head,
+                commit_sha=head, content_stamp=stamp,
                 note=f"no test commands found; add `test_commands:` to {PROJECT_CONFIG}")
         results: list[CommandResult] = []
         for cmd in commands:
@@ -331,4 +366,5 @@ class Tester:
                                              duration_s=time.monotonic() - start,
                                              output_tail=f"command not found: {cmd[0]}"))
         return TestReport(passed=all(c.exit_code == 0 for c in results), commands=results,
-                          detected=detected, scope=scope, commit_sha=head)
+                          detected=detected, scope=scope, commit_sha=head,
+                          content_stamp=stamp)

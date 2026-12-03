@@ -138,3 +138,27 @@ def test_attempt_number_never_reuses_an_old_id(repo, tmp_path):
     ids = [attempts.open("b").id for _ in range(3)]
     assert len(set(ids)) == 3
     assert [a.attempt_no for a in attempts.history("b")] == [1, 2, 3]
+
+
+def test_attempt_branch_cannot_collide_with_a_task_branch(tmp_path):
+    """git cannot hold both `aidt/p/T1` and `aidt/p/T1/<attempt>`.
+
+    The legacy per-task branch must live in a different namespace, or every retry of a
+    task that once had a legacy worktree fails with "cannot lock ref".
+    """
+    project = tmp_path / "proj"
+    project.mkdir()
+    git(project, "init", "-q", "-b", "main")
+    (project / "a.txt").write_text("x")
+    git(project, "add", ".")
+    git(project, "commit", "-qm", "base")
+    wt = WorktreeManager(project, "p1", "main")
+    base = git(project, "rev-parse", "HEAD").stdout.strip()
+
+    wt.ensure_task("p1:T1")                       # legacy per-task branch
+    assert wt.branch_exists("aidt/p1/T1")
+
+    attempt = "11111111-1111-1111-1111-111111111111"
+    path = wt.ensure_attempt("p1:T1", attempt, base)
+    assert path.is_dir()
+    assert wt.branch_exists(wt.branch_for_attempt("p1:T1", attempt))

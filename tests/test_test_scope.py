@@ -314,7 +314,8 @@ def test_reviewer_reuses_a_fresh_stored_report(tmp_path, monkeypatch):
     from ai_dev_team.pipeline import ReviewPipeline
 
     ws = _repo(tmp_path)
-    recorded = TestReport(passed=True, scope="targeted", commit_sha="c" * 40)
+    recorded = TestReport(passed=True, scope="targeted", commit_sha="c" * 40,
+                          content_stamp="stamp-1")
     calls: list = []
 
     class Repo:
@@ -330,7 +331,7 @@ def test_reviewer_reuses_a_fresh_stored_report(tmp_path, monkeypatch):
         return TestReport(passed=True, scope="targeted", commit_sha="c" * 40)
 
     monkeypatch.setattr(Tester, "run_checks", fake_checks)
-    monkeypatch.setattr("ai_dev_team.pipeline._workspace_head", lambda w: "c" * 40)
+    monkeypatch.setattr("ai_dev_team.pipeline._workspace_stamp", lambda w: "stamp-1")
     pipeline = ReviewPipeline.__new__(ReviewPipeline)
     pipeline.repo = Repo()
     pipeline.tester = Tester()
@@ -344,7 +345,8 @@ def test_reviewer_reruns_when_the_stored_report_is_stale(tmp_path, monkeypatch):
     from ai_dev_team.pipeline import ReviewPipeline
 
     ws = _repo(tmp_path)
-    stale = TestReport(passed=True, scope="targeted", commit_sha="d" * 40)
+    stale = TestReport(passed=True, scope="targeted", commit_sha="d" * 40,
+                       content_stamp="stamp-old")
     calls: list = []
 
     class Repo:
@@ -360,7 +362,7 @@ def test_reviewer_reruns_when_the_stored_report_is_stale(tmp_path, monkeypatch):
         return TestReport(passed=True, scope="targeted", commit_sha="e" * 40)
 
     monkeypatch.setattr(Tester, "run_checks", fake_checks)
-    monkeypatch.setattr("ai_dev_team.pipeline._workspace_head", lambda w: "e" * 40)
+    monkeypatch.setattr("ai_dev_team.pipeline._workspace_stamp", lambda w: "stamp-new")
     pipeline = ReviewPipeline.__new__(ReviewPipeline)
     pipeline.repo = Repo()
     pipeline.tester = Tester()
@@ -428,3 +430,62 @@ def test_acceptance_refuses_a_failing_full_report():
     acc.wt = type("W", (), {"repo": "nope"})()
     with pytest.raises(AcceptanceError, match="failed"):
         acc._verified_full_suite({"task_ids": ["p:T1"]}, "3" * 40)
+
+
+def test_reviewer_reruns_when_only_uncommitted_content_changed(tmp_path, monkeypatch):
+    """Developers never commit, so two attempts share a HEAD but not their files.
+
+    Keying reuse on HEAD alone would hand the Reviewer a pass computed for code that is
+    no longer on disk — the exact hole a content stamp closes.
+    """
+    from ai_dev_team.pipeline import ReviewPipeline
+
+    ws = _repo(tmp_path)
+    recorded = TestReport(passed=True, scope="targeted", commit_sha="a" * 40,
+                          content_stamp="a" * 40 + "+before")
+    calls: list = []
+
+    class Repo:
+        def latest_artifact(self, task_id, kind):
+            return {"metadata": recorded.model_dump()}
+
+        def task_spec(self, task_id):
+            return TaskSpec(id=task_id, project_id="p", title="t", description="d",
+                            owned_files=["src/x.py"])
+
+    def fake_checks(self, workspace, scope_files=None, commit_sha=None):
+        calls.append(scope_files)
+        return TestReport(passed=True, scope="targeted", commit_sha="a" * 40,
+                          content_stamp="a" * 40 + "+after")
+
+    monkeypatch.setattr(Tester, "run_checks", fake_checks)
+    # Same HEAD, different working-tree content.
+    monkeypatch.setattr("ai_dev_team.pipeline._workspace_stamp",
+                        lambda w: "a" * 40 + "+after")
+    pipeline = ReviewPipeline.__new__(ReviewPipeline)
+    pipeline.repo = Repo()
+    pipeline.tester = Tester()
+    fresh = pipeline._reusable_report("p:t", ws)
+    assert calls == [["src/x.py"]], "uncommitted changes must force a re-run"
+    assert fresh.content_stamp.endswith("+after")
+
+
+def test_workspace_stamp_tracks_uncommitted_edits(tmp_path):
+    """The stamp must change when a file changes, even though HEAD does not."""
+    import subprocess
+
+    from ai_dev_team.tester import _workspace_head, _workspace_stamp
+
+    ws = tmp_path
+    (ws / "a.txt").write_text("one")
+    subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=ws, check=True)
+    subprocess.run(["git", "-c", "user.email=t@e.com", "-c", "user.name=t",
+                    "commit", "-qm", "init"], cwd=ws, check=True)
+    before_head, before = _workspace_head(ws), _workspace_stamp(ws)
+    (ws / "a.txt").write_text("two")
+    after_head, after = _workspace_head(ws), _workspace_stamp(ws)
+    assert after_head == before_head, "HEAD is unchanged by an uncommitted edit"
+    assert after != before, "the stamp must follow the content"
+    assert TestReport(passed=True, commit_sha=before_head,
+                      content_stamp=before).is_stale_for_workspace(after)

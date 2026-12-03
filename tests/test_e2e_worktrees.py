@@ -365,3 +365,45 @@ def test_resume_after_crash_in_testing(env):
     out = resume_stuck(repo, "p1", pipeline, MergeQueue(repo, wt, Tester()))
     assert out == {"p1:T1": "COMPLETED"}
     assert integ_file(env, "r.py") == "R = 1"
+
+
+def test_timeout_reaches_a_descendant_that_left_the_process_group(tmp_path):
+    """opencode spawns `opencode serve`, which setsid()s and keeps the pipes open.
+
+    Killing only the process group left that child alive, so `communicate()` never saw
+    EOF and the scheduler stalled for hours. A timed-out worker must still return.
+    """
+    import signal
+
+    from ai_dev_team.executors.opencode import OpenCodeCapabilities
+
+    script = tmp_path / "worker.sh"
+    pidfile = tmp_path / "child.pid"
+    script.write_text("#!/bin/sh\n"
+                      f"setsid sleep 300 &\n"
+                      f"echo $! > {pidfile}\n"
+                      "sleep 300\n")
+    script.chmod(0o755)
+    ex = OpenCodeExecutor(str(script), timeout_seconds=1,
+                          caps=OpenCodeCapabilities(flags=set(), version="test"))
+    task = TaskSpec(id="p:T", project_id="p", title="t", description="d",
+                    acceptance_criteria=["works"])
+
+    async def run():
+        return await asyncio.wait_for(
+            ex.execute(task, tmp_path, "", "w1", prompt="go"), timeout=25)
+
+    started = time.monotonic()
+    result = asyncio.run(run())
+    assert result.timed_out is True
+    assert time.monotonic() - started < 20, "the timeout path blocked on a leaked pipe"
+
+    child = int(pidfile.read_text().strip())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(child, signal.SIGKILL)
+    raise AssertionError("the escaped descendant survived the timeout kill")
