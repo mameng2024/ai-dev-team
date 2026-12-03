@@ -495,54 +495,90 @@ function providerGroups(){
     if(names.length>1) names.forEach((n,i)=>out.set(n,{main:names[0], first:i===0, members:names}));
   return out;
 }
+const openProviders=new Set();
 function renderProviders(){
   const tb=document.getElementById("providers"); tb.innerHTML="";
   const groups=providerGroups();
+  const field=(label,input)=>el("div",{class:"prov-field"},el("label",{},label),input);
+  const concIn=p=>el("input",{type:"number",min:"1",value:p.max_concurrency??"",placeholder:"不限",
+    oninput:e=>{const v=e.target.value.trim(); if(v==="") delete p.max_concurrency; else p.max_concurrency=Number(v); changed();}});
+  const prefixIn=p=>el("input",{value:p.model_prefix||"",placeholder:"留空无前缀，例如 cbai/",
+    oninput:e=>{const v=e.target.value.trim(); if(v) p.model_prefix=v; else delete p.model_prefix; changed();}});
+  const testBtn=name=>{
+    const res=el("span",{class:"testres"});
+    const btn=el("button",{class:"btn-sm",onclick:async()=>{
+      res.className="testres hint"; res.textContent="测试中…";
+      try{
+        const r=await api("/api/router-status?provider="+encodeURIComponent(name));
+        const map={ok:["ok","已连接"+(r.models!=null?` · ${r.models} 个模型`:"")],
+                   unreachable:["err","未连接（服务未启动或地址不对）"],
+                   auth:["err","Key 被拒绝（401/403）"], no_key:["warn","还没有设置 Key"],
+                   error:["err","检测失败"], unknown_provider:["err","厂商不存在"]};
+        const [cls,text]=map[r.status]||["err","检测失败"];
+        res.className="testres "+cls; res.textContent=text;
+      }catch(e){ res.className="testres err"; res.textContent="检测失败："+e.message; }
+    }},"测试连接");
+    return el("span",{class:"btn-group"},btn,res);
+  };
   for (const [name,p] of Object.entries(cfg.providers||{})) {
     const grp=groups.get(name);
+    const k=S.keys[name]||{};
+    const open=openProviders.has(name);
+    const chev=el("span",{class:"chev"},"▸");
+    const editRow=el("tr",{class:"prov-edit","data-name":name});
+    if(!open) editRow.style.display="none";
+    const toggle=()=>{ const now=editRow.style.display==="none";
+      editRow.style.display=now?"":"none"; row.classList.toggle("open",now);
+      if(now) openProviders.add(name); else openProviders.delete(name); };
+    let row;
     if(grp && !grp.first){
-      tb.append(el("tr",{class:"prov-sub","data-name":name},
-        el("td",{},"↳ ",el("b",{},name),p.model_prefix?el("span",{class:"hint"}," 前缀 "+p.model_prefix):""),
-        el("td",{},"与 "+grp.main+" 共用"),
-        el("td",{},"同上"),
-        el("td",{},el("input",{type:"number",min:"1",value:p.max_concurrency??"",placeholder:"不限",
-          oninput:e=>{const v=e.target.value.trim(); if(v==="") delete p.max_concurrency; else p.max_concurrency=Number(v); changed();}})),
-        el("td",{},"共用 Key"),
-        el("td",{},el("button",{class:"btn-sm danger",onclick:()=>removeProvider(name,p,S.keys[name]||{})},"删除厂商"))));
-      continue;
+      row=el("tr",{class:"prov-row prov-sub"+(open?" open":""),"data-name":name},
+        el("td",{},chev,"↳ ",el("b",{},name),p.model_prefix?el("span",{class:"hint"}," 前缀 "+p.model_prefix):""),
+        el("td",{},"与 "+grp.main+" 共用 Key"),
+        el("td",{class:"hint"},"同左"),
+        el("td",{},testBtn(name)));
+      editRow.append(el("td",{colspan:"4"},el("div",{class:"prov-fields"},
+        field("并发上限",concIn(p)),
+        field("模型前缀",prefixIn(p)),
+        field("操作",el("span",{},el("button",{class:"btn-sm danger",onclick:()=>removeProvider(name,p,k)},"删除厂商"))))));
+    } else {
+      const sibs=grp? grp.members.filter(n=>n!==name) : [];
+      const syncSibs=(fld,value)=>{ for (const s of sibs){ const q=cfg.providers[s]; if(value) q[fld]=value; else delete q[fld]; } };
+      const has=k.source==="env"||k.source==="file";
+      const status = k.source==="env" ? el("span",{class:"ok"},"✓ 已设置（环境变量）")
+                   : k.source==="file" ? el("span",{class:"ok"},"✓ 已保存") : el("span",{class:"warn"},"✕ 未设置");
+      const keyIn=el("input",{type:"password",placeholder:"粘贴 Key",autocomplete:"off"});
+      const saveKey=async()=>{ if(!keyIn.value){ keyIn.focus(); toast("先粘贴 Key"); return; }
+        try{ S=await api("/api/key",{name:p.api_key_env,value:keyIn.value,config:cfg}); toast("✓ "+name+" 的 Key 已保存");
+          renderProviders(); renderRouterCards(); validateSoon(); }
+        catch(e){ toast("✕ "+e.message); } };
+      keyIn.addEventListener("keydown",e=>{ if(e.key==="Enter") saveKey(); });
+      const keyEditor=el("span",{class:"keyedit btn-group"},keyIn,el("button",{class:"btn-sm",onclick:saveKey},"保存 Key"));
+      const keyActs=el("div",{class:"btn-group"});
+      if(has){
+        keyEditor.style.display="none";
+        const replace=el("button",{class:"btn-sm",onclick:()=>{ replace.style.display="none"; keyEditor.style.display=""; keyIn.focus(); }},"更换 Key");
+        keyActs.append(replace, keyEditor);
+        if(k.source==="file") keyActs.append(el("button",{class:"btn-sm",onclick:async()=>{
+          if(!confirm("删除 "+name+" 的 Key？")) return;
+          S=await api("/api/key",{name:p.api_key_env,delete:true,config:cfg}); toast(name+" 的 Key 已删除"); renderProviders(); renderRouterCards(); validateSoon(); }},"删除 Key"));
+      } else keyActs.append(keyEditor);
+      row=el("tr",{class:"prov-row"+(open?" open":""),"data-name":name},
+        el("td",{},chev,el("b",{},name),...(sibs.length?[el("div",{class:"hint"},"同服务命名空间："+[name,...sibs].join("、"))]:[])),
+        el("td",{class:"keystat"},status),
+        el("td",{class:"mono prov-base"},p.api_base||el("span",{class:"hint"},"默认")),
+        el("td",{},testBtn(name)));
+      editRow.append(el("td",{colspan:"4"},el("div",{class:"prov-fields"},
+        field("Key 变量名",el("input",{value:p.api_key_env||"",oninput:e=>{p.api_key_env=e.target.value.trim(); syncSibs("api_key_env",p.api_key_env); changed();}})),
+        field("API Base",el("input",{value:p.api_base||"",placeholder:"留空用默认",
+          oninput:e=>{const v=e.target.value.trim(); if(v) p.api_base=v; else delete p.api_base; syncSibs("api_base",v||undefined); changed();}})),
+        field("并发上限",concIn(p)),
+        field("模型前缀",prefixIn(p)),
+        field("API Key",keyActs),
+        field("操作",el("span",{},el("button",{class:"btn-sm danger",onclick:()=>removeProvider(name,p,k)},"删除厂商"))))));
     }
-    const sibs=grp? grp.members.filter(n=>n!==name) : [];
-    const syncSibs=(field,value)=>{ for (const s of sibs){ const q=cfg.providers[s]; if(value) q[field]=value; else delete q[field]; } };
-    const k=S.keys[name]||{}; const has=k.source==="env"||k.source==="file";
-    const status = k.source==="env" ? el("span",{class:"ok"},"✓ 已设置（环境变量）")
-                 : k.source==="file" ? el("span",{class:"ok"},"✓ 已保存") : el("span",{class:"warn"},"✕ 未设置");
-    const keyIn=el("input",{type:"password",placeholder:"粘贴 Key",autocomplete:"off"});
-    const saveKey=async()=>{ if(!keyIn.value){ keyIn.focus(); toast("先粘贴 Key"); return; }
-      try{ S=await api("/api/key",{name:p.api_key_env,value:keyIn.value,config:cfg}); toast("✓ "+name+" 的 Key 已保存");
-        renderProviders(); renderRouterCards(); validateSoon(); }
-      catch(e){ toast("✕ "+e.message); } };
-    keyIn.addEventListener("keydown",e=>{ if(e.key==="Enter") saveKey(); });
-    const editor=el("span",{class:"keyedit btn-group"},keyIn,el("button",{class:"btn-sm",onclick:saveKey},"保存 Key"));
-    const actWrap=el("div",{class:"btn-group"});
-    if(has){
-      editor.style.display="none";
-      const replace=el("button",{class:"btn-sm",onclick:()=>{ replace.style.display="none"; editor.style.display=""; keyIn.focus(); }},"更换 Key");
-      actWrap.append(replace, editor);
-      if(k.source==="file") actWrap.append(el("button",{class:"btn-sm",onclick:async()=>{
-        if(!confirm("删除 "+name+" 的 Key？")) return;
-        S=await api("/api/key",{name:p.api_key_env,delete:true,config:cfg}); toast(name+" 的 Key 已删除"); renderProviders(); renderRouterCards(); validateSoon(); }},"删除 Key"));
-    } else actWrap.append(editor);
-    actWrap.append(el("button",{class:"btn-sm danger",onclick:()=>removeProvider(name,p,k)},"删除厂商"));
-    const actions=el("td",{},actWrap);
-    tb.append(el("tr",{"data-name":name},
-      el("td",{},el("b",{},name),...(sibs.length?[el("div",{class:"hint"},"同服务命名空间："+[name,...sibs].join("、"))]:[])),
-      el("td",{},el("input",{value:p.api_key_env||"",oninput:e=>{p.api_key_env=e.target.value.trim(); syncSibs("api_key_env",p.api_key_env); changed();}})),
-      el("td",{},el("input",{value:p.api_base||"",placeholder:"留空用默认",
-        oninput:e=>{const v=e.target.value.trim(); if(v) p.api_base=v; else delete p.api_base; syncSibs("api_base",v||undefined); changed();}})),
-      el("td",{},el("input",{type:"number",min:"1",value:p.max_concurrency??"",placeholder:"不限",
-        oninput:e=>{const v=e.target.value.trim(); if(v==="") delete p.max_concurrency; else p.max_concurrency=Number(v); changed();}})),
-      el("td",{class:"keystat"},status),
-      actions));
+    row.addEventListener("click",e=>{ if(!e.target.closest("button")) toggle(); });
+    tb.append(row, editRow);
   }
 }
 

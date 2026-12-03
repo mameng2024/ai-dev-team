@@ -59,7 +59,17 @@ button:disabled { opacity: .5; cursor: default; }
 .livechip::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
 
 .tablewrap { overflow-x: auto; }
-.tablewrap table { min-width: 900px; }
+.tablewrap table { min-width: 620px; }
+.prov-row { cursor: pointer; }
+.prov-row:hover td { background: var(--surface-2); }
+.prov-row .chev { display: inline-block; transition: transform .15s; color: var(--mute); margin-right: 6px; }
+.prov-row.open .chev { transform: rotate(90deg); }
+.prov-base { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prov-edit td { background: var(--surface-2); padding: 12px 14px; }
+.prov-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px 18px; }
+.prov-field label { display: block; margin-bottom: 4px; min-width: 0; }
+.prov-field input { width: 100%; }
+.testres { font-size: var(--text-sm); }
 .keystat { white-space: nowrap; }
 .tablewrap th { white-space: nowrap; }
 .tablewrap td { min-width: 0; }
