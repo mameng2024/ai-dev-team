@@ -229,6 +229,9 @@ textarea { min-height: 96px; resize: vertical; }
 #devCol { order: 3; }
 #ag-reviewer { order: 4; }
 .devcol { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.skel { height: 96px; border-radius: var(--r-lg, 10px); border: 1px solid var(--line);
+  background: var(--surface-2); animation: skelPulse 1.1s ease-in-out infinite alternate; }
+@keyframes skelPulse { from { opacity: .4; } to { opacity: 1; } }
 .devcol .agent { flex: none; }
 .devcol .agent .name .devid { font-weight: 400; color: var(--mute); font-size: var(--text-xs); }
 .flow svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }

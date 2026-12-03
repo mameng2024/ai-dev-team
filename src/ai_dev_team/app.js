@@ -679,7 +679,7 @@ function renderEdges(d){
     }
   }
 }
-function renderFlow(d){ if(!d) return; flowData = d; renderAgents(d); renderEdges(d); syncInspector(false); }
+function renderFlow(d){ if(!d) return; flowData = d; $("flowLoad")?.remove(); renderAgents(d); renderEdges(d); syncInspector(false); }
 
 // ---------- flow node inspector: click a card, see its recent model calls
 let inspectKey=null, inspectSig="";
@@ -765,8 +765,11 @@ let flowBusy = false;
 async function pollFlow(){
   if(document.visibilityState!=="visible" || !$("runView").classList.contains("on") || flowBusy) return;
   flowBusy = true;
-  try { renderFlow(await api("/api/flow"+(current?`?project=${encodeURIComponent(current)}`:""))); }
-  catch(e){} finally { flowBusy = false; }
+  try { const d = await api("/api/flow"+(current?`?project=${encodeURIComponent(current)}`:""));
+    flowError = ""; markNet(true); renderFlow(d); }
+  catch(e){ flowError = e.message || "读取失败"; markNet(false); }
+  finally { flowBusy = false; }
+  const st = $("flowStale"); if(st) st.hidden = !flowError;
 }
 window.addEventListener("resize", ()=>flowData && renderEdges(flowData));
 document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="visible"){ refresh(); loadJobs(); pollFlow(); }});

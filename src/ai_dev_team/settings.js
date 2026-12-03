@@ -47,7 +47,8 @@ function setDirty(v){ dirty=v; const b=document.getElementById("previewDiff"); i
 // Changes save themselves: once the config checks out, ~0.8 s after the last edit.
 // The first save of a page visit backs up the old file; later ones don't, so backups don't pile up.
 let backedUp=false, saving=false;
-function saveState(text, cls){ const s=document.getElementById("saveState"); s.textContent=text; s.className=cls||"hint"; }
+function saveState(text, cls){ const s=document.getElementById("saveState"); s.textContent=text; s.className=cls||"hint";
+  const t=document.getElementById("saveStateTop"); if(t){ t.textContent=text; t.className=cls||"hint"; } }
 async function refreshDiff(){
   const wrap=document.getElementById("diffWrap"), pre=document.getElementById("cfgDiff");
   if(!wrap || !pre) return;
@@ -667,7 +668,7 @@ document.getElementById("restoreBackup").onclick=async()=>{
   }catch(e){ toast("✕ "+e.message); }
 };
 window.addEventListener("beforeunload",e=>{ if(dirty){ e.preventDefault(); e.returnValue=""; } });
-load().catch(e=>document.body.innerHTML="<p style='padding:24px'>无法加载："+e.message+"<br>请用命令行打印的完整链接打开。</p>");
+load().catch(e=>document.body.innerHTML="<p style='padding:24px'>无法加载："+e.message+"<br>请用命令行打印的完整链接打开。<br><br><button onclick='location.reload()'>重新加载</button></p>");
 if(IN_IFRAME){
   window.addEventListener("message",e=>{
     if(e.origin!==location.origin) return;
