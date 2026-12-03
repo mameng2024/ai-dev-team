@@ -103,6 +103,15 @@ html[data-theme="dark"] {
   --edge-idle: #5d6575;
 }
 
+html[data-font="small"] {
+  --text-xs: 10px; --text-sm: 11px; --text-base: 12.5px;
+  --text-md: 14px; --text-lg: 15px; --text-xl: 19px;
+}
+html[data-font="large"] {
+  --text-xs: 12px; --text-sm: 13px; --text-base: 14.5px;
+  --text-md: 16px; --text-lg: 18px; --text-xl: 22px;
+}
+
 * {
   box-sizing: border-box;
 }

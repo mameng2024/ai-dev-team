@@ -141,7 +141,12 @@ async function renderRouterCards(){
         dot.className="sdot "+cls; status.textContent=text;
         status.className = cls==="ok" ? "ok" : (cls==="warn" ? "warn" : "err");
         steps.innerHTML="";
-        const step=(done,label)=>steps.append(el("li",{class:done?"done":"todo"},(done?"✓ ":"○ ")+label));
+        const step=(done,label)=>{ const li=el("li",{class:done?"done":"todo"});
+          const ic=el("span",{class:"step-ic"});
+          ic.innerHTML = done
+            ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg>'
+            : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg>';
+          li.append(ic, label); steps.append(li); };
         step(hasKey,"填写 API Key（"+g.keyEnv+"）");
         step(r.status==="ok","启动本地服务并保持连接");
         step(r.status==="ok" && (r.models==null || r.models>0),"在服务控制台里添加模型");
@@ -525,7 +530,8 @@ function renderProviders(){
     const grp=groups.get(name);
     const k=S.keys[name]||{};
     const open=openProviders.has(name);
-    const chev=el("span",{class:"chev"},"▸");
+    const chev=el("span",{class:"chev"});
+    chev.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>';
     const editRow=el("tr",{class:"prov-edit","data-name":name});
     if(!open) editRow.style.display="none";
     const toggle=()=>{ const now=editRow.style.display==="none";

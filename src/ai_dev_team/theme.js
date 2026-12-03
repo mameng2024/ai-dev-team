@@ -47,6 +47,36 @@
     apply();
   }
 
+  var FKEY = "aidt.font";
+  var FVALID = { small: 1, standard: 1, large: 1 };
+
+  function fread() {
+    try {
+      var value = localStorage.getItem(FKEY);
+      return FVALID[value] ? value : "standard";
+    } catch (err) {
+      return "standard";
+    }
+  }
+
+  function fapply() {
+    var size = fread();
+    document.documentElement.dataset.font = size;
+    document.querySelectorAll("[data-font-select]").forEach(function (select) {
+      if (select.value !== size) select.value = size;
+    });
+  }
+
+  function fset(size) {
+    if (!FVALID[size]) size = "standard";
+    try {
+      localStorage.setItem(FKEY, size);
+    } catch (err) {
+      /* same fallback as the theme preference */
+    }
+    fapply();
+  }
+
   function bind() {
     document.querySelectorAll("[data-theme-select]").forEach(function (select) {
       select.value = read();
@@ -54,7 +84,14 @@
       select.dataset.themeBound = "1";
       select.addEventListener("change", function () { set(select.value); });
     });
+    document.querySelectorAll("[data-font-select]").forEach(function (select) {
+      select.value = fread();
+      if (select.dataset.fontBound === "1") return;
+      select.dataset.fontBound = "1";
+      select.addEventListener("change", function () { fset(select.value); });
+    });
     apply();
+    fapply();
   }
 
   if (media && media.addEventListener) {
@@ -64,6 +101,7 @@
   }
   window.addEventListener("storage", function (event) {
     if (event.key === KEY) apply();
+    if (event.key === FKEY) fapply();
   });
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", bind);
@@ -76,4 +114,5 @@
     apply: apply,
     resolved: function () { return resolve(read()); }
   };
+  window.AIDTFont = { get: fread, set: fset, apply: fapply };
 })();

@@ -67,7 +67,8 @@ button:disabled { opacity: .5; cursor: default; }
 #providers tr:last-child td { border-bottom: 0; }
 .prov-row { cursor: pointer; }
 .prov-row:hover td { background: var(--surface-2); }
-.prov-row .chev { display: inline-block; transition: transform .15s; color: var(--mute); margin-right: 6px; }
+.prov-row .chev { display: inline-block; transition: transform .15s; color: var(--mute); margin-right: 6px; vertical-align: -1px; }
+.prov-row .chev svg { width: 12px; height: 12px; display: block; }
 .prov-row.open .chev { transform: rotate(90deg); }
 .prov-base { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prov-edit td { background: var(--surface-2); padding: 12px 14px; }
@@ -121,8 +122,12 @@ body.embed header { display: none; }
 .sdot.ok { background: var(--ok); }
 .sdot.warn { background: var(--warn); }
 .sdot.err { background: var(--err); }
-.router-steps { margin: 6px 0 2px; padding-left: 18px; font-size: var(--text-base); }
-.router-steps li { margin: 2px 0; }
+.router-steps { margin: 6px 0 2px; padding-left: 4px; font-size: var(--text-base); list-style: none; }
+.router-steps li { margin: 2px 0; display: flex; gap: 6px; align-items: center; }
+.step-ic { display: inline-flex; flex: none; }
+.step-ic svg { width: 14px; height: 14px; }
+.router-steps li.done .step-ic { color: var(--ok); }
+.router-steps li.todo .step-ic { color: var(--warn); }
 .router-steps li.done { color: var(--ok); }
 .router-steps li.todo { color: var(--warn); }
 .prov-sub td { background: var(--surface-2); color: var(--mute); font-size: var(--text-sm); }
