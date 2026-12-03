@@ -37,6 +37,24 @@ class EventStore:
         with self.db.connect() as conn:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
+    def recent_events(self, project_id: str, limit: int = 60) -> list[dict]:
+        """Newest first, for the activity timeline: payload parsed, task title joined."""
+        with self.db.connect() as conn:
+            rows = [dict(r) for r in conn.execute(
+                """SELECT e.id, e.event_type, e.task_id, e.created_at, e.payload_json,
+                          t.title AS task_title
+                   FROM events e LEFT JOIN tasks t ON t.id = e.task_id
+                   WHERE e.project_id=? OR e.task_id IN
+                       (SELECT id FROM tasks WHERE project_id=?)
+                   ORDER BY e.id DESC LIMIT ?""",
+                (project_id, project_id, limit))]
+        for r in rows:
+            try:
+                r["payload"] = json.loads(r.pop("payload_json") or "{}")
+            except (TypeError, ValueError):
+                r["payload"] = {}
+        return rows
+
     def _event(self, conn, event_type: str, task_id: str | None = None,
                project_id: str | None = None, **payload) -> None:
         run_id = self.run_id

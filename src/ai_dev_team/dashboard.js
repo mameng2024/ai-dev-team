@@ -94,6 +94,7 @@ async function load(){
       el("td",{},el("span",{class:"st "+t.status},CN[t.status]||t.status)),
       el("td",{},el("div",{class:"mono"},t.id),el("div",{},t.title),
          t.branch_name?el("div",{class:"mono mute"},t.branch_name):"",
+         taskExtras(t),
          lastNote?longText("rework","最近返工："+lastNote,notes.join("\n"),"tbl:"+t.id+":rework"):"",
          t.last_error?longText("err",t.last_error.slice(0,80),t.last_error,"tbl:"+t.id+":err"):""),
       el("td",{}, renderDeps(t.depends_on, taskMap)),
@@ -122,7 +123,8 @@ async function load(){
       el("div",{class:"mono meta"},t.id+(whoName(t)?" · "+whoName(t):"")),
       lastNote?el("details",{"data-det-key":"card:"+t.id+":rework"},el("summary",{},"最近返工"),el("div",{class:"rework"},notes.join("\n"))):"",
       t.last_error?el("details",{"data-det-key":"card:"+t.id+":err"},el("summary",{},"最近错误"),el("div",{class:"err"},t.last_error)):"",
-      el("div",{class:"meta"},`依赖 ${t.depends_on||"—"} · 返工 ${t.retry_count}/${t.max_retries} · ${ago(t.updated_at)}`));
+      el("div",{class:"meta"},`依赖 ${t.depends_on||"—"} · 返工 ${t.retry_count}/${t.max_retries} · ${ago(t.updated_at)}`),
+      taskExtras(t));
     card.onclick=openTask;
     card.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); openTask(); } };
     cv.append(card);
@@ -145,6 +147,19 @@ async function load(){
 const RUNST={running:"进行中",succeeded:"完成",failed:"失败",stopped:"已停止"};
 function runTime(ts){ return ts?new Date(ts*1000).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}):"—"; }
 function modelLabel(m){ const s=(m||"").replace(/^openrouter\//,""); return s.split("/").pop()||s; }
+function taskExtras(t){
+  const bits=[];
+  if(t.diff) bits.push(el("span",{class:"diffstat",title:"最近一次审核时的改动量"},
+    el("span",{class:"add"},`+${t.diff.added}`), " ",
+    el("span",{class:"del"},`−${t.diff.removed}`), ` · ${t.diff.files} 文件`));
+  if(t.cost_usd!=null) bits.push(el("span",{class:"mute"},`估算 $${t.cost_usd>=1?t.cost_usd.toFixed(2):t.cost_usd.toFixed(4)}`));
+  if(t.status==="MERGE_QUEUED") bits.push(el("span",{class:"mergechip"},"可合并"));
+  else if(t.merge_sha) bits.push(el("span",{class:"mergechip done"},"已合并"));
+  if(!bits.length) return "";
+  const wrap=el("div",{class:"taskextras"});
+  for(const b of bits){ wrap.append(b); }
+  return wrap;
+}
 function whoName(t){ return t.assigned_name || t.assigned_worker || ""; }
 function renderLive(d, box){
   const calls=d.active||[]; if(!calls.length) return;

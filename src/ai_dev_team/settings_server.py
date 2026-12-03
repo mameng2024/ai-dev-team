@@ -221,8 +221,30 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     names = {a.id: a.name for a in reg.agents.values() if a.name}
                 except Exception:  # noqa: BLE001 - names are cosmetic
                     names = {}
-                return self._send(200, run_dashboard(repo, jobs, project, run_id,
-                                                     agent_names=names))
+                snap = run_dashboard(repo, jobs, project, run_id, agent_names=names)
+                try:  # per-task estimated cost, priced at display time
+                    from .pricing import call_cost
+
+                    overrides = self._price_overrides()
+                    totals: dict[str, float] = {}
+                    rows = repo.usage_by_task([t["id"] for t in snap.get("tasks", [])])
+                    for row in rows:
+                        c = call_cost(row["model"], row["input_tokens"],
+                                      row["output_tokens"], overrides)
+                        if c is not None:
+                            totals[row["task_id"]] = totals.get(row["task_id"], 0.0) + c
+                    for t in snap.get("tasks", []):
+                        if t["id"] in totals:
+                            t["cost_usd"] = round(totals[t["id"]], 4)
+                except Exception:  # noqa: BLE001 - costs are cosmetic
+                    pass
+                return self._send(200, snap)
+            if route == "/api/timeline":
+                repo = _repo()
+                pid = (q.get("project") or [""])[0]
+                if repo is None or not pid:
+                    return self._send(200, {"items": []})
+                return self._send(200, {"items": repo.recent_events(pid)})
             if route == "/api/calls" or route.startswith("/api/calls/"):
                 return self._calls(route, q)
             if route == "/api/plan/draft":

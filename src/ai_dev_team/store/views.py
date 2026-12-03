@@ -47,6 +47,12 @@ class ViewStore:
                        (SELECT metadata_json FROM artifacts a
                         WHERE a.task_id=t.id AND a.artifact_type='CONTRACT_REPORT'
                         ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1) AS contract_report_json,
+                       (SELECT metadata_json FROM artifacts a
+                        WHERE a.task_id=t.id AND a.artifact_type='DIFF_STATS'
+                        ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1) AS diff_stats_json,
+                       (SELECT commit_sha FROM artifacts a
+                        WHERE a.task_id=t.id AND a.artifact_type='MERGE'
+                        ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1) AS merge_sha,
                        (SELECT verdict || ' ' || score FROM reviews r WHERE r.task_id=t.id
                         ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS last_review,
                        (SELECT group_concat(depends_on_task_id, ', ') FROM task_dependencies d
@@ -70,6 +76,18 @@ class ViewStore:
                         task.pop("contract_report_json") or "null")
                 except (TypeError, ValueError):
                     task["contract_report"] = None
+                try:
+                    ds = json.loads(task.pop("diff_stats_json") or "null")
+                except (TypeError, ValueError):
+                    ds = None
+                if ds and ds.get("files"):
+                    task["diff"] = {
+                        "files": len(ds["files"]),
+                        "added": sum(f.get("added", 0) for f in ds["files"]),
+                        "removed": sum(f.get("removed", 0) for f in ds["files"]),
+                    }
+                else:
+                    task.pop("diff_stats_json", None)
             ev_where: list[str] = []
             ev_params: list = []
             if project_id:

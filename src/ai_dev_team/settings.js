@@ -320,15 +320,27 @@ function renderAgentCompare(){
   const entries = Object.entries(cfg.agents||{});
   if(!entries.length){ box.innerHTML=""; return; }
   box.innerHTML="";
+  const routing = cfg.developer_routing || {};
+  const routeRows = [["simple","简单任务"],["complex","复杂任务"]]
+    .filter(([k])=>routing[k])
+    .map(([k,label])=>el("tr",{},
+      el("td",{},el("b",{},"Developer（"+label+"）")),
+      el("td",{},el("span",{class:"badge DEVELOPER"},"路由覆盖")),
+      el("td",{},"—"),
+      el("td",{class:"mono"},routing[k]),
+      el("td",{},"—"),
+      el("td",{},"—"),
+      el("td",{},"—")));
   box.append(el("table",{},
-    el("thead",{},el("tr",{},el("th",{},"Agent"),el("th",{},"角色"),el("th",{},"厂商"),el("th",{},"主模型"),el("th",{},"推理强度"),el("th",{},"备用数"))),
-    el("tbody",{}, entries.map(([id,a])=>el("tr",{class:"click",onclick:()=>document.getElementById("ag-card-"+id)?.scrollIntoView({behavior:"smooth",block:"center"})},
+    el("thead",{},el("tr",{},el("th",{},"Agent"),el("th",{},"角色"),el("th",{},"厂商"),el("th",{},"主模型"),el("th",{},"推理强度"),el("th",{},"备用数"),el("th",{},"执行器"))),
+    el("tbody",{}, [...entries.map(([id,a])=>el("tr",{class:"click",onclick:()=>document.getElementById("ag-card-"+id)?.scrollIntoView({behavior:"smooth",block:"center"})},
       el("td",{},el("b",{},a.name||id)),
       el("td",{},el("span",{class:"badge "+a.role},a.role)),
       el("td",{},a.provider||"—"),
       el("td",{class:"mono"},a.model||"—"),
       el("td",{},a.reasoning||"medium"),
-      el("td",{},String((a.fallbacks||[]).length)))))));
+      el("td",{},String((a.fallbacks||[]).length)),
+      el("td",{},a.role==="DEVELOPER"?(a.executor||"llm"):"—"))), ...routeRows])));
 }
 function renderAgents(){
   renderAgentCompare();

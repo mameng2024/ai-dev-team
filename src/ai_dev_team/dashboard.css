@@ -36,6 +36,11 @@ h2 { font-size: var(--text-md); margin: 18px 0 10px; }
 .modelchip::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
 .taskmodel { max-width: 190px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .taskdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-right: 5px; vertical-align: 1px; }
+.taskextras { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 3px; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.diffstat .add { color: var(--ok); }
+.diffstat .del { color: var(--err); }
+.mergechip { border: 1px solid var(--warn); color: var(--warn); border-radius: 99px; padding: 1px 8px; white-space: nowrap; }
+.mergechip.done { border-color: var(--ok); color: var(--ok); }
 
 .board-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; }

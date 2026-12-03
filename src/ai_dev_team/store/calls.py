@@ -176,6 +176,18 @@ class CallStore:
                     SUM(output_tokens) AS output_tokens
                     FROM model_calls {where} GROUP BY model""", params)]
 
+    def usage_by_task(self, task_ids: list[str]) -> list[dict]:
+        """Token totals grouped by task and model, for per-task cost rollups."""
+        if not task_ids:
+            return []
+        ph = ",".join("?" * len(task_ids))
+        with self.db.connect() as conn:
+            return [dict(r) for r in conn.execute(
+                f"""SELECT task_id, model, COUNT(*) AS calls,
+                    SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens
+                    FROM model_calls WHERE task_id IN ({ph}) GROUP BY task_id, model""",
+                task_ids)]
+
     def model_call(self, call_id: int) -> dict | None:
         with self.db.connect() as conn:
             r = conn.execute("SELECT * FROM model_calls WHERE id=?", (call_id,)).fetchone()

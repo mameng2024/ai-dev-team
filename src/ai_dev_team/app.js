@@ -161,6 +161,45 @@ async function refresh(){
   if(!ov.projects.find(p=>p.id===current)) current = ov.projects[0]?.id || "";
   renderAll();
   loadDraft();
+  loadTimeline();
+}
+let tlSig = "";
+function timelineText(it){
+  const p = it.payload || {}, title = it.task_title || it.task_id || "";
+  const st = s => STATUS[s] || s;
+  switch(it.event_type){
+    case "TASK_TRANSITION": return `任务「${title}」${st(p.from)} → ${st(p.to)}${p.reason ? "（"+p.reason+"）" : ""}`;
+    case "TASK_CREATED": return `新建任务「${title}」`;
+    case "PLAN_SAVED": return `计划已保存（${p.tasks ?? "?"} 个任务${p.cancelled?.length ? "，取消 "+p.cancelled.length+" 个旧任务" : ""}）`;
+    case "ACCEPTANCE_MANAGER": return `Manager 验收：${p.verdict || ""}`;
+    case "ACCEPTANCE_HUMAN": return `人工验收：${p.verdict === "APPROVED" ? "通过" : p.verdict === "REJECTED" ? "打回" : p.verdict || ""}`;
+    case "ACCEPTANCE_STARTED": return "整体验收开始";
+    case "ACCEPTANCE_ENDED": return "整体验收结束";
+    case "MANAGER_REPLAN": return `Manager 重新规划（${p.cause || "执行失败"}）`;
+    case "DEPENDENCY_BLOCKED": return `任务「${title}」的下游被阻塞（上游 ${st(p.upstream_status)}）`;
+    case "VERIFICATION_PASSED": return `任务「${title}」验证通过`;
+    case "PROJECT_CREATED": return "项目已创建";
+    default: return it.event_type;
+  }
+}
+async function loadTimeline(){
+  const box = $("timeline"); if(!box || !current) return;
+  try {
+    const r = await api("/api/timeline?project="+encodeURIComponent(current));
+    const sig = JSON.stringify((r.items||[]).map(i=>i.id));
+    if(sig === tlSig) return;
+    tlSig = sig;
+    box.innerHTML = "";
+    if(!r.items?.length){ box.append(el("div",{class:"hint"},"还没有活动记录。")); return; }
+    for(const it of r.items){
+      const row = el("div",{class:"tl-row"+(it.task_id?" click":"")},
+        el("span",{class:"tl-dot"}),
+        el("span",{class:"tl-time"}, (it.created_at||"").slice(5,16)),
+        el("span",{class:"tl-text"}, timelineText(it)));
+      if(it.task_id) row.onclick = () => openTaskOnBoard(it.task_id);
+      box.append(row);
+    }
+  } catch(e){ /* timeline is optional chrome */ }
 }
 let draftState = null, draftSig = "", draftEdits = {}, draftRemoved = new Set();
 async function loadDraft(){
