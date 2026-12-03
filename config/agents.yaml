@@ -28,39 +28,49 @@ providers:
     model_prefix: "cbai/"
     no_proxy: true
     max_concurrency: 3
+  9router-bailian:
+    # The same local router, for model IDs it serves outside the "cbai/" namespace
+    # ("bailian/kimi-k3.1-pro"). LiteLLM only routes a nested id (`openai/<ns>/<model>`);
+    # a flat `openai/kimi-k3.1-pro` fails as "No active credentials for provider: openai".
+    api_key_env: NINEROUTER_API_KEY
+    api_base: http://127.0.0.1:20128/v1
+    litellm_provider: openai
+    model_prefix: "bailian/"
+    no_proxy: true
+    max_concurrency: 3
 agents:
   manager:
     role: MANAGER
     # Deliberately a different model from the Reviewer: the registry rejects a Manager
     # and Reviewer that share one provider+model, because the check would be self-review.
-    provider: 9router
-    model: 9router/glm-5.1
+    provider: 9router-bailian
+    model: 9router-bailian/kimi-k3.1-pro
     reasoning: high
     fallbacks: []
   architect:
     role: ARCHITECT
     provider: 9router
-    model: 9router/deepseek-v4.1-flash
+    model: 9router/glm-5.1
     reasoning: high
     fallbacks: []
   developer-a:
     role: DEVELOPER
     provider: 9router
-    model: 9router/deepseek-v4.1-flash
+    model: 9router/glm-5.1
     reasoning: high
     fallbacks: []
     executor: opencode
   developer-b:
     role: DEVELOPER
     provider: 9router
-    model: 9router/deepseek-v4.1-flash
+    model: 9router/glm-5.1
     reasoning: high
     fallbacks: []
     executor: opencode
   reviewer:
     role: REVIEWER
     provider: 9router
-    model: 9router/deepseek-v4.1-flash
+    model: 9router/glm-5.1
     reasoning: high
     fallbacks: []
     independent: true
