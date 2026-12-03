@@ -281,6 +281,8 @@ textarea { min-height: 96px; resize: vertical; }
 .agent.blocked .state { color: var(--err); }
 .agent.blocked .state::before { background: var(--err); }
 .agent .meta { font-size: var(--text-xs); color: var(--mute); margin-top: 2px; }
+.agent .meta, .mini, .ov-counts, .callrow .r1 { font-variant-numeric: tabular-nums; }
+.agent .meta.mono.expanded { white-space: normal; overflow: visible; text-overflow: clip; word-break: break-all; }
 .agent .meta.lastdone { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent .meta.lastdone:empty { display: none; }
 .agent .meta.mono { font-family: var(--font-mono, ui-monospace, Menlo, monospace); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

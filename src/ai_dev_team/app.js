@@ -527,6 +527,19 @@ function paintLastDone(box, info){
     ld.title = ld.textContent;
   } else { ld.textContent = ""; ld.title = ""; }
 }
+function bindMetaActions(box, info){
+  const t = box.querySelector(".task");
+  if(t){
+    const tid = info.thinking ? info.task_id : info.last_done?.task_id;
+    t.dataset.tid = tid || ""; t.style.cursor = tid ? "copy" : "";
+    if(!t.dataset.bound){ t.dataset.bound = "1";
+      t.addEventListener("click", e=>{ e.stopPropagation(); const id = t.dataset.tid;
+        if(id){ navigator.clipboard?.writeText(id).catch(()=>{}); toast("已复制任务 ID"); } }); }
+  }
+  const m = box.querySelector(".model");
+  if(m && !m.dataset.bound){ m.dataset.bound = "1";
+    m.addEventListener("click", e=>{ e.stopPropagation(); m.classList.toggle("expanded"); }); }
+}
 function renderAgents(d){
   for(const r of ["manager","architect","reviewer"]){
     const info = d.roles[r] || {}, box = $("ag-"+r);
@@ -542,6 +555,7 @@ function renderAgents(d){
     t.textContent = info.thinking ? (info.activity || info.task_title || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中"))) : "当前没有任务";
     t.title = t.textContent;
     paintLastDone(box, info);
+    bindMetaActions(box, info);
   }
   renderDevelopers(d);
 }
@@ -587,6 +601,7 @@ function renderDevelopers(d){
     t.textContent = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "当前没有任务";
     t.title = t.textContent;
     paintLastDone(box, dev);
+    bindMetaActions(box, dev);
   }
 }
 // Line geometry between two boxes. kind: "fwd" (flow direction), "back"
