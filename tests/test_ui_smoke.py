@@ -450,3 +450,76 @@ def test_project_sync_and_picker_keyboard_navigation(ui_server):
         assert page.locator(".picker").count() == 0
         assert not errors
         browser.close()
+
+
+def test_overview_card_data_and_states(empty_ui_server, ui_server):
+    """UI03: the 项目总览 card reorganises /api/overview + /api/flow + /api/jobs +
+    /api/errors, keeps the four-role state visible on every sub-tab and shows explicit
+    empty / unselected / error states."""
+    with sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+
+        # 1) no project at all: explicit empty state, no crash, no invented data
+        page.goto(f"{empty_ui_server}/?token={TOKEN}")
+        page.wait_for_function(
+            "document.getElementById('ovBody').innerText.includes('还没有登记任何项目')")
+        # the four-role summary shows up even with no project (flow loads regardless)
+        page.wait_for_function(
+            "document.querySelectorAll('#ovFlow .ov-chip[data-role]').length === 4")
+        assert "配置问题" in page.locator("#ovBody").inner_text()
+
+        # 2) project present: path, default branch, real counts, four-role chips,
+        #    latest run (/api/jobs) and errors (/api/errors) come from the API
+        page.goto(f"{ui_server}/?token={TOKEN}")
+        page.wait_for_selector("#projects .proj")
+        page.wait_for_function(
+            "document.querySelectorAll('#ovFlow .ov-chip[data-role]').length === 4")
+        ov_text = page.locator("#ovBody").inner_text()
+        assert "Demo" in ov_text
+        assert "默认分支" in ov_text and "main" in ov_text
+        assert "等待依赖 1" in ov_text          # real count from /api/overview
+        assert "最近运行" in ov_text and "最近错误" in ov_text
+        assert "还没有填" in ov_text            # configuration problem from /api/overview
+        # 最近运行 reports the newest run from /api/jobs (none while the job list is empty)
+        recent = page.locator("#recentRuns").inner_text()
+        assert "还没有运行记录" in recent or "完成" in recent or "失败" in recent
+        # the four-role state stays visible on the 运行历史 sub-tab as well
+        page.click("#subTabs button[data-subtab='runs']")
+        page.wait_for_function(
+            "document.getElementById('projectsPanel').style.display === 'none'")
+        assert page.locator("#ovFlow .ov-chip[data-role]").count() == 4
+        page.click("#subTabs button[data-subtab='projects']")
+        assert page.locator("#ovFlow .ov-chip[data-role]").count() == 4
+
+        # 3) /api/overview failing: explicit error state + retry action
+        page.route("**/api/overview", lambda route: route.fulfill(
+            status=500, content_type="application/json", body='{"error": "boom"}'))
+        page.evaluate("loadOverview()")
+        page.wait_for_function(
+            "document.getElementById('ovBody').innerText.includes('/api/overview 读取失败')")
+        assert "boom" in page.locator("#ovBody").inner_text()
+        assert page.locator("#ovBody button:has-text('重试')").count() == 1
+        assert not errors
+        browser.close()
+
+
+def test_overview_uses_only_approved_endpoints(ui_server):
+    """The overview must not introduce a /api/dashboard dependency for 最近运行."""
+    with sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page()
+        requested = []
+        page.on("request", lambda req: requested.append(req.url))
+        page.goto(f"{ui_server}/?token={TOKEN}")
+        page.wait_for_selector("#projects .proj")
+        page.wait_for_function(
+            "document.querySelectorAll('#ovFlow .ov-chip[data-role]').length === 4")
+        page.wait_for_function(
+            "document.getElementById('ovBody').innerText.includes('最近运行')")
+        assert not [u for u in requested if "/api/dashboard" in u]
+        for path in ("/api/overview", "/api/flow", "/api/jobs", "/api/errors"):
+            assert any(path in u for u in requested), path
+        browser.close()

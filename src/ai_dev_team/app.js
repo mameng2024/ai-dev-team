@@ -596,3 +596,181 @@ setInterval(()=>{
   const j=jobsCache.find(x=>x.id===jobId);
   if(jobId && (!j || j.status==="running")) pollLog();
 }, 1000);
+
+// ---------- 项目总览 summary card (data: /api/overview + /api/flow + /api/jobs + /api/errors)
+// Reorganises the existing project information: repo path + default branch, real task
+// counts, the four-role state, configuration problems and the latest run / error. The
+// four-role flow diagram (团队协作) and the ①…④ business controls stay untouched, and
+// 运行历史 stays a secondary entry: it reads /api/jobs, exactly like this card.
+let flowError = "", errorsState = {loaded:false, count:0, msg:""}, ovJobs = [];
+const OV_ROLES = ["manager","architect","developer","reviewer"];
+function setPill(id, cls, text){
+  const b = $(id); if(!b) return;
+  b.className = "pill mini-pill" + (cls ? " " + cls : "");
+  b.textContent = text;
+}
+function roleChip(role, info, blocked){
+  const name = (L("role", role) || role).split(" ")[0];
+  let cls = "ov-chip", txt = "空闲";
+  if(info.thinking){ cls += " think"; txt = "执行中 " + flowSecs(info.elapsed_s); }
+  else if(blocked){ cls += " blocked"; txt = "阻塞"; }
+  else if(info.last_done){ cls += " done"; txt = "已完成"; }
+  const chip = el("span",{class:cls,"data-role":role}, name + "·" + txt);
+  chip.title = info.thinking ? (info.task_title || info.task_id || "进行中") : (info.model || "");
+  return chip;
+}
+function renderFlowOverview(){
+  const box = $("ovFlow"); if(!box) return;
+  box.innerHTML = "";
+  if(flowError && !flowData){
+    setPill("ovFlowState","err","读取失败");
+    box.append(el("div",{class:"ov-empty err"},"/api/flow 读取失败：" + flowError));
+    return;
+  }
+  if(!flowData){
+    setPill("ovFlowState","","加载中…");
+    box.append(el("div",{class:"ov-empty"},"正在读取 /api/flow…"));
+    return;
+  }
+  setPill("ovFlowState","ok","实时");
+  const proj = (ov.projects || []).find(x=>x.id===current);
+  const blocked = ((proj?.counts?.BLOCKED||0) + (proj?.counts?.FAILED||0)) > 0;
+  const roles = flowData.roles || {};
+  const row = el("div",{class:"ov-state"});
+  for(const r of OV_ROLES) row.append(roleChip(r, roles[r] || {}, blocked));
+  box.append(row);
+  // empty state: all four roles exist but nobody has called a model yet
+  if(!OV_ROLES.some(r=>roles[r]?.thinking || roles[r]?.last_done))
+    box.append(el("div",{class:"ov-empty"}, flowData.note || "四个角色都还没有调用记录（空闲）。"));
+}
+function renderOverview(){
+  const box = $("ovBody"); if(!box) return;
+  box.innerHTML = "";
+  if(!ovLoaded){
+    setPill("ovState","","加载中…");
+    box.append(el("div",{class:"ov-empty"},"正在读取 /api/overview…"));
+    renderFlowOverview();
+    return;
+  }
+  if(ov.error || !Array.isArray(ov.projects)){
+    setPill("ovState","err","读取失败");
+    box.append(el("div",{class:"ov-empty err"},"/api/overview 读取失败：" +
+      (ov.error || "没有返回数据") + "。重试，或检查本地服务和设置。"));
+    box.append(el("div",{class:"ov-actions"},
+      el("button",{class:"btn btn-sm",onclick:()=>loadOverview()},"重试"),
+      el("button",{class:"btn btn-sm",onclick:()=>showTab("settings")},"去设置")));
+    renderFlowOverview();
+    return;
+  }
+  setPill("ovState","ok","已加载");
+  const p = ov.projects.find(x=>x.id===current);
+  if(!ov.projects.length){
+    box.append(el("div",{class:"ov-empty"},
+      "还没有登记任何项目。在下面「添加项目」里填 Git 仓库路径即可，不会改动仓库。"));
+  } else if(!p){
+    box.append(el("div",{class:"ov-empty"},"未选择项目：请在下方项目列表里点选一个。"));
+  } else {
+    box.append(el("div",{class:"ov-title"}, p.name || p.id));
+    box.append(el("div",{class:"ov-path",title:p.repo_path||""}, p.repo_path || "（没有记录路径）"));
+    box.append(el("div",{class:"ov-row"}, el("b",{},"默认分支"),
+      el("span",{class:"mono"}, p.default_branch || "main"),
+      el("span",{class:"hint inline-hint"}, p.repo_ok ? "仓库正常" : "仓库路径不存在")));
+    const kinds = Object.entries(p.counts || {}).filter(([,v])=>v);
+    const wrap = el("div",{class:"ov-counts"});
+    if(!kinds.length) wrap.append(el("span",{class:"none"},"还没有任务（先完成① 规划并保存任务）"));
+    for(const [k,v] of kinds)
+      wrap.append(el("span",{class:["BLOCKED","FAILED"].includes(k)?"c-err":""}, (STATUS[k]||k) + " " + v));
+    box.append(el("div",{class:"ov-row"}, el("b",{},"状态"), wrap));
+  }
+  // four-role state from /api/flow, visible on every sub-tab of 项目总览
+  box.append(el("div",{class:"ov-row"}, el("b",{},"四角色"),
+    el("span",{class:"mini-pill",id:"ovFlowState"},"")));
+  box.append(el("div",{class:"ov-flow",id:"ovFlow"}));
+  const problems = ov.problems || [];
+  if(problems.length){
+    setPill("ovState","warn",problems.length + " 项待处理");
+    const ul = el("ul",{class:"ov-problems"});
+    for(const x of problems.slice(0,6)) ul.append(el("li",{},x));
+    box.append(el("div",{class:"ov-row"}, el("b",{},"配置问题"), ul));
+    box.append(el("div",{class:"ov-actions"},
+      el("button",{class:"btn btn-sm primary",onclick:()=>showTab("settings")},"去模型设置"),
+      el("button",{class:"btn btn-sm",onclick:()=>start("config_check")},"检查配置")));
+  } else {
+    box.append(el("div",{class:"ov-ok"},"✓ 配置就绪，没有待处理的问题"));
+  }
+  // latest run: /api/jobs only (no /api/dashboard dependency)
+  const lastRun = (ovJobs.length ? ovJobs : (jobsCache || []))[0];
+  box.append(el("div",{class:"ov-row"}, el("b",{},"最近运行"),
+    lastRun
+      ? el("span",{}, lastRun.label + " · " + (JOBST[lastRun.status]||lastRun.status) + " · " +
+          new Date(lastRun.started*1000).toLocaleTimeString("zh-CN",{hour12:false}))
+      : el("span",{class:"ov-empty"},"本次启动还没有运行记录")));
+  // latest error: /api/errors
+  const errText = !errorsState.loaded ? "读取中…"
+    : errorsState.msg ? "读取失败：" + errorsState.msg
+    : errorsState.count ? errorsState.count + " 条（见「最近错误」）" : "没有新的错误";
+  box.append(el("div",{class:"ov-row"}, el("b",{},"最近错误"),
+    el("span",{class:errorsState.msg?"c-err":errorsState.count?"c-warn":"ov-empty"}, errText)));
+  // 运行历史 is a secondary entry: a link, not another main tab
+  if(ov.projects.length)
+    box.append(el("div",{class:"ov-actions"},
+      el("button",{class:"btn btn-sm",onclick:()=>setSubTab("runs")},"查看运行历史（二级）")));
+  renderFlowOverview();
+}
+// "最近运行" card: /api/jobs only
+function renderRecentRuns(){
+  const box = $("recentRuns"); if(!box) return;
+  box.innerHTML = "";
+  const runs = ovJobs.length ? ovJobs : (jobsCache || []);
+  if(!runs.length){
+    box.append(el("div",{class:"empty"},"本次启动还没有运行记录。"));
+    return;
+  }
+  for(const j of runs.slice(0,5)){
+    const when = new Date(j.started*1000).toLocaleTimeString("zh-CN",{hour12:false});
+    box.append(el("div",{class:"job"+(j.id===jobId?" on":""),onclick:()=>selectJob(j.id)},
+      el("span",{class:"dot "+j.status}),
+      el("span",{},`${j.label}${j.project?" · "+j.project:""}`),
+      el("span",{class:"spacer"}),
+      el("span",{class:"empty"},`${JOBST[j.status]||j.status} ${when}`)));
+  }
+}
+
+// ---------- 项目总览 loader (self-contained: the card loads its own data)
+// /api/overview for the project (path, default branch, real counts, config problems),
+// /api/flow for the four-role state, /api/jobs for 最近运行 and /api/errors for 最近错误.
+// The existing loaders keep their behaviour; this only adds one fetch round so the card is
+// complete on every sub-tab (运行历史 included) and after a reload.
+async function loadOverview(){
+  try {
+    const [o, j, er] = await Promise.allSettled([
+      api("/api/overview"), api("/api/jobs"), api("/api/errors")]);
+    if(o.status === "fulfilled"){ ov = o.value; ovLoaded = true; markNet(true); }
+    else { ov = {projects:[], problems:[], error:String(o.reason?.message || o.reason)}; ovLoaded = true; markNet(false); }
+    if(j.status === "fulfilled"){ ovJobs = (j.value.jobs || []); renderRecentRuns(); }
+    if(er.status === "fulfilled"){
+      const d = er.value;
+      errorsState = {loaded:true, count:(d.failed_jobs || []).length + (d.errors || []).length, msg:""};
+    } else {
+      errorsState = {loaded:true, count:0, msg:String(er.reason?.message || er.reason)};
+    }
+  } catch(e){
+    ov = {projects:[], problems:[], error:String(e?.message || e)}; ovLoaded = true;
+  }
+  renderOverview();
+  if(!flowData) pollFlow();
+  return ov;
+}
+function startOverviewLoop(){
+  if(window.__aidtOverviewLoop) return;
+  window.__aidtOverviewLoop = true;
+  const tick = () => {
+    if(document.visibilityState!=="visible" || !$("runView").classList.contains("on")) return;
+    loadOverview();
+  };
+  setTimeout(tick, 0);
+  setInterval(tick, 5000);
+}
+// boot: the inline bootstrap at the end of app.html calls this after the page settled.
+window.startOverviewLoop = startOverviewLoop;
+window.loadOverview = loadOverview;

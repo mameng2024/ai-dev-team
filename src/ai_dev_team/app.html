@@ -33,7 +33,10 @@
 <div class="view on" id="runView">
   <div class="col left">
     <div class="card">
-      <h3>项目</h3>
+      <div class="card overview-card" id="overviewCard">
+      <h3>项目总览<span class="spacer"></span><span class="pill mini-pill" id="ovState">加载中…</span></h3>
+      <div class="ov-body" id="ovBody"></div>
+    </div>
       <div id="projects" class="col projects-list"></div>
     </div>
     <details class="card add-proj" id="addProjDrawer">
@@ -71,8 +74,12 @@
       <h3>操作记录</h3>
       <div class="jobs" id="jobs"></div>
     </div>
+    <div class="card" id="recentCard">
+      <h3>最近运行<span class="spacer"></span><span class="hint inline-hint">数据 /api/jobs</span></h3>
+      <div class="jobs" id="recentRuns"></div>
+    </div>
     <div class="card" id="errCard" hidden>
-      <h3>最近错误</h3>
+      <h3>最近错误<span class="spacer"></span><span class="hint inline-hint">数据 /api/errors</span></h3>
       <div class="col err-list" id="errList"></div>
     </div>
     <div class="card logcard">
@@ -104,4 +111,17 @@
 </div>
 
 <script src="/app.js"></script>
+<script>
+/* 项目总览 bootstrap: the card loads /api/overview + /api/jobs + /api/errors itself and
+   repaints on every refresh, so the four-role state and the counts are complete on both
+   sub-tabs (当前 / 运行历史). Runs after app.js finished its own bootstrap. */
+(function(){
+  const go = () => {
+    try { if(typeof window.startOverviewLoop === "function") window.startOverviewLoop(); } catch(e){}
+    try { if(typeof window.loadOverview === "function") window.loadOverview(); } catch(e){}
+  };
+  if(document.readyState === "loading") document.addEventListener("DOMContentLoaded", go);
+  else setTimeout(go, 0);
+})();
+</script>
 </body>

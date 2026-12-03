@@ -50,6 +50,35 @@ iframe { border: 0; width: 100%; height: 100%; background: var(--bg); }
 .proj .path { font-size: 11px; color: var(--mute); word-break: break-all; }
 .mini { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; font-size: 11px; }
 .mini span { background: var(--surface-3); border-radius: 6px; padding: 1px 6px; }
+.mini span.c-err { color: var(--err); }
+
+/* ---------- 项目总览 summary (data: /api/overview, /api/flow, /api/jobs, /api/errors) */
+.inline-hint { font-weight: 400; margin: 0; font-size: 11px; }
+.mini-pill { cursor: default; font-size: 11px; padding: 1px 8px; border-radius: 99px; background: var(--surface-3); color: var(--mute); font-weight: 500; }
+.mini-pill.warn, .mini-pill.err { background: var(--err-soft); color: var(--err); }
+.mini-pill.ok { background: var(--ok-soft); color: var(--ok); }
+.ov-body { display: flex; flex-direction: column; gap: 7px; font-size: 12px; }
+.ov-title { font-size: 13px; font-weight: 600; color: var(--ink); word-break: break-word; }
+.ov-path { font: 11px/1.45 var(--font-mono, ui-monospace, Menlo, monospace); color: var(--mute); word-break: break-all; }
+.ov-row { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; color: var(--ink); }
+.ov-row > b { font-size: 11px; color: var(--mute); font-weight: 600; }
+.ov-counts { display: flex; gap: 4px; flex-wrap: wrap; }
+.ov-counts span { background: var(--surface-3); border-radius: 6px; padding: 1px 6px; font-size: 11px; }
+.ov-counts span.c-err { color: var(--err); }
+.ov-counts .none { background: transparent; color: var(--mute); padding: 0; }
+.ov-state { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+.ov-flow { display: flex; flex-direction: column; gap: 4px; }
+.ov-chip { border-radius: 99px; padding: 1px 8px; font-size: 11px; background: var(--surface-3); color: var(--mute); border: 1px solid var(--line); }
+.ov-chip.think { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
+.ov-chip.done { background: var(--ok-soft); color: var(--ok); }
+.ov-chip.blocked { background: var(--err-soft); color: var(--err); border-color: var(--err); }
+.ov-problems { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.ov-problems li { color: var(--warn); font-size: 11.5px; line-height: 1.45; }
+.ov-problems li::before { content: "! "; font-weight: 700; }
+.ov-ok { color: var(--ok); font-size: 11.5px; }
+.ov-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.ov-empty { color: var(--mute); font-size: 12px; line-height: 1.6; }
+.ov-empty.err { color: var(--err); }
 
 .add-proj summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--mute); list-style: none; display: flex; align-items: center; gap: 6px; }
 .add-proj summary::-webkit-details-marker { display: none; }
