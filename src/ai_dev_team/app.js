@@ -679,7 +679,88 @@ function renderEdges(d){
     }
   }
 }
-function renderFlow(d){ if(!d) return; flowData = d; renderAgents(d); renderEdges(d); }
+function renderFlow(d){ if(!d) return; flowData = d; renderAgents(d); renderEdges(d); syncInspector(false); }
+
+// ---------- flow node inspector: click a card, see its recent model calls
+let inspectKey=null, inspectSig="";
+function agentInfo(key){
+  if(!flowData) return null;
+  if(flowData.roles && flowData.roles[key]) return {info:flowData.roles[key], role:key, name:""};
+  const dev=(flowData.developers||[]).find(d=>d.id===key);
+  if(dev) return {info:dev, role:"developer", name:dev.name||""};
+  return null;
+}
+function openInspector(key){ inspectKey=key; inspectSig=""; $("inspectorCard").hidden=false; syncInspector(true); }
+function closeInspector(){
+  inspectKey=null; $("inspectorCard").hidden=true;
+  document.querySelectorAll("#flow .agent.sel").forEach(b=>b.classList.remove("sel"));
+}
+function syncInspector(force){
+  if(!inspectKey) return;
+  const found=agentInfo(inspectKey); if(!found) return;
+  const {info, role, name}=found;
+  const sig=[info.thinking?"1":"0", info.task_id||"", info.last_done?.task_id||"", info.last_done?.status||""].join("|");
+  document.querySelectorAll("#flow .agent").forEach(b=>b.classList.toggle("sel", b.id==="ag-"+inspectKey));
+  if(!force && sig===inspectSig) return;
+  inspectSig=sig;
+  const dispName = role==="developer" ? (name||inspectKey) : (AIDT.label("role",role).split(" ")[0]||role);
+  const head=$("inspHead"); head.innerHTML="";
+  head.append(roleIcon(role), el("b",{},dispName),
+    el("span",{class:"hint"},role==="developer"?("Developer · "+inspectKey):role),
+    el("button",{class:"btn btn-sm x",onclick:closeInspector},"关闭"));
+  const body=$("inspBody"); body.innerHTML="";
+  const state = info.thinking ? `执行中 ${flowSecs(info.elapsed_s||0)}`
+    : info.last_done ? (info.last_done.status==="OK" ? "已完成" : "上次未成功") : "尚未开始";
+  const meta=el("div",{class:"insp-meta"});
+  meta.append(el("div",{},"状态："+state));
+  if(info.model) meta.append(el("div",{},"模型：",el("span",{class:"mono"},info.model+(info.executor&&info.executor!=="llm"?" · "+info.executor:""))));
+  if(info.thinking && (info.task_title||info.task_id)) meta.append(el("div",{},"当前任务："+(info.task_title||info.task_id)));
+  if(info.last_done){ const dn=info.last_done;
+    meta.append(el("div",{},"上次任务："+(dn.task_title||dn.task_id||"")+(dn.duration_ms!=null?` · 用时 ${flowSecs(Math.round(dn.duration_ms/1000))}`:""))); }
+  body.append(meta);
+  const listBox=el("div",{});
+  body.append(el("h4",{style:"margin:4px 0 6px;font-size:var(--text-base)"},"最近调用（点击展开全文）"), listBox);
+  loadCalls(inspectKey, listBox);
+}
+async function loadCalls(key, box){
+  box.innerHTML=""; box.append(el("div",{class:"hint"},"加载中…"));
+  try{
+    const d=await api("/api/calls?project="+encodeURIComponent(current||""));
+    const rows=(d.calls||[]).filter(c=>c.role===key).slice(0,8);
+    box.innerHTML="";
+    if(!rows.length){ box.append(el("div",{class:"hint"},"暂无调用记录")); return; }
+    for(const c of rows) box.append(callRow(c));
+  }catch(e){ box.innerHTML=""; box.append(el("div",{class:"hint"},"调用记录加载失败")); }
+}
+function callRow(c){
+  const stCls = c.status==="OK" ? "st-ok" : (c.status==="RUNNING" ? "st-run" : ((c.status==="ERROR"||c.status==="FAILED") ? "st-err" : ""));
+  const dur = c.duration_ms!=null ? flowSecs(Math.round(c.duration_ms/1000)) : (c.elapsed_s!=null ? flowSecs(c.elapsed_s)+"…" : "");
+  const row=el("div",{class:"callrow"},
+    el("div",{class:"r1"},
+      el("span",{class:"tm"},(c.created_at||"").slice(11,19)),
+      el("span",{class:"md mono"},c.model||c.kind||""),
+      el("span",{class:stCls},c.status||""),
+      el("span",{class:"tm"},dur),
+      el("span",{class:"tm"},`in ${c.input_tokens||0} / out ${c.output_tokens||0}`)),
+    c.output_preview ? el("div",{class:"pv"},c.output_preview) : "");
+  let open=false, det=null;
+  row.addEventListener("click",async()=>{
+    if(open){ det?.remove(); det=null; open=false; return; }
+    open=true; det=el("div",{class:"hint"},"加载全文…"); row.append(det);
+    try{
+      const full=await api("/api/calls/"+c.id);
+      det.remove();
+      const cut=t=>{ t=t||""; return t.length>5000 ? t.slice(0,5000)+"\n…（已截断）" : t; };
+      det=el("div",{},
+        el("div",{class:"hint",style:"margin-top:6px"},"输入"), el("pre",{class:"calltext"},cut(full.input_text)),
+        el("div",{class:"hint"},"输出"), el("pre",{class:"calltext"},cut(full.output_text)));
+      row.append(det);
+    }catch(e){ det.textContent="全文加载失败"; }
+  });
+  return row;
+}
+for(const r of ["manager","architect","reviewer"]) $("ag-"+r)?.addEventListener("click",()=>openInspector(r));
+$("devCol")?.addEventListener("click",e=>{ const b=e.target.closest(".agent"); if(b) openInspector(b.id.slice(3)); });
 let flowBusy = false;
 async function pollFlow(){
   if(document.visibilityState!=="visible" || !$("runView").classList.contains("on") || flowBusy) return;
