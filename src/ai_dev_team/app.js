@@ -679,7 +679,7 @@ function renderEdges(d){
     }
   }
 }
-function renderFlow(d){ if(!d) return; flowData = d; $("flowLoad")?.remove(); renderAgents(d); renderEdges(d); syncInspector(false); }
+function renderFlow(d){ if(!d) return; flowData = d; $("flowLoad")?.remove(); renderAgents(d); renderEdges(d); syncInspector(false); updateTopStat(); }
 
 // ---------- flow node inspector: click a card, see its recent model calls
 let inspectKey=null, inspectSig="";
@@ -874,7 +874,18 @@ function roleChip(role, info, blocked){
   chip.title = info.thinking ? (info.task_title || info.task_id || "进行中") : (info.model || "");
   return chip;
 }
+function updateTopStat(){
+  const t=$("topStat"); if(!t) return;
+  let n=0;
+  if(flowData){ for(const info of Object.values(flowData.roles||{})) if(info.thinking) n++;
+    for(const d of flowData.developers||[]) if(d.thinking) n++; }
+  t.innerHTML="";
+  t.className="topstat"+(n?" run":"");
+  t.append(el("span",{class:"dot"}), document.createTextNode(n?`执行中 ${n}`:"空闲"));
+  if(errorsState.loaded && errorsState.count>0) t.append(el("span",{class:"errn"},`错误 ${errorsState.count}`));
+}
 function renderFlowOverview(){
+  updateTopStat();
   const box = $("ovFlow"); if(!box) return;
   box.innerHTML = "";
   if(flowError && !flowData){

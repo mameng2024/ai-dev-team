@@ -12,6 +12,11 @@ body { display: flex; flex-direction: column; margin: 0; }
 }
 .tabs button:hover { color: var(--ink); background: var(--surface-2); }
 .tabs button.on { background: var(--surface-3); color: var(--ink); font-weight: 600; }
+.topstat { display: flex; align-items: center; gap: 6px; font-size: var(--text-sm);
+  color: var(--mute); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.topstat .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); flex: none; }
+.topstat.run .dot { background: var(--accent); animation: skelPulse 1s ease-in-out infinite alternate; }
+.topstat .errn { color: var(--err); }
 .cmdk-hint { color: var(--mute); }
 .cmdk-hint kbd { font-family: var(--font-mono, monospace); font-size: var(--text-xs);
   background: var(--surface-3); border-radius: 4px; padding: 1px 5px; margin-left: 4px; }
