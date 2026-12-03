@@ -76,7 +76,7 @@ async function load(){
     if(statusFilter==="BLOCKED_OR_FAILED" && !["BLOCKED","FAILED"].includes(t.status)) return false;
     if(statusFilter==="DONE_OR_CLOSED" && !["COMPLETED","MERGED","CANCELLED"].includes(t.status)) return false;
     if(statusFilter && !["IN_PROGRESS","BLOCKED_OR_FAILED","DONE_OR_CLOSED"].includes(statusFilter) && t.status!==statusFilter) return false;
-    if(q && !(`${t.id} ${t.title||""} ${t.assigned_worker||""}`).toLowerCase().includes(q)) return false;
+    if(q && !(`${t.id} ${t.title||""} ${t.assigned_worker||""} ${t.assigned_name||""}`).toLowerCase().includes(q)) return false;
     return true;
   }).sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
   document.getElementById("runHint").textContent=d.run?"":"（本次启动还没有运行）";
@@ -97,7 +97,7 @@ async function load(){
          lastNote?longText("rework","最近返工："+lastNote,notes.join("\n"),"tbl:"+t.id+":rework"):"",
          t.last_error?longText("err",t.last_error.slice(0,80),t.last_error,"tbl:"+t.id+":err"):""),
       el("td",{}, renderDeps(t.depends_on, taskMap)),
-      el("td",{},el("div",{},t.assigned_worker||""),
+      el("td",{},el("div",{title:t.assigned_worker||""},whoName(t)),
         (()=>{ const m=t.active_model||t.assigned_model; if(!m) return "";
           const who=t.active_model&&t.active_role&&t.active_role!==t.assigned_worker
             ?(ROLE[t.active_role]||t.active_role)+" · ":"";
@@ -119,7 +119,7 @@ async function load(){
         t.active_model?el("span",{"class":"modelchip"},
           (ROLE[t.active_role]||t.active_role||"")+" · "+modelLabel(t.active_model)):""),
       el("h3",{},t.title||t.id),
-      el("div",{class:"mono meta"},t.id+(t.assigned_worker?" · "+t.assigned_worker:"")),
+      el("div",{class:"mono meta"},t.id+(whoName(t)?" · "+whoName(t):"")),
       lastNote?el("details",{"data-det-key":"card:"+t.id+":rework"},el("summary",{},"最近返工"),el("div",{class:"rework"},notes.join("\n"))):"",
       t.last_error?el("details",{"data-det-key":"card:"+t.id+":err"},el("summary",{},"最近错误"),el("div",{class:"err"},t.last_error)):"",
       el("div",{class:"meta"},`依赖 ${t.depends_on||"—"} · 返工 ${t.retry_count}/${t.max_retries} · ${ago(t.updated_at)}`));
@@ -145,6 +145,7 @@ async function load(){
 const RUNST={running:"进行中",succeeded:"完成",failed:"失败",stopped:"已停止"};
 function runTime(ts){ return ts?new Date(ts*1000).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}):"—"; }
 function modelLabel(m){ const s=(m||"").replace(/^openrouter\//,""); return s.split("/").pop()||s; }
+function whoName(t){ return t.assigned_name || t.assigned_worker || ""; }
 function renderLive(d, box){
   const calls=d.active||[]; if(!calls.length) return;
   const seen=new Set(), row=el("div",{class:"livebar"},el("span",{class:"mute"},"当前运行模型"));
@@ -219,7 +220,7 @@ function renderTaskDrawer(t, taskMap){
     el("div",{class:"drawer-grid"},
       el("div",{class:"drawer-block"},
         el("h4",{},"依赖与执行"),
-        el("div",{class:"mute",style:"margin-bottom:6px"},`执行者：${t.assigned_worker||"—"} · 返工：${t.retry_count}/${t.max_retries}`),
+        el("div",{class:"mute",style:"margin-bottom:6px"},`执行者：${whoName(t)||"—"}${t.assigned_name&&t.assigned_worker?"（"+t.assigned_worker+"）":""} · 返工：${t.retry_count}/${t.max_retries}`),
         renderDeps(t.depends_on, taskMap)),
       el("div",{class:"drawer-block"},
         el("h4",{},"错误与返工记录"),

@@ -215,7 +215,13 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                                             "note": "database not initialised (ai-dev-team init)"})
                 project = (q.get("project") or [None])[0] or None
                 run_id = (q.get("run") or [None])[0] or None
-                return self._send(200, run_dashboard(repo, jobs, project, run_id))
+                try:
+                    reg = ModelRegistry.load(config_path)
+                    names = {a.id: a.name for a in reg.agents.values() if a.name}
+                except Exception:  # noqa: BLE001 - names are cosmetic
+                    names = {}
+                return self._send(200, run_dashboard(repo, jobs, project, run_id,
+                                                     agent_names=names))
             if route == "/api/calls" or route.startswith("/api/calls/"):
                 return self._calls(route, q)
             if route == "/api/flow":

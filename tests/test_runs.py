@@ -25,6 +25,22 @@ def make_repo(tmp_path):
     return db_path, repo
 
 
+def test_dashboard_tasks_carry_executor_display_name(tmp_path):
+    db_path, repo = make_repo(tmp_path)
+    repo.start_run("r1", "run", project_id="p1", label="正式开发")
+    repo.add_run_tasks("r1", ["p1:T1", "p1:T2"])
+    repo.finish_run("r1", "succeeded", 0)
+    with repo.db.transaction() as conn:
+        conn.execute("INSERT INTO agents (id, role) VALUES ('developer-a', 'DEVELOPER')")
+        conn.execute("INSERT INTO agents (id, role) VALUES ('developer-gone', 'DEVELOPER')")
+        conn.execute("UPDATE tasks SET assigned_worker='developer-a' WHERE id='p1:T1'")
+        conn.execute("UPDATE tasks SET assigned_worker='developer-gone' WHERE id='p1:T2'")
+    snap = run_dashboard(repo, NoJobs(), "p1", agent_names={"developer-a": "阿强"})
+    tasks = {t["id"]: t for t in snap["tasks"]}
+    assert tasks["p1:T1"]["assigned_name"] == "阿强"
+    assert "assigned_name" not in tasks["p1:T2"]  # deleted agent: the bare id remains
+
+
 def test_run_history_survives_restart_and_ignores_unrelated_updates(tmp_path):
     db_path, repo = make_repo(tmp_path)
     repo.start_run("r1", "run", project_id="p1", label="正式开发")

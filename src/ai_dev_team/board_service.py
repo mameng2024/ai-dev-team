@@ -63,8 +63,20 @@ def _run_view(row: dict, live: dict | None = None) -> dict:
             "finished": row.get("finished"), "persisted": False}
 
 
+def _with_agent_names(snap: dict, agent_names: dict | None) -> dict:
+    """Attach each task's executor display name (config name for its agent id).
+    Workers whose agent was deleted from the config keep the bare id."""
+    if agent_names:
+        for t in snap.get("tasks") or []:
+            w = t.get("assigned_worker")
+            if w and agent_names.get(w):
+                t["assigned_name"] = agent_names[w]
+    return snap
+
+
 def run_dashboard(repo, jobs, project_id: str | None = None,
-                  run_id: str | None = None) -> dict:
+                  run_id: str | None = None,
+                  agent_names: dict | None = None) -> dict:
     """A board scoped to one durable plan/run."""
     memory = [dict(j) for j in jobs.list()
               if j.get("kind") in RUN_KINDS
@@ -83,7 +95,7 @@ def run_dashboard(repo, jobs, project_id: str | None = None,
         snap = repo.dashboard(project_id)
         snap.update({"tasks": [], "counts": {}, "events": [], "usage": [],
                      "active": [], "runs": [], "run": None, "window": None})
-        return snap
+        return _with_agent_names(snap, agent_names)
 
     run_project = selected.get("project") or project_id
     record = repo.run(selected["id"]) if selected.get("persisted") else None
@@ -115,7 +127,7 @@ def run_dashboard(repo, jobs, project_id: str | None = None,
            "finished_iso": None if not selected.get("finished")
            else _utc(selected["finished"])}
     snap.update({"runs": runs[:12], "run": run, "window": window})
-    return snap
+    return _with_agent_names(snap, agent_names)
 
 
 def _acceptance(repo, project: dict, repo_ok: bool) -> dict:
