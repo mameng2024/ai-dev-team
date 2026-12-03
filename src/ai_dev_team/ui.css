@@ -35,6 +35,8 @@
   --text-base: 13.5px;
   --text-md: 15px;
   --text-lg: 16px;
+  --text-xl: 20px;
+  --on-err: #ffffff;
 
   --sp-1: 4px;
   --sp-2: 8px;
