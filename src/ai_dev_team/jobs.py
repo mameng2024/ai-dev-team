@@ -82,6 +82,8 @@ def build_argv(kind: str, args: dict) -> tuple[list[str], str | None]:
         argv = ["plan", pid, req]
         if not args.get("save"):
             argv.append("--no-save")
+        if args.get("draft"):
+            argv.append("--draft")
         return argv, pid
     if kind == "run":
         pid = _need(args, "project", ID_RE, "项目 ID ")

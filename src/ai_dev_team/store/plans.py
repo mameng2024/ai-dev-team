@@ -93,6 +93,37 @@ class PlanStore:
                     except Exception:
                         log.warning("could not remove cancelled task %s", tid, exc_info=True)
         return plan_id
+    # ----- plan drafts: planned tasks wait here until the user approves -----
+    def save_plan_draft(self, project_id: str, request: str, plan: dict,
+                        specs: list[dict], contract: dict | None = None) -> None:
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO plan_drafts(project_id,request,plan_json,specs_json,contract_json)"
+                " VALUES(?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET"
+                " request=excluded.request, plan_json=excluded.plan_json,"
+                " specs_json=excluded.specs_json, contract_json=excluded.contract_json,"
+                " created_at=CURRENT_TIMESTAMP",
+                (project_id, request, json.dumps(plan, ensure_ascii=False),
+                 json.dumps(specs, ensure_ascii=False),
+                 json.dumps(contract or {}, ensure_ascii=False)))
+
+    def plan_draft(self, project_id: str) -> dict | None:
+        with self.db.connect() as conn:
+            r = conn.execute("SELECT * FROM plan_drafts WHERE project_id=?",
+                             (project_id,)).fetchone()
+        if r is None:
+            return None
+        d = dict(r)
+        d["plan"] = json.loads(d.pop("plan_json"))
+        d["specs"] = json.loads(d.pop("specs_json"))
+        d["contract"] = json.loads(d.pop("contract_json", "{}") or "{}")
+        return d
+
+    def delete_plan_draft(self, project_id: str) -> bool:
+        with self.db.transaction() as conn:
+            return conn.execute("DELETE FROM plan_drafts WHERE project_id=?",
+                                (project_id,)).rowcount > 0
+
     def latest_plan(self, project_id: str, before: float | None = None) -> dict | None:
         """Newest saved plan, optionally only plans created before a run started."""
         sql = "SELECT * FROM plans WHERE project_id=?"

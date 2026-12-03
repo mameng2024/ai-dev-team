@@ -225,6 +225,16 @@ CREATE TABLE IF NOT EXISTS plans (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- One editable plan draft per project, waiting for the user's approval.
+CREATE TABLE IF NOT EXISTS plan_drafts (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id),
+    request TEXT NOT NULL,
+    plan_json TEXT NOT NULL,
+    specs_json TEXT NOT NULL DEFAULT '[]',
+    contract_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS acceptances (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id),

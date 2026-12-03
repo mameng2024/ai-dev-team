@@ -228,13 +228,14 @@ def project_add(project_id: str, repo_path: Path, name: str = "", branch: str = 
 @app.command()
 def plan(project_id: str, request: str,
          save: bool = typer.Option(True, help="Save the task DAG to SQLite"),
+         draft: bool = typer.Option(False, help="Save as an editable draft for approval instead of tasks"),
          context_file: Path | None = typer.Option(None, help="Extra project context")):
     """Manager plans, Architect builds a validated task DAG (calls cloud models)."""
     ctx = context_file.read_text(encoding="utf-8") if context_file else ""
-    _plan(project_id, request, save, ctx)
+    _plan(project_id, request, save, ctx, draft=draft)
 
 
-def _plan(project_id: str, request: str, save: bool, ctx: str = "") -> None:
+def _plan(project_id: str, request: str, save: bool, ctx: str = "", draft: bool = False) -> None:
     from .agents.planning import Planner, to_task_specs
     from .llm import LiteLLMClient
     from .worktrees import WorktreeManager
@@ -283,7 +284,12 @@ def _plan(project_id: str, request: str, save: bool, ctx: str = "") -> None:
     for s in specs:
         t.add_row(s.id, s.title, ", ".join(s.dependencies) or "-", str(s.priority))
     print(t)
-    if save:
+    if draft:
+        repo.save_plan_draft(project_id, request, plan_obj.model_dump(),
+                             [s.model_dump() for s in specs],
+                             contract=contract.model_dump() if contract else None)
+        print(f"[green]Draft saved: {len(specs)} tasks waiting for approval.[/green]")
+    elif save:
         repo.create_tasks(specs)
         repo.save_plan(project_id, request, plan_obj.model_dump(), [s.id for s in specs],
                        contract=contract.model_dump() if contract else None,

@@ -160,6 +160,19 @@ async function refresh(){
   ready.onclick = () => showTab("settings");
   if(!ov.projects.find(p=>p.id===current)) current = ov.projects[0]?.id || "";
   renderAll();
+  loadDraft();
+}
+let draftState = null, draftSig = "", draftEdits = {}, draftRemoved = new Set();
+async function loadDraft(){
+  if(!current) { draftState = null; return; }
+  try {
+    const r = await api("/api/plan/draft?project="+encodeURIComponent(current));
+    const sig = JSON.stringify(r.draft);
+    if(sig === draftSig) return;
+    draftSig = sig; draftState = r.draft;
+    draftEdits = {}; draftRemoved = new Set();
+    renderAll(true);
+  } catch(e){ /* draft panel is optional chrome */ }
 }
 let lastKey = "";
 function saveOpenDetails(root){
@@ -174,7 +187,8 @@ function renderAll(force){
   if(!force && key===lastKey) return;
   const active = document.activeElement?.id;
   renderProjects();
-  if(!force && (active==="req" || active==="accnote")) return;
+  if(!force && (active==="req" || active==="accnote"
+      || document.activeElement?.classList?.contains("draft-title"))) return;
   lastKey = key;
   renderDetail();
 }
@@ -200,6 +214,24 @@ function renderProjects(){
   }
 }
 function busy(kind){ return jobsCache.some(j=>j.status==="running" && j.project===current && (!kind || j.kind===kind)); }
+async function approveDraft(andRun){
+  const d = draftState; if(!d) return;
+  const tasks = d.tasks.filter(t=>!draftRemoved.has(t.id))
+    .map(t=>({id:t.id, title:(draftEdits[t.id] ?? t.title)}));
+  try {
+    const r = await api("/api/plan/approve",{project:current, tasks});
+    toast(`已批准计划，保存 ${r.saved} 个任务`);
+    draftState = null; draftSig = ""; draftEdits = {}; draftRemoved = new Set();
+    refresh();
+    if(andRun) start("run",{project:current, mode:"opencode"});
+  } catch(e){ toast("批准失败："+e.message); }
+}
+async function discardDraft(){
+  try { await api("/api/plan/discard",{project:current});
+    draftState = null; draftSig = ""; draftEdits = {}; draftRemoved = new Set();
+    toast("草稿已丢弃"); renderAll(true);
+  } catch(e){ toast("丢弃失败："+e.message); }
+}
 const foldState = new Map();
 function foldable(card, key, startFolded){
   const h = card.querySelector("h3"); if(!h) return card;
@@ -236,6 +268,33 @@ function renderDetail(){
     el("h3",{},`${p.name||p.id} · 主分支 ${p.default_branch}`),
     p.repo_ok ? "" : el("div",{class:"problems"},el("li",{},"仓库路径不存在了，请重新添加项目")),
     el("div",{class:"mini"}, Object.entries(c).map(([k,v])=>el("span",{},`${STATUS[k]||k} ${v}`)))));
+  if(draftState){
+    const d = draftState;
+    const panel = el("div",{class:"card draft-card"});
+    panel.append(el("h3",{},"待批准的计划草稿",
+      el("span",{class:"pill warn"},"待你批准")));
+    if(d.summary) panel.append(el("div",{class:"hint"}, d.summary));
+    panel.append(el("div",{class:"hint"},"需求："+d.request));
+    const list = el("div",{class:"draft-list"});
+    for(const t of d.tasks){
+      if(draftRemoved.has(t.id)) continue;
+      const inp = el("input",{class:"draft-title", value: draftEdits[t.id] ?? t.title});
+      inp.oninput = () => { draftEdits[t.id] = inp.value; };
+      list.append(el("div",{class:"draft-row"},
+        el("span",{class:"mono draft-id"}, t.id.split(":").pop()),
+        inp,
+        t.dependencies?.length ? el("span",{class:"hint draft-deps"},"依赖 "+t.dependencies.map(x=>x.split(":").pop()).join(", ")) : "",
+        el("button",{class:"btn btn-sm danger",onclick:()=>{ draftRemoved.add(t.id); renderAll(true); }},"删除")));
+    }
+    panel.append(list);
+    const keptCount = d.tasks.length - draftRemoved.size;
+    panel.append(el("div",{class:"row",style:"margin-top:10px"},
+      el("button",{class:"btn primary",disabled:running||!keptCount?"":null,onclick:()=>approveDraft(true)},"批准并开始开发"),
+      el("button",{class:"btn",disabled:running||!keptCount?"":null,onclick:()=>approveDraft(false)},"仅批准"),
+      el("button",{class:"btn danger",onclick:()=>{ if(confirm("丢弃这份计划草稿？")) discardDraft(); }},"丢弃草稿"),
+      el("span",{class:"hint"},`批准后保存 ${keptCount} 个任务`)));
+    box.append(panel);
+  }
 
   const req = el("textarea",{id:"req",placeholder:"例如：给 MiniTot 增加夜间模式，设置页可以切换，默认跟随系统"});
   req.dataset.project = current;
@@ -245,8 +304,8 @@ function renderDetail(){
   const integ = p.integration, acc = p.acceptance || {};
   stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 写需求，让 Manager 和 Architect 规划"), req,
     el("div",{class:"row",style:"margin-top:10px"},
-      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,save:true})},"规划并保存任务")),
-    el("div",{class:"hint"},"规划会调用 Manager 和 Architect 模型，并把任务写入看板。")), "s1", !!planned));
+      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿")),
+    el("div",{class:"hint"},"规划会调用 Manager 和 Architect 模型，先生成一份可编辑的草稿；你批准后才写入看板并开始开发。")), "s1", !!planned));
 
   stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"② 开发", planned?"":lockBadge()),
     el("div",{class:"row"},
@@ -259,7 +318,9 @@ function renderDetail(){
       + (ov.process_probe === false ? " 系统进程探测不可用：中断的租约只会在到期后恢复。" : "")),
     running ? el("div",{class:"hint"},"这个项目正在执行操作，结束或停止后才能开始新的。") : ""), "s2", false));
 
-  stepsGrid.append(foldable(acceptanceCard(p, running, planned), "s3", acc.status==="APPROVED"));
+  const accCard = foldable(acceptanceCard(p, running, planned), "s3", acc.status==="APPROVED");
+  accCard.id = "acceptCard";
+  stepsGrid.append(accCard);
 
   const canMerge = acc.status==="APPROVED" && !running;
   stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"④ 检查集成分支，合并到 main", planned?"":lockBadge()),
@@ -1018,6 +1079,17 @@ function updateTopStat(){
   t.className="topstat"+(n?" run":"");
   t.append(el("span",{class:"dot"}), document.createTextNode(n?`执行中 ${n}`:"空闲"));
   if(errorsState.loaded && errorsState.count>0) t.append(el("span",{class:"errn"},`错误 ${errorsState.count}`));
+  const pending = (ov.projects||[]).filter(p=>{ const a=p.acceptance||{};
+    return (a.status==="AWAITING_HUMAN" || a.status==="GAPS") && !a.stale; });
+  if(pending.length){
+    const b = el("button",{class:"btn btn-sm warn-btn"},`待你处理 ${pending.length}`);
+    b.title = "有项目在等你验收";
+    b.onclick = ()=>{ const pid = pending[0].id;
+      if(pid !== current){ current = pid; localStorage.setItem("aidt.project", pid); renderAll(true); syncBoardProject(); }
+      showTab("run");
+      setTimeout(()=>$("acceptCard")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); };
+    t.append(b);
+  }
 }
 function renderFlowOverview(){
   updateTopStat();

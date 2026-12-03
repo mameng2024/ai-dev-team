@@ -18,6 +18,7 @@ body { display: flex; flex-direction: column; margin: 0; }
 .topstat .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); flex: none; }
 .topstat.run .dot { background: var(--accent); animation: skelPulse 1s ease-in-out infinite alternate; }
 .topstat .errn { color: var(--err); }
+.topstat .warn-btn { color: var(--warn); border-color: var(--warn); }
 .cmdk-hint { color: var(--mute); }
 .cmdk-hint kbd { font-family: var(--font-mono, monospace); font-size: var(--text-xs);
   background: var(--surface-3); border-radius: 4px; padding: 1px 5px; margin-left: 4px; }
@@ -138,6 +139,12 @@ textarea { min-height: 96px; resize: vertical; }
 .alert-bar li { margin: 2px 0; }
 .alert-bar .alert-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
+.draft-card { border-color: var(--warn); margin-bottom: 12px; }
+.draft-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.draft-row { display: flex; align-items: center; gap: 8px; }
+.draft-row .draft-id { color: var(--mute); font-size: var(--text-sm); min-width: 44px; }
+.draft-row input.draft-title { flex: 1; }
+.draft-row .draft-deps { white-space: nowrap; }
 .steps-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
 .steps-grid .card.folded > :not(h3) { display: none; }
 .fold-head { cursor: pointer; }

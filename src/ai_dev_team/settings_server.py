@@ -225,6 +225,18 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                                                      agent_names=names))
             if route == "/api/calls" or route.startswith("/api/calls/"):
                 return self._calls(route, q)
+            if route == "/api/plan/draft":
+                repo = _repo()
+                pid = (q.get("project") or [""])[0]
+                d = repo.plan_draft(pid) if repo is not None and pid else None
+                if d is None:
+                    return self._send(200, {"draft": None})
+                return self._send(200, {"draft": {
+                    "request": d["request"], "created_at": d["created_at"],
+                    "summary": (d["plan"] or {}).get("summary", ""),
+                    "tasks": [{"id": s["id"], "title": s["title"],
+                               "dependencies": s.get("dependencies", []),
+                               "priority": s.get("priority", 5)} for s in d["specs"]]}})
             if route == "/api/flow":
                 return self._flow(q)
             if route == "/api/integration/diff":
@@ -403,6 +415,58 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     return self._send(200, jobs.stop(route.split("/")[3]).view())
                 if route == "/api/pick-folder":
                     return self._send(200, {"path": pick_folder()})
+                if route == "/api/plan/discard":
+                    repo = _repo()
+                    if repo is None:
+                        return self._send(404, {"error": "数据库还没初始化"})
+                    gone = repo.delete_plan_draft(str(body.get("project") or ""))
+                    return self._send(200, {"discarded": gone})
+                if route == "/api/plan/approve":
+                    repo = _repo()
+                    if repo is None:
+                        return self._send(404, {"error": "数据库还没初始化"})
+                    pid = str(body.get("project") or "")
+                    draft = repo.plan_draft(pid)
+                    if draft is None:
+                        return self._send(404, {"error": "没有待批准的计划草稿"})
+                    from pathlib import Path as _P
+
+                    from .domain import TaskSpec
+                    from .worktrees import WorktreeManager
+
+                    edits = {t.get("id"): t for t in (body.get("tasks") or [])
+                             if isinstance(t, dict) and t.get("id")}
+                    kept: list[TaskSpec] = []
+                    for raw in draft["specs"]:
+                        if edits and raw["id"] not in edits:
+                            continue  # removed in the draft editor
+                        title = str((edits.get(raw["id"]) or {}).get("title")
+                                    or raw["title"]).strip() or raw["title"]
+                        kept.append(TaskSpec(**{**raw, "title": title}))
+                    if not kept:
+                        return self._send(400, {"error": "草稿里没有任务了，先恢复或重新规划"})
+                    kept_ids = {s.id for s in kept}
+                    for s in kept:
+                        s.dependencies = [x for x in s.dependencies if x in kept_ids]
+                        s.dependency_types = {k: v for k, v in s.dependency_types.items()
+                                              if k in kept_ids}
+                    project = repo.get_project(pid)
+                    if project is None:
+                        return self._send(404, {"error": "项目不存在"})
+                    worktrees = WorktreeManager(_P(project["repo_path"]), pid,
+                                                project.get("default_branch") or "main")
+                    try:
+                        repo.create_tasks(kept)
+                        repo.save_plan(pid, draft["request"], draft["plan"],
+                                       [s.id for s in kept],
+                                       contract=draft["contract"] or None,
+                                       worktrees=worktrees)
+                        promoted = repo.promote_ready(pid)
+                    except Exception as exc:  # noqa: BLE001 - surface the reason
+                        return self._send(400, {"error": str(exc)})
+                    repo.delete_plan_draft(pid)
+                    _git_cache_clear()
+                    return self._send(200, {"saved": len(kept), "ready": len(promoted)})
                 if route == "/api/prune":
                     repo = _repo()
                     if repo is None:
