@@ -190,7 +190,7 @@ textarea { min-height: 96px; resize: vertical; }
 .flowlegend i.done { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
 .flowlegend i.blk { width: 9px; height: 9px; border-radius: 50%; background: var(--err); }
 
-#flowCard { container-type: inline-size; }
+#flowCard { container-type: inline-size; border-color: var(--line-strong); box-shadow: var(--shadow-md); }
 .flow { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 48px; row-gap: 36px; padding: 8px 2px; }
 @container (min-width: 620px) {
   .flow { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 48px; row-gap: 16px; padding: 26px 2px 26px; }

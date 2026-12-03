@@ -1,5 +1,5 @@
 :root {
-  --bg: #f6f6f4;
+  --bg: #edecea;
   --card: #ffffff;
   --surface: var(--card);
   --surface-2: #fafaf8;
@@ -53,7 +53,7 @@
 }
 
 html[data-theme="dark"] {
-  --bg: #0b0c0f;
+  --bg: #08090c;
   --card: #15171b;
   --surface: var(--card);
   --surface-2: #111317;
@@ -253,6 +253,7 @@ textarea:focus-visible {
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   padding: 12px 14px;
+  box-shadow: var(--shadow-sm);
 }
 
 .card-head {
