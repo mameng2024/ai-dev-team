@@ -540,10 +540,22 @@ function bindMetaActions(box, info){
   if(m && !m.dataset.bound){ m.dataset.bound = "1";
     m.addEventListener("click", e=>{ e.stopPropagation(); m.classList.toggle("expanded"); }); }
 }
+const prevAgentState = new Map();
+function flashOnChange(box, key, state){
+  const prev = prevAgentState.get(key);
+  prevAgentState.set(key, state);
+  if(prev === undefined || prev === state) return;
+  const cls = state === "done" && prev === "run" ? "flash-done" : state === "run" ? "flash-run" : "";
+  if(!cls) return;
+  box.classList.remove("flash-done", "flash-run"); void box.offsetWidth;
+  box.classList.add(cls);
+  setTimeout(()=>box.classList.remove(cls), 1700);
+}
 function renderAgents(d){
   for(const r of ["manager","architect","reviewer"]){
     const info = d.roles[r] || {}, box = $("ag-"+r);
     if(!box) continue;
+    flashOnChange(box, r, info.thinking ? "run" : info.last_done ? "done" : "idle");
     box.classList.toggle("thinking", !!info.thinking);
     box.classList.toggle("blocked", false);
     box.classList.toggle("done", !info.thinking && !!info.last_done);
@@ -551,6 +563,8 @@ function renderAgents(d){
       : info.last_done ? (info.last_done.status === "OK" ? "已完成" : "上次未成功")
       : "尚未开始";
     const st = box.querySelector(".state"); st.textContent = state; st.title = state;
+    const m = box.querySelector(".model");
+    if(m){ m.textContent = shortModel(info.model || ""); m.title = info.model || ""; }
     const t = box.querySelector(".task");
     t.textContent = info.thinking ? (info.activity || info.task_title || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中"))) : "当前没有任务";
     t.title = t.textContent;
@@ -583,6 +597,7 @@ function renderDevelopers(d){
   }
   for(const dev of roster){
     const box = $("ag-"+dev.id); if(!box) continue;
+    flashOnChange(box, dev.id, dev.thinking ? "run" : dev.last_done ? "done" : "idle");
     box.classList.toggle("thinking", !!dev.thinking);
     box.classList.toggle("done", !dev.thinking && !!dev.last_done);
     const name = box.querySelector(".name");
@@ -671,7 +686,7 @@ function renderEdges(d){
       let active = e.active;
       if(dev && e.to === "developer" && dev.thinking) active = true;
       const geo = edgeGeom(fid, tid, kind, flow, nextId); if(!geo) continue;
-      const color = active ? (EDGE_COLOR[rk]||"#2f5bea") : "var(--line-strong, #c9c9c4)";
+      const color = active ? (EDGE_COLOR[rk]||"#2f5bea") : "var(--edge-idle)";
       const mid = "arrow-"+fid+"-"+tid;
       const marker = mk("marker",{id:mid, viewBox:"0 0 10 10", refX:"6", refY:"5", markerWidth:"3.2", markerHeight:"3.2", orient:"auto-start-reverse"});
       marker.append(mk("path",{d:"M0,0 L10,5 L0,10 z", fill:color})); defs.append(marker);

@@ -33,8 +33,9 @@
   --role-developer-soft: var(--accent-soft);
   --role-reviewer: #6b3fd1;
   --role-reviewer-soft: var(--review-soft);
-  --log-bg: #14161a;
+  --log-bg: #26282e;
   --log-ink: #e6e8ec;
+  --edge-idle: #d2d2cc;
 
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Inter", "Helvetica Neue", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -99,6 +100,7 @@ html[data-theme="dark"] {
   --role-reviewer-soft: var(--review-soft);
   --log-bg: #0d0f13;
   --log-ink: #e6e8ec;
+  --edge-idle: #5d6575;
 }
 
 * {
