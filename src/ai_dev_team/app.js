@@ -503,7 +503,7 @@ function renderDevelopers(d){
     box.classList.toggle("thinking", !!dev.thinking);
     box.classList.toggle("done", !dev.thinking && !!dev.last_done);
     const name = box.querySelector(".name");
-    name.replaceChildren(document.createTextNode(dev.name || dev.id),
+    name.replaceChildren(roleIcon("developer"), document.createTextNode(dev.name || dev.id),
       el("small",{},"Developer"),
       ...(dev.name ? [el("span",{class:"devid"}, dev.id)] : []));
     name.title = dev.id;
@@ -646,9 +646,20 @@ function connectEvents(){
     }},250);
   });
 }
+const ROLE_ICONS = {
+  manager: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V3"/><path d="M4 4c4-2 8 2 12 0v9c-4 2-8-2-12 0"/></svg>',
+  architect: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><path d="M11 7 5 21M13 7l6 14M8.6 14h6.8"/></svg>',
+  developer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg>',
+  reviewer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg>',
+};
+function roleIcon(role){
+  const s = el("span",{class:"role-ic "+role});
+  s.innerHTML = ROLE_ICONS[role] || "";
+  return s;
+}
 for(const el2 of document.querySelectorAll(".agent .name[data-role]")){
   const r=el2.dataset.role, [zh,en]=AIDT.label("role",r).split(" ");
-  el2.textContent=""; el2.append(zh+" "); el2.append(el("small",{},en||""));
+  el2.textContent=""; el2.append(roleIcon(r), zh+" "); el2.append(el("small",{},en||""));
 }
 for(const btn of document.querySelectorAll(".records-tabs button[data-rtab]")){
   btn.onclick = () => {

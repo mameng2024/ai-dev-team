@@ -25,6 +25,14 @@
   --info-soft: #e9f6fb;
   --review: #6b3fd1;
   --review-soft: #f3eefd;
+  --role-manager: #a16207;
+  --role-manager-soft: #fdf3e0;
+  --role-architect: #0b7285;
+  --role-architect-soft: var(--info-soft);
+  --role-developer: #2f5bea;
+  --role-developer-soft: var(--accent-soft);
+  --role-reviewer: #6b3fd1;
+  --role-reviewer-soft: var(--review-soft);
   --log-bg: #14161a;
   --log-ink: #e6e8ec;
 
@@ -81,6 +89,14 @@ html[data-theme="dark"] {
   --info-soft: #132f38;
   --review: #cbb6ff;
   --review-soft: #2b2140;
+  --role-manager: #f5c86e;
+  --role-manager-soft: #3a2f14;
+  --role-architect: #8ee0f0;
+  --role-architect-soft: var(--info-soft);
+  --role-developer: #7aa2ff;
+  --role-developer-soft: var(--accent-soft);
+  --role-reviewer: #cbb6ff;
+  --role-reviewer-soft: var(--review-soft);
   --log-bg: #0d0f13;
   --log-ink: #e6e8ec;
 }
