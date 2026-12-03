@@ -72,7 +72,9 @@ class ReviewPipeline:
                         source="基线校验")
                 return self.repo.fail_tests(task_id, pre.problems, source="前置校验",
                                             reason="pre-test validation failed")
-        report = self.tester.run_checks(ws, scope_files=self._scope_files(task_id))
+        report = self.tester.run_checks(
+            ws, scope_files=self._scope_files(task_id),
+            acceptance_criteria=self._acceptance_criteria(task_id))
         self.repo.add_artifact(task_id, "TEST_REPORT", report.model_dump())
         if not report.passed:
             failure_type = classify_test_output(self._test_tail(report))
@@ -261,7 +263,17 @@ class ReviewPipeline:
             if previous is not None:
                 log.info("%s: stored test report does not cover this workspace; re-running",
                          task_id)
-        return self.tester.run_checks(ws, scope_files=self._scope_files(task_id))
+        return self.tester.run_checks(
+            ws, scope_files=self._scope_files(task_id),
+            acceptance_criteria=self._acceptance_criteria(task_id))
+
+    def _acceptance_criteria(self, task_id: str) -> list[str] | None:
+        """The task's own acceptance criteria, whose named test files the gate must run."""
+        try:
+            task = self.repo.task_spec(task_id)
+        except (KeyError, ValueError):
+            return None
+        return list(task.acceptance_criteria) or None
 
     def _scope_files(self, task_id: str) -> list[str] | None:
         """Files whose covering tests the per-task gate may run.

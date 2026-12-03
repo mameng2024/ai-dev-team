@@ -224,12 +224,43 @@ def _module_test_candidates(workspace: Path, source: str) -> list[str]:
 UI_ASSET_SUFFIXES = (".html", ".css", ".js")
 
 
-def targeted_test_commands(workspace: Path, owned_files: list[str] | None) -> list[list[str]]:
+def criteria_test_paths(workspace: Path, acceptance_criteria: list[str] | None) -> list[str]:
+    """Test files named by a task's own acceptance criteria, in the order given.
+
+    The criteria are the task's contract, so a file they name must actually run: deriving
+    the gate's scope from `owned_files` alone can silently skip a suite the criteria
+    requires, and the Reviewer then rejects the task for a gap the Developer cannot close.
+    Every named path still goes through ``_safe_workspace_path``: criteria are plan input.
+    """
+    found: list[str] = []
+    for line in acceptance_criteria or []:
+        tokens = line.replace("`", " ").split()
+        if not any(Path(t).name == "pytest" or t.endswith("pytest") for t in tokens):
+            continue
+        for token in tokens:
+            if not token.endswith(".py"):
+                continue
+            rel = token[2:] if token.startswith("./") else token
+            safe = _safe_workspace_path(workspace, rel)
+            if safe is not None:
+                found.append(safe.as_posix())
+    return list(dict.fromkeys(found))
+
+
+def targeted_test_commands(workspace: Path, owned_files: list[str] | None,
+                           acceptance_criteria: list[str] | None = None) -> list[list[str]]:
     """Test commands for just this task's files, or [] when nothing specific is known.
 
     The per-task gate must not spend the whole suite's time: a UI task only needs the
     tests that drive its pages, while the integration merge still runs everything.
+
+    Files named by the task's acceptance criteria win over files derived from
+    ``owned_files``: a criterion like ``uv run pytest tests/test_flow.py`` is a promise
+    the gate must keep even when the task does not list that file as its own.
     """
+    from_criteria = criteria_test_paths(workspace, acceptance_criteria)
+    if from_criteria:
+        return [["python", "-m", "pytest", "-q", *from_criteria]]
     owned = [p for p in (owned_files or []) if p]
     if not owned:
         return []
@@ -321,7 +352,8 @@ class Tester:
         self.tail_chars = tail_chars
 
     def run_checks(self, workspace: Path, scope_files: list[str] | None = None,
-                   commit_sha: str | None = None) -> TestReport:
+                   commit_sha: str | None = None,
+                   acceptance_criteria: list[str] | None = None) -> TestReport:
         """Run the project's checks.
 
         ``scope_files`` narrows the run to the tests covering one task's files. The
@@ -332,7 +364,8 @@ class Tester:
         reuse a report must check ``TestReport.is_stale_for(head)`` first.
         """
         commands, detected, timeout_s = load_project_commands(workspace)
-        narrowed = targeted_test_commands(workspace, scope_files) if scope_files else []
+        narrowed = (targeted_test_commands(workspace, scope_files, acceptance_criteria)
+                    if (scope_files or acceptance_criteria) else [])
         scope: Literal["targeted", "full"] = "full"
         if narrowed:
             commands = narrowed

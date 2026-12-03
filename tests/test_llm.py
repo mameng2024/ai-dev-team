@@ -96,7 +96,7 @@ def test_persistent_rate_limit_gives_up(monkeypatch, config_path):
 
 
 def test_rate_limit_backoff_comes_from_config(monkeypatch, config_path):
-    """Defaults: 5 retries, waits 5, 10, 20, 40, 60 s (capped) before the fallback model."""
+    """Defaults: 5 retries doubling from 5 s, but the retry loop waits at most 60 s total."""
     import litellm
     monkeypatch.setenv("DEEPSEEK_API_KEY", "y")
     calls, sleeps = [], []
@@ -110,10 +110,12 @@ def test_rate_limit_backoff_comes_from_config(monkeypatch, config_path):
     reg = ModelRegistry.load(config_path)
     client = LiteLLMClient(reg, sleep=sleeps.append)
     assert (client.transient_retries, client.backoff_s) == (5, 5.0)
+    assert client.retry_budget_s == 60.0
     with pytest.raises(LLMError):
         client.complete_json("reviewer", "s", "u", ModelVerdict)
-    per_model = len(calls) // len({*calls})
-    assert per_model == 6 and sleeps[:5] == [5.0, 10.0, 20.0, 40.0, 60.0]
+    # 5 + 10 + 20 = 35; the fourth wait is clipped to the 25 s left of the budget, and
+    # the fifth attempt is refused because nothing is left — never more than 60 s.
+    assert sleeps[:5] == [5.0, 10.0, 20.0, 25.0]
 
     reg.defaults.transient_retries, reg.defaults.retry_backoff_s = 1, 2.0
     calls.clear(); sleeps.clear()

@@ -83,9 +83,11 @@ class Defaults(BaseModel):
     max_concurrency: int = Field(default=2, ge=1)
     lease_seconds: int = Field(default=900, ge=30)
     # 429 / 5xx / timeouts: retry the same model this many times before its fallback.
-    # Waits double from retry_backoff_s (5, 10, 20, 40, 60 s; Retry-After wins; max 60 s).
+    # Waits double from retry_backoff_s, but the whole retry loop waits at most
+    # retry_budget_s (60 s) in total: a sick provider must cost seconds, not a lease.
     transient_retries: int = Field(default=5, ge=0, le=10)
     retry_backoff_s: float = Field(default=5.0, ge=0)
+    retry_budget_s: float = Field(default=60.0, ge=0)
 
 
 class OpenCodeConfig(BaseModel):

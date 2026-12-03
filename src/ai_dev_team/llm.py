@@ -105,6 +105,7 @@ class LiteLLMClient:
         self.transient_retries = (d.transient_retries if transient_retries is None
                                   else transient_retries)
         self.backoff_s = d.retry_backoff_s if backoff_s is None else backoff_s
+        self.retry_budget_s = d.retry_budget_s
         import time as _time
         self.sleep = sleep or _time.sleep
         self.registry = registry
@@ -195,6 +196,7 @@ class LiteLLMClient:
     def _call_with_backoff(self, model, system, user, reasoning, task_id):
         """Retry the same model on rate limits / transient errors (exponential backoff,
         honouring Retry-After) before the caller falls back to the next model."""
+        spent = 0.0
         for attempt in range(self.transient_retries + 1):
             try:
                 return self._call(model, system, user, reasoning)
@@ -204,10 +206,15 @@ class LiteLLMClient:
                 if not is_transient(exc) or attempt == self.transient_retries:
                     raise
                 wait = retry_after(exc) or self.backoff_s * (2 ** attempt)
+                remaining = self.retry_budget_s - spent
+                wait = min(wait, 60.0, remaining)
+                if wait <= 0:
+                    raise
+                spent += wait
                 self._usage(model, {}, "RETRY", task_id)
                 log.warning("model %s transient error (%s); retry %d/%d in %.1fs", model,
                             type(exc).__name__, attempt + 1, self.transient_retries, wait)
-                self.sleep(min(wait, 60))
+                self.sleep(wait)
         raise AssertionError("unreachable")
 
     def _start(self, trace: dict) -> None:

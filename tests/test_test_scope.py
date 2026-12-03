@@ -61,6 +61,34 @@ def test_unknown_files_fall_back_to_the_full_suite(tmp_path):
     assert load_project_commands(ws)[0] == [["python", "-m", "pytest", "-q"]]
 
 
+def test_acceptance_criteria_decide_which_tests_run(tmp_path):
+    """A criterion naming three suites must run all three, even if the task owns one.
+
+    Deriving the gate from `owned_files` alone silently dropped test_flow.py and
+    test_jobs.py: the Reviewer then rejected the task for a gap no code change could
+    close. The criteria are the contract, so they win.
+    """
+    ws = _repo(tmp_path)
+    (ws / "tests" / "test_jobs.py").write_text("def test_ok():\n    assert True\n")
+    cmds = targeted_test_commands(
+        ws, ["src/ai_dev_team/app.html", "tests/test_ui_smoke.py"],
+        acceptance_criteria=["uv run pytest tests/test_ui_smoke.py tests/test_flow.py "
+                             "tests/test_jobs.py -q"])
+    assert cmds == [["python", "-m", "pytest", "-q",
+                     "tests/test_ui_smoke.py", "tests/test_flow.py", "tests/test_jobs.py"]]
+
+
+def test_acceptance_criteria_cannot_escape_tests_dir(tmp_path):
+    """Criteria are plan input: a traversal or a missing file is ignored, not executed."""
+    ws = _repo(tmp_path)
+    outside = tmp_path / "evil_test.py"
+    outside.write_text("def test_x():\n    assert False\n")
+    cmds = targeted_test_commands(
+        ws, ["src/ai_dev_team/flow.py"],
+        acceptance_criteria=["pytest ../evil_test.py tests/test_flow.py"])
+    assert cmds == [["python", "-m", "pytest", "-q", "tests/test_flow.py"]]
+
+
 def test_owned_test_paths_outside_tests_dir_are_rejected(tmp_path):
     """`owned_files` comes from a plan, so it must not widen the gate to foreign code.
 
@@ -126,7 +154,7 @@ def test_run_checks_labels_a_narrowed_run_targeted(tmp_path, monkeypatch):
     ws = _repo(tmp_path)
     (ws / ".ai-dev-team.yaml").write_text("test_commands:\n  - [python, -c, 'pass']\n")
     monkeypatch.setattr("ai_dev_team.tester.targeted_test_commands",
-                        lambda workspace, owned: [["python", "-c", "pass"]])
+                        lambda workspace, owned, criteria=None: [["python", "-c", "pass"]])
     report = Tester().run_checks(ws, scope_files=["src/ai_dev_team/flow.py"])
     assert report.scope == "targeted"
     assert report.is_full_run is False
@@ -205,7 +233,7 @@ def test_process_narrows_the_task_gate(tmp_path, monkeypatch):
 
     seen: list[list[str] | None] = []
 
-    def fake_run_checks(self, workspace, scope_files=None):
+    def fake_run_checks(self, workspace, scope_files=None, acceptance_criteria=None):
         seen.append(scope_files)
         return TestReport(passed=False, scope="targeted" if scope_files else "full")
 
@@ -219,7 +247,7 @@ def test_review_re_run_stays_scoped(tmp_path, monkeypatch):
     """A regression that makes _review() narrow differently must fail this test."""
     seen: list[list[str] | None] = []
 
-    def fake_run_checks(self, workspace, scope_files=None):
+    def fake_run_checks(self, workspace, scope_files=None, acceptance_criteria=None):
         seen.append(scope_files)
         return TestReport(passed=True, scope="targeted" if scope_files else "full")
 
@@ -326,7 +354,7 @@ def test_reviewer_reuses_a_fresh_stored_report(tmp_path, monkeypatch):
             return TaskSpec(id=task_id, project_id="p", title="t", description="d",
                             owned_files=["src/ai_dev_team/app.html"])
 
-    def fake_checks(self, workspace, scope_files=None, commit_sha=None):
+    def fake_checks(self, workspace, scope_files=None, commit_sha=None, acceptance_criteria=None):
         calls.append(scope_files)
         return TestReport(passed=True, scope="targeted", commit_sha="c" * 40)
 
@@ -357,7 +385,7 @@ def test_reviewer_reruns_when_the_stored_report_is_stale(tmp_path, monkeypatch):
             return TaskSpec(id=task_id, project_id="p", title="t", description="d",
                             owned_files=["src/ai_dev_team/app.html"])
 
-    def fake_checks(self, workspace, scope_files=None, commit_sha=None):
+    def fake_checks(self, workspace, scope_files=None, commit_sha=None, acceptance_criteria=None):
         calls.append(scope_files)
         return TestReport(passed=True, scope="targeted", commit_sha="e" * 40)
 
@@ -453,7 +481,7 @@ def test_reviewer_reruns_when_only_uncommitted_content_changed(tmp_path, monkeyp
             return TaskSpec(id=task_id, project_id="p", title="t", description="d",
                             owned_files=["src/x.py"])
 
-    def fake_checks(self, workspace, scope_files=None, commit_sha=None):
+    def fake_checks(self, workspace, scope_files=None, commit_sha=None, acceptance_criteria=None):
         calls.append(scope_files)
         return TestReport(passed=True, scope="targeted", commit_sha="a" * 40,
                           content_stamp="a" * 40 + "+after")
