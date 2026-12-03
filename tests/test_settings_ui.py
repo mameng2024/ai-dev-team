@@ -60,7 +60,7 @@ def test_shared_assets_and_vocabulary(server):
     assert code == 200
     assert "AIDT.label" in body and "MERGE_QUEUED" in body
     code, css = call(base, "/ui.css", token=None)
-    assert code == 200 and "--bg: #f6f6f4" in css and 'html[data-theme="dark"]' in css
+    assert code == 200 and "--bg: #edecea" in css and 'html[data-theme="dark"]' in css
     for page in ("/", "/dashboard", "/settings"):
         html = call(base, f"{page}?token={TOKEN}", token=None)[1]
         assert '<script src="/i18n.js"></script>' in html, page
