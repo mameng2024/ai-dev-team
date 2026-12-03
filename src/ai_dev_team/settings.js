@@ -670,7 +670,14 @@ window.addEventListener("beforeunload",e=>{ if(dirty){ e.preventDefault(); e.ret
 load().catch(e=>document.body.innerHTML="<p style='padding:24px'>无法加载："+e.message+"<br>请用命令行打印的完整链接打开。</p>");
 if(IN_IFRAME){
   window.addEventListener("message",e=>{
-    if(e.origin===location.origin && e.data?.type==="aidt-change") loadLive();
+    if(e.origin!==location.origin) return;
+    if(e.data?.type==="aidt-change") loadLive();
+    if(e.data?.type==="aidt-nav"){
+      const t=document.querySelector(e.data.hash);
+      if(t){ t.scrollIntoView({behavior:"smooth",block:"start"});
+        const card=t.closest(".card")||t; card.classList.add("nav-flash");
+        setTimeout(()=>card.classList.remove("nav-flash"),1700); }
+    }
   });
 }
 document.addEventListener("visibilitychange",()=>{ if(isPageVisible()) loadLive(); });

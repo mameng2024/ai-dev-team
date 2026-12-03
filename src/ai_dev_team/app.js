@@ -37,6 +37,75 @@ function showTab(tab){
   if(tab==="run"){ refresh(); pollFlow(); }
 }
 
+// ---------- command palette (Cmd/Ctrl+K)
+function gotoSetting(hash){
+  const f=$("settingsFrame"), q="token="+encodeURIComponent(TOKEN)+"&embed=1";
+  const fresh=!f.src;
+  if(fresh) f.src="/settings?"+q+hash;
+  showTab("settings");
+  if(!fresh) setTimeout(()=>f.contentWindow?.postMessage({type:"aidt-nav",hash},location.origin),80);
+}
+function cmdkItems(){
+  const items=[];
+  const view=(tab,ttl,kw)=>items.push({cat:"视图",ttl,kw,run:()=>showTab(tab)});
+  view("run","项目与运行","run yunxing 运行 总览");
+  view("board","看板","board kanban 看板 任务");
+  view("settings","模型设置","settings shezhi 设置 模型");
+  const secs=[["#checkbox","设置 · 检查结果","checks jiancha 检查"],
+    ["#sec-agents","设置 · Agent 模型","agents model 模型 角色"],
+    ["#sec-routing","设置 · 复杂度路由","routing 复杂度 路由"],
+    ["#sec-executors","设置 · 执行器","executors opencode omp 执行器"],
+    ["#sec-providers","设置 · 厂商与 API Key","providers key 厂商 密钥"],
+    ["#sec-defaults","设置 · 运行参数","defaults 参数"],
+    ["#sec-history","设置 · 历史数据","history 历史 清理"]];
+  for(const [hash,ttl,kw] of secs) items.push({cat:"设置",ttl,kw,run:()=>gotoSetting(hash)});
+  for(const p of ov.projects||[]) items.push({cat:"项目",ttl:p.name||p.id,kw:(p.id+" "+(p.repo_path||"")),run:()=>{
+    current=p.id; localStorage.setItem("aidt.project",p.id); renderAll(true); syncBoardProject(); showTab("run"); }});
+  if(typeof flowData!=="undefined" && flowData){
+    const busy=[];
+    for(const [r,info] of Object.entries(flowData.roles||{})) if(info.thinking) busy.push([r, info.task_title||"进行中"]);
+    for(const d of flowData.developers||[]) if(d.thinking) busy.push([d.id, d.task_title||"进行中"]);
+    for(const [who,ttl] of busy) items.push({cat:"任务",ttl:`${who}：${ttl}`,kw:"task running 任务 执行中",run:()=>showTab("run")});
+  }
+  items.push({cat:"动作",ttl:"刷新数据",kw:"refresh shuaxin 刷新",run:()=>{ refresh(); pollFlow(); }});
+  items.push({cat:"动作",ttl:"新建任务（去运行页填写需求）",kw:"new task plan 新建 任务 需求",run:()=>{ showTab("run"); setTimeout(()=>$("req")?.focus(),60); }});
+  return items;
+}
+const cmdkState={items:[],shown:[],idx:0};
+function cmdkRender(){
+  const q=$("cmdkInput").value.trim().toLowerCase();
+  const shown=cmdkState.items.filter(it=>!q || (it.ttl+" "+it.kw).toLowerCase().includes(q)).slice(0,14);
+  cmdkState.shown=shown; cmdkState.idx=Math.min(cmdkState.idx, Math.max(0,shown.length-1));
+  const list=$("cmdkList"); list.innerHTML="";
+  if(!shown.length){ list.append(el("div",{class:"cmdk-empty"},"没有匹配项")); return; }
+  shown.forEach((it,i)=>{
+    const row=el("div",{class:"cmdk-item"+(i===cmdkState.idx?" on":"")},
+      el("span",{class:"cat"},it.cat), el("span",{class:"ttl"},it.ttl));
+    row.addEventListener("mousemove",()=>{ if(cmdkState.idx!==i){ cmdkState.idx=i; cmdkRender(); } });
+    row.addEventListener("click",()=>cmdkRun(i));
+    list.append(row);
+  });
+}
+function cmdkRun(i){ const it=cmdkState.shown[i]; if(!it) return; cmdkClose(); it.run(); }
+function cmdkOpen(){
+  cmdkState.items=cmdkItems(); cmdkState.idx=0;
+  $("cmdk").hidden=false; $("cmdkInput").value=""; cmdkRender();
+  setTimeout(()=>$("cmdkInput").focus(),0);
+}
+function cmdkClose(){ $("cmdk").hidden=true; }
+$("cmdkBtn").onclick=cmdkOpen;
+$("cmdk").addEventListener("click",e=>{ if(e.target.id==="cmdk") cmdkClose(); });
+$("cmdkInput").addEventListener("input",()=>{ cmdkState.idx=0; cmdkRender(); });
+$("cmdkInput").addEventListener("keydown",e=>{
+  if(e.key==="ArrowDown"){ e.preventDefault(); cmdkState.idx=Math.min(cmdkState.idx+1, cmdkState.shown.length-1); cmdkRender(); }
+  else if(e.key==="ArrowUp"){ e.preventDefault(); cmdkState.idx=Math.max(cmdkState.idx-1,0); cmdkRender(); }
+  else if(e.key==="Enter"){ e.preventDefault(); cmdkRun(cmdkState.idx); }
+});
+document.addEventListener("keydown",e=>{
+  if((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==="k"){ e.preventDefault(); $("cmdk").hidden ? cmdkOpen() : cmdkClose(); }
+  else if(e.key==="Escape" && !$("cmdk").hidden) cmdkClose();
+});
+
 // ---------- overview
 let lastOvAt = 0, netErrs = 0;
 function markNet(ok){

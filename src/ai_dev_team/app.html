@@ -17,6 +17,7 @@
     <button data-tab="board">看板</button>
     <button data-tab="settings">模型设置</button>
   </div>
+  <button class="btn cmdk-hint" id="cmdkBtn" title="全局搜索与命令">搜索 <kbd>⌘K</kbd></button>
   <span class="spacer"></span>
   <label class="theme-pick"><span>显示</span>
     <select id="themeMode" data-theme-select aria-label="显示模式">
@@ -124,4 +125,10 @@
   else setTimeout(go, 0);
 })();
 </script>
+<div id="cmdk" hidden>
+  <div class="cmdk-box" role="dialog" aria-label="全局搜索与命令">
+    <input id="cmdkInput" placeholder="搜索项目、设置分区、动作…" autocomplete="off">
+    <div id="cmdkList"></div>
+  </div>
+</div>
 </body>
