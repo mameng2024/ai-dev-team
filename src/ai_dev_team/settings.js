@@ -683,16 +683,19 @@ if(IN_IFRAME){
 document.addEventListener("visibilitychange",()=>{ if(isPageVisible()) loadLive(); });
 loadLive(); setInterval(loadLive, IN_IFRAME ? 20000 : 5000);
 
-// Settings section navigation: highlight the section currently in view.
+// Settings section navigation: highlight the last section scrolled past.
 (function(){
   const links=[...document.querySelectorAll("#sideNav a")];
-  if(!links.length || !("IntersectionObserver" in window)) return;
-  const byId=new Map(links.map(a=>[a.getAttribute("href").slice(1),a]));
-  const spy=new IntersectionObserver(es=>{
-    for(const e of es) if(e.isIntersecting){
-      links.forEach(a=>a.classList.remove("on"));
-      byId.get(e.target.id)?.classList.add("on");
-    }
-  },{rootMargin:"-15% 0px -70% 0px"});
-  for(const id of byId.keys()){ const t=document.getElementById(id); if(t) spy.observe(t); }
+  if(!links.length) return;
+  const secs=links.map(a=>document.getElementById(a.getAttribute("href").slice(1))).filter(Boolean);
+  if(!secs.length) return;
+  let ticking=false;
+  const update=()=>{
+    ticking=false;
+    let cur=secs[0];
+    for(const s of secs) if(s.getBoundingClientRect().top<=140) cur=s;
+    links.forEach(a=>a.classList.toggle("on", a.getAttribute("href")==="#"+cur.id));
+  };
+  document.addEventListener("scroll",()=>{ if(!ticking){ ticking=true; requestAnimationFrame(update); } },{passive:true});
+  update();
 })();

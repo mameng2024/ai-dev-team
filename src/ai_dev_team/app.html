@@ -115,6 +115,12 @@
   </div>
 </div>
 
+<div id="cmdk" hidden>
+  <div class="cmdk-box" role="dialog" aria-label="全局搜索与命令">
+    <input id="cmdkInput" placeholder="搜索项目、设置分区、动作…" autocomplete="off">
+    <div id="cmdkList"></div>
+  </div>
+</div>
 <script src="/app.js"></script>
 <script>
 /* 项目总览 bootstrap: the card loads /api/overview + /api/jobs + /api/errors itself and
@@ -129,10 +135,4 @@
   else setTimeout(go, 0);
 })();
 </script>
-<div id="cmdk" hidden>
-  <div class="cmdk-box" role="dialog" aria-label="全局搜索与命令">
-    <input id="cmdkInput" placeholder="搜索项目、设置分区、动作…" autocomplete="off">
-    <div id="cmdkList"></div>
-  </div>
-</div>
 </body>
