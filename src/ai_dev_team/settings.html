@@ -22,6 +22,10 @@
     <option value="standard">标准字号</option>
     <option value="large">大字</option>
   </select>
+  <select class="theme-select" id="densityMode" data-density-select aria-label="密度">
+    <option value="comfortable">舒适密度</option>
+    <option value="compact">紧凑密度</option>
+  </select>
   <span id="saveStateTop" class="hint" role="status"></span>
   <a id="navBoard" href="#" style="color:var(--mute);text-decoration:none">看板 →</a>
 </header>
@@ -35,6 +39,7 @@
     <a href="#sec-prices">模型价格</a>
     <a href="#sec-defaults">运行参数</a>
     <a href="#sec-history">历史数据</a>
+    <a href="#sec-about">关于</a>
   </nav>
   <div class="settings-body">
   <div class="card" id="checkbox"><div class="title"><b>检查结果</b><span id="saveState" class="hint">修改会自动保存</span><span style="flex:1"></span><button class="btn-sm" id="previewDiff" disabled>变更预览</button><button class="btn-sm" id="restoreBackup" hidden>恢复上次备份</button></div><ul id="checks"></ul><details id="diffWrap" class="diffbox" hidden><summary>与磁盘配置差异</summary><pre id="cfgDiff"></pre></details></div>
@@ -90,6 +95,11 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <h2 id="sec-about">关于</h2>
+  <div class="card" id="aboutCard">
+    <div class="hint">版本信息加载中…</div>
   </div>
   </div>
 </main>

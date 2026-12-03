@@ -77,6 +77,36 @@
     fapply();
   }
 
+  var DKEY = "aidt.density";
+  var DVALID = { comfortable: 1, compact: 1 };
+
+  function dread() {
+    try {
+      var value = localStorage.getItem(DKEY);
+      return DVALID[value] ? value : "comfortable";
+    } catch (err) {
+      return "comfortable";
+    }
+  }
+
+  function dapply() {
+    var density = dread();
+    document.documentElement.dataset.density = density;
+    document.querySelectorAll("[data-density-select]").forEach(function (select) {
+      if (select.value !== density) select.value = density;
+    });
+  }
+
+  function dset(density) {
+    if (!DVALID[density]) density = "comfortable";
+    try {
+      localStorage.setItem(DKEY, density);
+    } catch (err) {
+      /* same fallback as the theme preference */
+    }
+    dapply();
+  }
+
   function bind() {
     document.querySelectorAll("[data-theme-select]").forEach(function (select) {
       select.value = read();
@@ -90,8 +120,15 @@
       select.dataset.fontBound = "1";
       select.addEventListener("change", function () { fset(select.value); });
     });
+    document.querySelectorAll("[data-density-select]").forEach(function (select) {
+      select.value = dread();
+      if (select.dataset.densityBound === "1") return;
+      select.dataset.densityBound = "1";
+      select.addEventListener("change", function () { dset(select.value); });
+    });
     apply();
     fapply();
+    dapply();
   }
 
   if (media && media.addEventListener) {
@@ -102,6 +139,7 @@
   window.addEventListener("storage", function (event) {
     if (event.key === KEY) apply();
     if (event.key === FKEY) fapply();
+    if (event.key === DKEY) dapply();
   });
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", bind);
@@ -115,4 +153,5 @@
     resolved: function () { return resolve(read()); }
   };
   window.AIDTFont = { get: fread, set: fset, apply: fapply };
+  window.AIDTDensity = { get: dread, set: dset, apply: dapply };
 })();

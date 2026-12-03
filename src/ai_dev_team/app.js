@@ -163,7 +163,7 @@ async function refresh(){
   loadDraft();
   loadTimeline();
 }
-let tlSig = "";
+let tlSig = "", tlItems = [];
 function timelineText(it){
   const p = it.payload || {}, title = it.task_title || it.task_id || "";
   const st = s => STATUS[s] || s;
@@ -182,6 +182,55 @@ function timelineText(it){
     default: return it.event_type;
   }
 }
+// ----- timeline replay: scrub the activity feed, see task states at that moment
+let replayOn = false;
+function applyReplay(){
+  const bar = $("replayBar"); if(!bar) return;
+  const range = $("replayRange");
+  const chrono = [...tlItems].reverse();  // oldest first
+  const v = Math.min(Number(range.value), chrono.length - 1);
+  const states = {};
+  for(let i = 0; i <= v; i++){
+    const it = chrono[i];
+    if(it.event_type === "TASK_TRANSITION" && it.task_id)
+      states[it.task_id] = {title: it.task_title || it.task_id, to: it.payload?.to};
+    else if(it.event_type === "TASK_CREATED" && it.task_id)
+      states[it.task_id] = {title: it.task_title || it.task_id, to: "PENDING"};
+  }
+  $("replayTime").textContent = chrono[v] ? ("回放到 " + (chrono[v].created_at || "").slice(5, 16)) : "";
+  const strip = $("replayStates"); strip.innerHTML = "";
+  const entries = Object.entries(states);
+  if(!entries.length) strip.append(el("span",{class:"hint"},"这个时刻还没有任务状态变化"));
+  for(const [, s] of entries)
+    strip.append(el("span",{class:"replay-state"}, `${s.title}：${STATUS[s.to] || s.to || ""}`));
+  const rows = $("timeline")?.querySelectorAll(".tl-row") || [];
+  rows.forEach((row, j)=>{ const inc = (tlItems.length - 1 - j) <= v;
+    row.classList.toggle("tl-on", replayOn && inc);
+    row.classList.toggle("tl-off", replayOn && !inc); });
+}
+function setReplay(on){
+  replayOn = on;
+  const bar = $("replayBar"); if(!bar) return;
+  bar.hidden = !on;
+  if(on){
+    const range = $("replayRange");
+    range.max = String(Math.max(tlItems.length - 1, 0));
+    range.value = range.max;
+    applyReplay();
+  } else {
+    for(const row of $("timeline")?.querySelectorAll(".tl-row") || [])
+      row.classList.remove("tl-on", "tl-off");
+  }
+}
+$("replayBtn")?.addEventListener("click", ()=>{
+  if(tlItems.length < 2){ toast("活动记录太少，还不能回放"); return; }
+  // Jump to the activity tab so the highlighted feed is visible.
+  document.querySelector('.records-tabs button[data-rtab="activity"]')?.click();
+  setReplay(true);
+});
+$("replayExit")?.addEventListener("click", ()=>setReplay(false));
+$("replayRange")?.addEventListener("input", applyReplay);
+
 async function loadTimeline(){
   const box = $("timeline"); if(!box || !current) return;
   try {
@@ -189,6 +238,7 @@ async function loadTimeline(){
     const sig = JSON.stringify((r.items||[]).map(i=>i.id));
     if(sig === tlSig) return;
     tlSig = sig;
+    tlItems = r.items || [];
     box.innerHTML = "";
     if(!r.items?.length){ box.append(el("div",{class:"hint"},"还没有活动记录。")); return; }
     for(const it of r.items){
@@ -199,6 +249,7 @@ async function loadTimeline(){
       if(it.task_id) row.onclick = () => openTaskOnBoard(it.task_id);
       box.append(row);
     }
+    if(replayOn) applyReplay();
   } catch(e){ /* timeline is optional chrome */ }
 }
 let draftState = null, draftSig = "", draftEdits = {}, draftRemoved = new Set();
@@ -341,6 +392,24 @@ function renderDetail(){
   req.oninput = () => localStorage.setItem("aidt.req."+current, req.value);
   const stepsGrid = el("div",{class:"steps-grid"});
   const integ = p.integration, acc = p.acceptance || {};
+  const started = ["ASSIGNED","RUNNING","TESTING","REVIEWING","REWORK","MERGE_QUEUED","COMPLETED","BLOCKED","FAILED"]
+    .some(k=>c[k]);
+  const gsSteps = [
+    ["添加项目", true],
+    ["生成计划（草稿批准后写入看板）", !!(planned || draftState)],
+    ["开始开发", started],
+    ["任务完成并进入集成", (c.COMPLETED||0) > 0 || (integ?.commits||0) > 0],
+    ["整体验收", !!acc.status],
+  ];
+  const gsDone = gsSteps.filter(s=>s[1]).length;
+  if(gsDone < gsSteps.length){
+    const gs = el("div",{class:"card gs-card"});
+    gs.append(el("h3",{},"快速上手", el("span",{class:"pill"},`${gsDone}/${gsSteps.length}`)));
+    gs.append(el("div",{class:"gs-list"}, gsSteps.map(([label, done])=>
+      el("div",{class:"gs-row"+(done?" done":"")},
+        el("span",{class:"gs-ic"}, done ? "✓" : "○"), el("span",{},label)))));
+    box.append(gs);
+  }
   stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 写需求，让 Manager 和 Architect 规划"), req,
     el("div",{class:"row",style:"margin-top:10px"},
       el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿")),

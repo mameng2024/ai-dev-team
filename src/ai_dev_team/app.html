@@ -34,6 +34,12 @@
       <option value="large">大</option>
     </select>
   </label>
+  <label class="theme-pick"><span>密度</span>
+    <select id="densityMode" data-density-select aria-label="密度">
+      <option value="comfortable">舒适</option>
+      <option value="compact">紧凑</option>
+    </select>
+  </label>
   <span class="pill" id="ready">检查中…</span>
   <button class="btn" id="quit">退出</button>
 </div>
@@ -67,7 +73,13 @@
   <div class="col mid">
     <div class="card" id="flowCard">
       <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
-        <span class="flowlegend"><span><i class="ring"></i>执行中</span><span><i class="done"></i>已完成</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span><span class="flowedge-note"><i></i>交接中</span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><span class="flowcost" id="flowCost"></span></div>
+        <span class="flowlegend"><span><i class="ring"></i>执行中</span><span><i class="done"></i>已完成</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span><span class="flowedge-note"><i></i>交接中</span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><span class="flowcost" id="flowCost"></span><button type="button" class="btn btn-sm" id="replayBtn">回放</button></div>
+      <div class="replaybar" id="replayBar" hidden>
+        <input type="range" id="replayRange" min="0" max="0" value="0">
+        <span class="replay-time" id="replayTime"></span>
+        <button type="button" class="btn btn-sm" id="replayExit">回到实时</button>
+        <div class="replay-states" id="replayStates"></div>
+      </div>
       <div class="flow" id="flow">
         <svg id="flowSvg" aria-hidden="true"><defs></defs><g id="flowEdges"></g></svg>
         <div class="agent" id="ag-manager"><div class="body"><div class="name" data-role="manager">经理 <small>Manager</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div></div></div>

@@ -656,7 +656,26 @@ function renderAll(){
   renderAgents(); renderRouting(); renderExecutors(); renderProviders(); renderDefaults(); refreshDatalist();
   renderChecks(S.errors,S.warnings); renderRouterCards(); renderPrices(); }
 
-async function load(){ S=await api("/api/state"); cfg=structuredClone(S.config); setDirty(false); renderAll(); refreshBackups(); loadExecInfra(); }
+async function loadAbout(){
+  const box=document.getElementById("aboutCard"); if(!box) return;
+  try {
+    const a=await api("/api/about");
+    box.innerHTML="";
+    const lines=[["版本","AI Dev Team "+a.version],["配置文件",a.config_path],
+      ["数据库",a.db_path],["数据目录",a.data_dir]];
+    for(const [k,v] of lines)
+      box.append(el("div",{class:"row"},el("label",{},k),el("span",{class:"mono"},v)));
+    box.append(el("div",{class:"row"},
+      el("button",{class:"btn-sm",onclick:async()=>{
+        const text=["AI Dev Team "+a.version,"config: "+a.config_path,"db: "+a.db_path,
+          "data: "+a.data_dir,"ua: "+navigator.userAgent,
+          "problems: "+(S.errors||[]).join("; ")||"problems: none"].join("\n");
+        try { await navigator.clipboard.writeText(text); toast("诊断信息已复制"); }
+        catch(e){ toast("复制失败"); } }},"复制诊断信息"),
+      el("span",{class:"hint"},"报问题时把诊断信息一并发来，定位最快。")));
+  } catch(e){ box.innerHTML=""; box.append(el("div",{class:"hint"},"版本信息读取失败")); }
+}
+async function load(){ S=await api("/api/state"); cfg=structuredClone(S.config); setDirty(false); renderAll(); refreshBackups(); loadExecInfra(); loadAbout(); }
 
 // No JS prompt dialog: older pywebview builds on macOS ignore it, so the button did nothing.
 const KNOWN_PROVIDERS={openrouter:{api_key_env:"OPENROUTER_API_KEY",api_base:"https://openrouter.ai/api/v1"},
