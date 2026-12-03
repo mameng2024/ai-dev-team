@@ -456,9 +456,27 @@ function renderExecutors(){
   }
   box.append(block);
   for (const e of list.filter(x=>!x.internal && x.name!=="opencode")) {
-    box.append(el("div",{class:"exec-block"},
-      el("div",{class:"exec-head"},el("b",{},e.title),el("span",{class:"badge"},"待接入")),
-      el("div",{class:"hint"},(e.detail?e.detail+"。":"")+"执行器适配器将在后续版本接入，现在还不能选用。")));
+    if(e.planned){
+      box.append(el("div",{class:"exec-block"},
+        el("div",{class:"exec-head"},el("b",{},e.title),el("span",{class:"badge"},"待接入")),
+        el("div",{class:"hint"},(e.detail?e.detail+"。":"")+"执行器适配器将在后续版本接入，现在还不能选用。")));
+      continue;
+    }
+    const blk=el("div",{class:"exec-block"});
+    blk.append(el("div",{class:"exec-head"},el("b",{},e.title),
+      el("span",{class:e.available?"ok":"err"},e.available?"✓ 已安装":"✕ 未安装"),
+      e.detail ? el("span",{class:"hint"},e.detail) : ""));
+    if(e.name==="omp"){
+      cfg.omp = cfg.omp || {model_map:{}}; cfg.omp.model_map = cfg.omp.model_map || {};
+      const om=cfg.omp;
+      const ta=el("textarea",{placeholder:"agnes/agnes-3.0-flash = coarena/deepseek-v4-flash",
+        oninput:e=>{ const m={}; e.target.value.split("\n").forEach(l=>{ const [a,b]=l.split("=").map(x=>x&&x.trim());
+          if(a&&b) m[a]=b; }); om.model_map=m; changed(); }});
+      ta.value = Object.entries(om.model_map).map(([a,b])=>`${a} = ${b}`).join("\n");
+      blk.append(el("div",{class:"row"},el("label",{},"模型名映射"),ta),
+        el("div",{class:"hint"},"omp 用它自己的模型名（读 ~/.omp/agent/models.yml）时才需要填，每行「上面的模型 = omp 的模型」；留空则原样传入。"));
+    }
+    box.append(blk);
   }
 }
 

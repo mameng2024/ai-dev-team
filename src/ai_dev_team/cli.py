@@ -405,19 +405,50 @@ def run(project_id: str,
         if review:
             print("[yellow]--review needs --opencode (dry-run writes no code).[/yellow]")
     else:
-        from .executors.opencode import probe
-
         wt = _worktrees(repo, project_id)
         attempt_manager = _attempts(repo, project_id)
-        caps = probe(settings.opencode_bin)
-        if caps.error:
-            print(f"[red]{caps.error}[/red]")
-            raise typer.Exit(1)
-        executor = create_executor(
-            "opencode",
-            settings.opencode_bin, settings.command_timeout_seconds,
-            auto_approve=reg.opencode.auto_approve, env=reg.key_env(),
-            model_map=reg.opencode.model_map, caps=caps)
+        # Each Developer names its executor in the config; build only the
+        # backends actually in use and route per Developer. "llm" Developers
+        # keep this command's historical behaviour: there is no separate
+        # in-process LLM developer backend, so they run through OpenCode.
+        dev_exec = {a.id: a.executor for a in reg.by_role("DEVELOPER")}
+        needed = set(dev_exec.values()) or {"opencode"}
+        routes: dict[str, object] = {}
+        versions: list[str] = []
+        if needed & {"opencode", "llm"}:
+            from .executors.opencode import probe
+
+            caps = probe(settings.opencode_bin)
+            if caps.error:
+                print(f"[red]{caps.error}[/red]")
+                raise typer.Exit(1)
+            routes["opencode"] = create_executor(
+                "opencode",
+                settings.opencode_bin, settings.command_timeout_seconds,
+                auto_approve=reg.opencode.auto_approve, env=reg.key_env(),
+                model_map=reg.opencode.model_map, caps=caps)
+            routes["llm"] = routes["opencode"]
+            versions.append(f"OpenCode {caps.version}")
+        if "omp" in needed:
+            from .executors.omp import probe as omp_probe
+
+            ocaps = omp_probe(settings.omp_bin)
+            if ocaps.error:
+                users = ", ".join(sorted(w for w, e in dev_exec.items() if e == "omp"))
+                print(f"[red]{ocaps.error} (configured for omp: {users})[/red]")
+                raise typer.Exit(1)
+            routes["omp"] = create_executor(
+                "omp",
+                settings.omp_bin, settings.command_timeout_seconds,
+                auto_approve=reg.omp.auto_approve, env=reg.key_env(),
+                model_map=reg.omp.model_map, caps=ocaps)
+            versions.append(f"omp {ocaps.version}")
+        if len(set(routes.values())) == 1:
+            executor = next(iter(routes.values()))
+        else:
+            from .executors.routing import RoutingExecutor
+
+            executor = RoutingExecutor(routes, dev_exec, default="opencode")
         def workspace_fn(claim):
             # Verification-only tasks have no attempt; they read the legacy workspace.
             path = wt.ensure_task(claim.task.id)
@@ -430,7 +461,7 @@ def run(project_id: str,
                 return attempt.worktree_path
             return wt.path_for(task_id)
 
-        print(f"OpenCode {caps.version}; worktrees under {wt.root}; "
+        print(f"{'; '.join(versions)}; worktrees under {wt.root}; "
               f"integration branch {wt.integration_branch} (main is never touched)")
         if review is not False:
             from .merger import MergeQueue

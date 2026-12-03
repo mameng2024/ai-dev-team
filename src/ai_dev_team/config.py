@@ -71,7 +71,7 @@ class AgentConfig(BaseModel):
     model: str
     reasoning: Literal["low", "medium", "high"] = "medium"
     fallbacks: list[str] = Field(default_factory=list)
-    executor: Literal["opencode", "llm"] = "llm"
+    executor: Literal["opencode", "llm", "omp"] = "llm"
     independent: bool = False
 
     @field_validator("model")
@@ -102,9 +102,18 @@ class OpenCodeConfig(BaseModel):
     model_map: dict[str, str] = Field(default_factory=dict)
 
 
+class OmpConfig(BaseModel):
+    auto_approve: bool = True        # approve-flag when the omp build offers one
+    # LiteLLM model id -> omp model id, when the two spell a model differently.
+    # omp reads its own providers from ~/.omp/agent/models.yml; unmapped ids
+    # are passed through as-is.
+    model_map: dict[str, str] = Field(default_factory=dict)
+
+
 class ModelRegistry(BaseModel):
     defaults: Defaults = Field(default_factory=Defaults)
     opencode: OpenCodeConfig = Field(default_factory=OpenCodeConfig)
+    omp: OmpConfig = Field(default_factory=OmpConfig)
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     agents: dict[str, AgentConfig] = Field(default_factory=dict)
     developer_routing: dict[str, str] = Field(default_factory=dict)
@@ -190,6 +199,7 @@ class Settings(BaseModel):
         default_factory=lambda: Path(os.getenv("AI_DEV_TEAM_CONFIG", str(DEFAULT_CONFIG)))
     )
     opencode_bin: str = Field(default_factory=lambda: os.getenv("OPENCODE_BIN", "opencode"))
+    omp_bin: str = Field(default_factory=lambda: os.getenv("OMP_BIN", "omp"))
     command_timeout_seconds: int = 1800
     default_branch: str = "main"
 
@@ -224,6 +234,10 @@ class Settings(BaseModel):
                 problems.append(msg)
         if shutil.which(self.opencode_bin) is None:
             problems.append(f"OpenCode binary '{self.opencode_bin}' not found on PATH")
+        omp_users = [a.id for a in reg.by_role(AgentRole.DEVELOPER) if a.executor == "omp"]
+        if omp_users and shutil.which(self.omp_bin) is None:
+            problems.append(f"omp binary '{self.omp_bin}' not found on PATH "
+                            f"(needed by {', '.join(omp_users)})")
         if not reg.by_role(AgentRole.DEVELOPER):
             problems.append("no DEVELOPER configured: nobody is assigned to write code")
         return problems

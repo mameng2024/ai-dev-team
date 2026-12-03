@@ -196,8 +196,9 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 from .config import Settings
                 from .executors.registry import list_executors
 
+                _st = Settings.load()
                 return self._send(200, {"executors": list_executors(
-                    Settings.load().opencode_bin)})
+                    _st.opencode_bin, _st.omp_bin)})
             if route == "/api/opencode-config":
                 from .config_service import load_raw, opencode_config_status
 
