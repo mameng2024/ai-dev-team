@@ -22,7 +22,7 @@ main { max-width: 1360px; margin: 0 auto; padding: 16px 20px 72px;
 @keyframes navflash { 0%, 55% { outline: 2px solid var(--accent); outline-offset: 3px; } 100% { outline: 2px solid transparent; outline-offset: 3px; } }
 h2 { font-size: var(--text-md); margin: 22px 0 10px; }
 
-.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg, 10px); padding: 14px 16px; margin-bottom: 12px; }
+.card { margin-bottom: 12px; } /* visuals in ui.css */
 .compare-card { padding: 10px 14px; overflow-x: auto; }
 .compare-card table { font-size: var(--text-base); }
 .compare-card tr.click { cursor: pointer; }
