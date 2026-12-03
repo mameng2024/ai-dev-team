@@ -16,37 +16,51 @@ providers:
     api_key_env: AGNES_API_KEY
     api_base: https://apihub.agnes-ai.com/v1
     max_concurrency: 3
+  9router:
+    # Local OpenAI-compatible router (http://127.0.0.1:20128/v1). Model IDs carry a
+    # router-internal prefix ("cbai/..."), so the LiteLLM route is openai and the model
+    # part is passed through unchanged.
+    api_key_env: NINEROUTER_API_KEY
+    api_base: http://127.0.0.1:20128/v1
+    litellm_provider: openai
+    # The router requires its own namespace, and it lives on loopback: both the model
+    # prefix and the proxy bypass are part of addressing this provider.
+    model_prefix: "cbai/"
+    no_proxy: true
+    max_concurrency: 3
 agents:
   manager:
     role: MANAGER
-    provider: agnes
-    model: agnes/agnes-2.5-flash
+    # Deliberately a different model from the Reviewer: the registry rejects a Manager
+    # and Reviewer that share one provider+model, because the check would be self-review.
+    provider: 9router
+    model: 9router/glm-5.1
     reasoning: high
     fallbacks: []
   architect:
     role: ARCHITECT
-    provider: agnes
-    model: agnes/agnes-3.0-flash
+    provider: 9router
+    model: 9router/deepseek-v4.1-flash
     reasoning: high
     fallbacks: []
   developer-a:
     role: DEVELOPER
-    provider: agnes
-    model: agnes/agnes-3.0-flash
+    provider: 9router
+    model: 9router/deepseek-v4.1-flash
     reasoning: high
     fallbacks: []
     executor: opencode
   developer-b:
     role: DEVELOPER
-    provider: agnes
-    model: agnes/agnes-3.0-flash
+    provider: 9router
+    model: 9router/deepseek-v4.1-flash
     reasoning: high
     fallbacks: []
     executor: opencode
   reviewer:
     role: REVIEWER
-    provider: agnes
-    model: agnes/agnes-3.0-flash
+    provider: 9router
+    model: 9router/deepseek-v4.1-flash
     reasoning: high
     fallbacks: []
     independent: true

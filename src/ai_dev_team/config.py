@@ -30,6 +30,12 @@ class ProviderConfig(BaseModel):
     # Where to create a key; shown when the key is missing.
     key_url: str | None = None
     max_concurrency: int | None = Field(default=None, ge=1)
+    # Set for endpoints on the local machine: the system proxy (macOS HTTPProxy) applies
+    # to 127.0.0.1 too unless it is excluded, and a proxied loopback call just times out.
+    no_proxy: bool = False
+    # Prepended to the model id after the route is stripped. A router may require its own
+    # namespace ("cbai/deepseek-v4.1-flash" while the agent says "9router/deepseek-...").
+    model_prefix: str = ""
 
     def litellm_model(self, model: str) -> str:
         route = self.litellm_provider
@@ -44,7 +50,8 @@ class ProviderConfig(BaseModel):
                 route = "openai"
         if not route:
             return model
-        return f"{route}/{model.split('/', 1)[1]}"
+        rest = model.split('/', 1)[1]
+        return f"{route}/{self.model_prefix}{rest}"
 
     def api_key(self) -> str | None:
         from .secrets import get_secret

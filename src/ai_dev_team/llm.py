@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from typing import Protocol, TypeVar
@@ -19,6 +20,24 @@ log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 REASONING_EFFORT = {"low": "low", "medium": "medium", "high": "high"}
+
+
+def _proxy_kwargs(provider) -> dict:
+    """Keep a local endpoint off the system proxy, if its provider asks for that.
+
+    macOS applies HTTPProxy/HTTPSProxy to every host, 127.0.0.1 included, so a request to
+    a router on loopback is sent to the proxy and times out. httpx reads NO_PROXY from the
+    environment, so setting it here (before the request) is what actually bypasses the
+    proxy for these hosts.
+    """
+    if provider is None or not getattr(provider, "no_proxy", False):
+        return {}
+    hosts = {"127.0.0.1", "localhost", "::1"}
+    current = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    merged = ",".join(sorted(hosts | {h.strip() for h in current.split(",") if h.strip()}))
+    os.environ["NO_PROXY"] = merged
+    os.environ["no_proxy"] = merged
+    return {}
 
 
 class LLMError(RuntimeError):
@@ -112,6 +131,7 @@ class LiteLLMClient:
             reasoning_effort=REASONING_EFFORT.get(reasoning),
             drop_params=True,  # providers that don't support a param simply ignore it
             **kwargs,
+            **_proxy_kwargs(provider),
         )
         text = resp.choices[0].message.content or ""
         usage = getattr(resp, "usage", None)
