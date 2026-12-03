@@ -14,7 +14,10 @@ Read-only and cheap (a few indexed queries), so the page can poll it every ~1.5 
   while nobody was watching still shows where the flow got to. All of it is derived
   from the database on every poll — nothing is kept in the page.
 
-All Developer agents (developer-a, developer-b, ...) collapse into one ``developer`` block.
+All Developer agents (developer-a, developer-b, ...) collapse into one ``developer``
+role block for edges and the overview strip, and are additionally listed one by one
+in ``developers`` (configured roster enriched with live state) so the page can draw
+one box per Developer.
 """
 from __future__ import annotations
 
@@ -99,6 +102,7 @@ def empty_flow(note: str | None = None) -> dict:
            "edges": [{"from": f, "to": t, "label": lbl, "active": False, "last_at": None,
                       "age_s": None} for f, t, lbl in EDGES]}
     out["roles"]["developer"].update(count=0, active=[])
+    out["developers"] = []
     if note:
         out["note"] = note
     return out
@@ -107,9 +111,12 @@ def empty_flow(note: str | None = None) -> dict:
 def flow_state(db_path: Path | str | None, project_id: str | None = None,
                role_map: dict[str, str] | None = None,
                configured: dict[str, str] | None = None,
+               developers: list[dict] | None = None,
                window_s: int = WINDOW_S) -> dict:
     """role_map: agent id -> role (from the model config); configured: role -> model,
-    shown for a role that has not called a model yet."""
+    shown for a role that has not called a model yet; developers: the configured
+    Developer roster ({id, name, provider, model, executor}), enriched in-place
+    below with live thinking / last_done state per Developer."""
     role_map = {k.lower(): v for k, v in (role_map or {}).items()}
     out = empty_flow()
     out["window_s"] = window_s
@@ -117,6 +124,17 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
     for r, m in (configured or {}).items():
         if r in roles:
             roles[r]["model"] = m
+    roster = developers
+    if roster is None:
+        roster = [{"id": aid, "name": "", "provider": "", "model": None,
+                   "executor": ""} for aid, r in role_map.items() if r == "developer"]
+    devs_out = [{"id": d["id"], "name": d.get("name") or "",
+                 "provider": d.get("provider") or "",
+                 "model": d.get("model"), "executor": d.get("executor") or "",
+                 "thinking": False, "task_id": None, "task_title": None,
+                 "since": None, "elapsed_s": None, "last_done": None}
+                for d in roster]
+    out["developers"] = devs_out
     if db_path is None or not Path(db_path).exists():
         out["note"] = "database not initialised"
         return out
@@ -170,6 +188,47 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
                             task_id=c["task_id"], task_title=c["task_title"],
                             since=info["since"], elapsed_s=info["elapsed_s"])
     roles["developer"].update(count=len(devs), active=devs)
+
+    # Per-Developer enrichment: attribute calls by exact agent id (the value
+    # model_calls.role carries). With a single configured Developer, every
+    # developer call belongs to it.
+    by_id = {d["id"].lower(): d for d in devs_out}
+    sole = devs_out[0] if len(devs_out) == 1 else None
+
+    def owner(c):
+        d = by_id.get((c["role"] or "").lower())
+        if d is not None:
+            return d
+        if sole is not None and role_of(c["role"], c["kind"], role_map) == "developer":
+            return sole
+        return None
+
+    for c in recent:  # newest first: the first hit per Developer wins
+        d = owner(c)
+        if d is None:
+            continue
+        if d["last_done"] is None and c["finished_at"]:
+            d["last_done"] = {
+                "status": c["status"], "model": c["model"],
+                "task_id": c["task_id"], "task_title": c["task_title"],
+                "finished_at": _iso(c["finished_at"]),
+                "age_s": (None if c["finished_age_s"] is None
+                          else max(0, int(c["finished_age_s"]))),
+                "duration_ms": c["duration_ms"],
+            }
+        if not d.get("_used_model") and c["model"]:
+            d["model"] = c["model"]
+            d["_used_model"] = True
+    for c in running:  # oldest first
+        if c["age_s"] > stale.get(c["kind"], 900):
+            continue
+        d = owner(c)
+        if d is not None and not d["thinking"]:
+            d.update(thinking=True, model=c["model"] or d["model"],
+                     task_id=c["task_id"], task_title=c["task_title"],
+                     since=_iso(c["created_at"]), elapsed_s=max(0, int(c["age_s"])))
+    for d in devs_out:
+        d.pop("_used_model", None)
 
     # Manager acceptance: busy from ACCEPTANCE_STARTED to ACCEPTANCE_ENDED, including
     # the test and contract checks that run before its model call.

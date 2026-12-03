@@ -273,8 +273,10 @@ def test_flow_api(tmp_path, repo):
         # The page ships markup + CSS + JS as separate assets (styles/scripts split).
         assets = page + fetch("/app.css") + fetch("/app.js")
         assert "团队协作" in page and 'id="flow"' in page and "/api/flow" in assets
-        for role in ("ag-manager", "ag-architect", "ag-developer", "ag-reviewer"):
+        for role in ("ag-manager", "ag-architect", "ag-reviewer"):
             assert f'id="{role}"' in page
+        # Developer boxes are rendered per configured Developer into #devCol.
+        assert 'id="devCol"' in page and "renderDevelopers" in assets
         assert "prefers-reduced-motion" in assets
     finally:
         srv.shutdown()
@@ -300,6 +302,35 @@ def test_review_placeholder_while_reviewer_process_runs(repo, config_path):
     pipe._end_live(cid, "RuntimeError: review worker failed")
     [row] = repo.model_calls("p1")
     assert row["status"] == "ERROR" and "review worker failed" in row["output_preview"]
+
+
+def test_developers_roster_is_enriched_per_agent(repo):
+    task(repo, "p1:T1")
+    repo.start_call(role="developer-a", kind="opencode", model="m-a",
+                    project_id="p1", task_id="p1:T1", input_text="IN")
+    repo.record_call(role="developer-b", kind="opencode", model="m-b", status="OK",
+                     project_id="p1", task_id="p1:T1", input_text="", output_text="OUT",
+                     duration_ms=5000)
+    roster = [{"id": "developer-a", "name": "阿强", "provider": "p9",
+               "model": "p9/cfg-a", "executor": "opencode"},
+              {"id": "developer-b", "name": "", "provider": "p9",
+               "model": "p9/cfg-b", "executor": "opencode"},
+              {"id": "developer-c", "name": "", "provider": "p9",
+               "model": "p9/cfg-c", "executor": "llm"}]
+    f = flow_state(repo.db.path, "p1", developers=roster)
+    devs = {d["id"]: d for d in f["developers"]}
+    assert devs["developer-a"]["thinking"] is True
+    assert devs["developer-a"]["model"] == "m-a"
+    assert devs["developer-a"]["task_id"] == "p1:T1"
+    assert devs["developer-b"]["thinking"] is False
+    assert devs["developer-b"]["last_done"]["status"] == "OK"
+    assert devs["developer-b"]["model"] == "m-b"  # last used wins over configured
+    assert devs["developer-c"]["thinking"] is False
+    assert devs["developer-c"]["last_done"] is None
+    assert devs["developer-c"]["model"] == "p9/cfg-c"  # configured label kept
+    # The role aggregate still works as before.
+    assert f["roles"]["developer"]["thinking"] is True
+    assert f["roles"]["developer"]["count"] == 1
 
 
 def test_manager_is_busy_for_the_whole_acceptance(repo):

@@ -208,9 +208,12 @@ textarea { min-height: 96px; resize: vertical; }
   .flow { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 48px; row-gap: 16px; padding: 26px 2px 26px; }
   #ag-manager { order: 1; }
   #ag-architect { order: 2; }
-  #ag-developer { order: 3; }
+  #devCol { order: 3; }
   #ag-reviewer { order: 4; }
 }
+.devcol { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.devcol .agent { flex: none; }
+.devcol .agent .name .devid { font-weight: 400; color: var(--mute); font-size: var(--text-xs); }
 @container (max-width: 340px) { .flowlegend { display: none; } }
 .flow svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }
 

@@ -446,70 +446,116 @@ function relAgo(iso){
   return new Date(iso).toLocaleDateString("zh-CN",{month:"numeric", day:"numeric"});
 }
 function shortModel(m){ return (m||"").replace(/^openrouter\//,""); }
+function paintLastDone(box, info){
+  const ld = box.querySelector(".lastdone");
+  if(!ld) return;
+  const done = info.last_done;
+  if(done && !info.thinking){
+    const when = new Date(done.finished_at).toLocaleTimeString("zh-CN",{hour12:false, hour:"2-digit", minute:"2-digit"});
+    const what = done.task_title || (done.task_id ? "任务 " + done.task_id.split(":").pop() : "");
+    const dur = done.duration_ms != null ? flowSecs(Math.round(done.duration_ms/1000)) : "";
+    ld.textContent = `上次 ${when}${what ? " · " + what : ""}${dur ? " · 用时 " + dur : ""}`;
+    ld.title = ld.textContent;
+  } else { ld.textContent = ""; ld.title = ""; }
+}
 function renderAgents(d){
-  const curProj = ov?.projects?.find(x=>x.id===current);
-  const hasBlocked = ((curProj?.counts?.BLOCKED||0) + (curProj?.counts?.FAILED||0)) > 0;
-  for(const r of ["manager","architect","developer","reviewer"]){
+  for(const r of ["manager","architect","reviewer"]){
     const info = d.roles[r] || {}, box = $("ag-"+r);
-    const isBlocked = r==="developer" && hasBlocked && !info.thinking;
-    const isDone = !info.thinking && !isBlocked && !!info.last_done;
+    if(!box) continue;
     box.classList.toggle("thinking", !!info.thinking);
-    box.classList.toggle("blocked", isBlocked);
-    box.classList.toggle("done", isDone);
-    let state = info.thinking ? `思考中 ${flowSecs(info.elapsed_s)}`
-      : isBlocked ? "存在阻塞任务"
-      : isDone ? (info.last_done.status === "OK" ? "✓ 已完成" : "上次未成功")
+    box.classList.toggle("blocked", false);
+    box.classList.toggle("done", !info.thinking && !!info.last_done);
+    const state = info.thinking ? `思考中 ${flowSecs(info.elapsed_s)}`
+      : info.last_done ? (info.last_done.status === "OK" ? "✓ 已完成" : "上次未成功")
       : "尚未开始";
-    if(r==="developer" && info.count>1) state = `${info.count} 个在开发`;
     const st = box.querySelector(".state"); st.textContent = state; st.title = state;
     const t = box.querySelector(".task");
     t.textContent = info.thinking ? (info.activity || info.task_title || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中"))) : "当前没有任务";
     t.title = t.textContent;
-    const ld = box.querySelector(".lastdone");
-    if(ld){
-      const done = info.last_done;
-      if(done && !info.thinking){
-        const when = new Date(done.finished_at).toLocaleTimeString("zh-CN",{hour12:false, hour:"2-digit", minute:"2-digit"});
-        const what = done.task_title || (done.task_id ? "任务 " + done.task_id.split(":").pop() : "");
-        const dur = done.duration_ms != null ? flowSecs(Math.round(done.duration_ms/1000)) : "";
-        ld.textContent = `上次 ${when}${what ? " · " + what : ""}${dur ? " · 用时 " + dur : ""}`;
-        ld.title = ld.textContent;
-      } else { ld.textContent = ""; ld.title = ""; }
-    }
-    if(r==="developer"){
-      const b = box.querySelector(".badges"); b.innerHTML = "";
-      for(const a of info.active||[]) b.append(el("span",{title:(a.model||"")+(a.task_title?" · "+a.task_title:(a.task_id?" · "+a.task_id:""))}, `${a.id}${a.task_title?" · "+a.task_title:(a.task_id?" · "+a.task_id.split(":").pop():"")}`));
-    }
+    paintLastDone(box, info);
+  }
+  renderDevelopers(d);
+}
+let devSig = "";
+function renderDevelopers(d){
+  const col = $("devCol"); if(!col) return;
+  let roster = d.developers || [];
+  if(!roster.length){  // older payload: fall back to the aggregate developer role
+    const info = (d.roles || {}).developer || {};
+    roster = [{id:"developer", name:"", model:info.model, executor:"",
+               thinking:info.thinking, task_id:info.task_id, task_title:info.task_title,
+               elapsed_s:info.elapsed_s, last_done:info.last_done}];
+  }
+  const sig = roster.map(x=>x.id).join(",");
+  if(sig !== devSig){
+    devSig = sig;
+    col.replaceChildren(...roster.map(dev => {
+      const box = el("div",{class:"agent dev", id:"ag-"+dev.id});
+      box.append(el("div",{class:"body"},
+        el("div",{class:"name"}), el("div",{class:"state"}),
+        el("div",{class:"meta mono model"}), el("div",{class:"meta task"}),
+        el("div",{class:"meta lastdone"})));
+      return box;
+    }));
+  }
+  for(const dev of roster){
+    const box = $("ag-"+dev.id); if(!box) continue;
+    box.classList.toggle("thinking", !!dev.thinking);
+    box.classList.toggle("done", !dev.thinking && !!dev.last_done);
+    const name = box.querySelector(".name");
+    name.replaceChildren(document.createTextNode(dev.name || dev.id),
+      el("small",{},"Developer"),
+      ...(dev.name ? [el("span",{class:"devid"}, dev.id)] : []));
+    name.title = dev.id;
+    const st = box.querySelector(".state");
+    const state = dev.thinking ? `执行中 ${flowSecs(dev.elapsed_s)}`
+      : dev.last_done ? (dev.last_done.status === "OK" ? "✓ 已完成" : "上次未成功") : "尚未开始";
+    st.textContent = state; st.title = state;
+    const m = box.querySelector(".model");
+    m.textContent = shortModel(dev.model || "") + (dev.executor && dev.executor !== "llm" ? " · " + dev.executor : "");
+    m.title = (dev.model || "") + (dev.provider ? " · " + dev.provider : "");
+    const t = box.querySelector(".task");
+    t.textContent = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "当前没有任务";
+    t.title = t.textContent;
+    paintLastDone(box, dev);
   }
 }
-// Line endpoints between the four blocks (4-col horizontal or 2x2 fallback).
-function edgePoints(from, to, flow){
+// Line geometry between two boxes. kind: "fwd" (flow direction), "back"
+// (reviewer -> developer, routed along the bottom), "return" (reviewer ->
+// manager, routed along the top). Handles the wide 4-column layout and the
+// narrow 2x2 fallback, including the stacked Developer column.
+function edgeGeom(fromId, toId, kind, flow){
   const fr = flow.getBoundingClientRect();
-  const R = id => { const b=$("ag-"+id).getBoundingClientRect();
-    return {l:b.left-fr.left, r:b.right-fr.left, t:b.top-fr.top, b:b.bottom-fr.top, cx:(b.left+b.right)/2-fr.left, cy:(b.top+b.bottom)/2-fr.top}; };
-  const a = R(from), z = R(to), pad = 5;
-  const k = from+">"+to;
-  const horizontal = Math.abs(R("manager").cy - R("developer").cy) < 20;
-  if(horizontal){
-    if(k==="manager>architect" || k==="architect>developer" || k==="developer>reviewer"){
-      return {d:`M${a.r+pad},${a.cy} L${z.l-pad},${z.cy}`, lx:(a.r+z.l)/2, ly:a.cy-8, anchor:"middle"};
-    }
-    if(k==="reviewer>developer"){
-      const y1=a.b+2, x1=a.cx-10, x2=z.cx+10, cy=Math.max(a.b,z.b)+22;
-      return {d:`M${x1},${y1} Q${(x1+x2)/2},${cy} ${x2},${z.b+2}`, lx:(x1+x2)/2, ly:cy+2, anchor:"middle"};
-    }
-    if(k==="reviewer>manager"){
-      const y1=a.t-2, x1=a.cx, x2=z.cx, cy=Math.min(a.t,z.t)-22;
-      return {d:`M${x1},${y1} Q${(x1+x2)/2},${cy} ${x2},${z.t-2}`, lx:(x1+x2)/2, ly:cy+4, anchor:"middle"};
-    }
-    return null;
+  const R = id => { const b = $(id).getBoundingClientRect();
+    return {l:b.left-fr.left, r:b.right-fr.left, t:b.top-fr.top, b:b.bottom-fr.top,
+            cx:(b.left+b.right)/2-fr.left, cy:(b.top+b.bottom)/2-fr.top}; };
+  const a = R(fromId), z = R(toId), pad = 5;
+  const wide = Math.abs(R("ag-manager").cy - R("ag-reviewer").cy) < 20;
+  if(kind === "back"){
+    const y = Math.max(a.b, z.b) + 22, x1 = a.cx - 10, x2 = z.cx + 10;
+    return {d:`M${x1},${a.b+2} Q${(x1+x2)/2},${y} ${x2},${z.b+2}`, lx:(x1+x2)/2, ly:y+2, anchor:"middle"};
   }
-  if(k==="manager>architect") return {d:`M${a.r+pad},${a.cy} L${z.l-pad},${z.cy}`, lx:(a.r+z.l)/2, ly:a.cy-8, anchor:"middle"};
-  if(k==="architect>developer") return {d:`M${a.cx},${a.b+pad} L${z.cx},${z.t-pad}`, lx:a.cx-10, ly:(a.b+z.t)/2+4, anchor:"end", hideNarrow:true};
-  if(k==="developer>reviewer") return {d:`M${a.l-pad},${a.cy-9} L${z.r+pad},${z.cy-9}`, lx:(a.l+z.r)/2, ly:a.cy-17, anchor:"middle"};
-  if(k==="reviewer>developer") return {d:`M${a.r+pad},${a.cy+9} L${z.l-pad},${z.cy+9}`, lx:(a.r+z.l)/2, ly:a.cy+25, anchor:"middle"};
-  if(k==="reviewer>manager") return {d:`M${a.cx},${a.t-pad} L${z.cx},${z.b+pad}`, lx:a.cx+10, ly:(a.t+z.b)/2+4, anchor:"start", hideNarrow:true};
-  return null;
+  if(kind === "return"){
+    if(wide){
+      const y = Math.min(a.t, z.t) - 22;
+      return {d:`M${a.cx},${a.t-2} Q${(a.cx+z.cx)/2},${y} ${z.cx},${z.t-2}`, lx:(a.cx+z.cx)/2, ly:y+4, anchor:"middle"};
+    }
+    const midY = (a.t + z.b) / 2;
+    return {d:`M${a.cx},${a.t-pad} L${a.cx},${midY} L${z.cx},${midY} L${z.cx},${z.b+pad}`,
+            lx:z.cx+10, ly:midY+4, anchor:"start", hideNarrow:true};
+  }
+  if(Math.abs(a.cy - z.cy) < 24)
+    return {d:`M${a.r+pad},${a.cy} L${z.l-pad},${z.cy}`, lx:(a.r+z.l)/2, ly:a.cy-8, anchor:"middle"};
+  if(Math.abs(a.cx - z.cx) < 30)
+    return {d:`M${a.cx},${a.b+pad} L${z.cx},${z.t-pad}`, lx:a.cx-10, ly:(a.b+z.t)/2+4, anchor:"end", hideNarrow:true};
+  if(wide || z.l >= a.r - 4){
+    const midX = (a.r + z.l) / 2;
+    return {d:`M${a.r+pad},${a.cy} L${midX},${a.cy} L${midX},${z.cy} L${z.l-pad},${z.cy}`,
+            lx:midX, ly:Math.min(a.cy, z.cy)-8, anchor:"middle"};
+  }
+  const midY = (a.b + z.t) / 2;
+  return {d:`M${a.cx},${a.b+pad} L${a.cx},${midY} L${z.cx},${midY} L${z.cx},${z.t-pad}`,
+          lx:a.cx-10, ly:midY+4, anchor:"end", hideNarrow:true};
 }
 function renderEdges(d){
   const flow = $("flow"), g = $("flowEdges"), defs = $("flowSvg").querySelector("defs");
@@ -517,26 +563,42 @@ function renderEdges(d){
   g.innerHTML = ""; defs.innerHTML = "";
   const NS = "http://www.w3.org/2000/svg";
   const mk = (tag, attrs) => { const e=document.createElementNS(NS, tag); for(const [k,v] of Object.entries(attrs)) e.setAttribute(k,v); return e; };
+  const devs = (d.developers && d.developers.length) ? d.developers : [{id:"developer", thinking:false}];
+  const elId = role => role === "developer" ? null : "ag-"+role;
   for(const e of d.edges){
-    const p = edgePoints(e.from, e.to, flow); if(!p) continue;
-    const k = e.from+">"+e.to, color = e.active ? (EDGE_COLOR[k]||"#2f5bea") : "var(--line-strong, #c9c9c4)";
-    const id = "arrow-"+e.from+"-"+e.to;
-    const marker = mk("marker",{id, viewBox:"0 0 10 10", refX:"6", refY:"5", markerWidth:"3.2", markerHeight:"3.2", orient:"auto-start-reverse"});
-    marker.append(mk("path",{d:"M0,0 L10,5 L0,10 z", fill:color})); defs.append(marker);
-    const line = mk("path",{d:p.d, class:"edge"+(e.active?" on":""), "marker-end":`url(#${id})`, "data-edge":k});
-    line.style.stroke = color;
-    const title = mk("title",{}); title.textContent = `${e.label}${e.last_at?" · 上次 "+new Date(e.last_at).toLocaleTimeString():""}`; line.append(title);
-    g.append(line);
-    if(p.hideNarrow && flow.offsetWidth < 320) continue;
-    const txt = mk("text",{x:p.lx, y:p.ly, "text-anchor":p.anchor, class:"elabel"+(e.active?" on":"")});
-    if(e.active) txt.style.fill = color;
-    txt.textContent = e.label;
-    if(!e.active && e.last_at){  // keep the last handoff time visible after the glow fades
-      const ts = mk("tspan",{class:"etime", dx:"4"});
-      ts.textContent = relAgo(e.last_at);
-      txt.append(ts);
+    const rk = e.from+">"+e.to;
+    const kind = rk === "reviewer>developer" ? "back" : rk === "reviewer>manager" ? "return" : "fwd";
+    let pairs;
+    if(e.from === "developer") pairs = devs.map(x => ["ag-"+x.id, elId(e.to), x]);
+    else if(e.to === "developer") pairs = devs.map(x => [elId(e.from), "ag-"+x.id, x]);
+    else pairs = [[elId(e.from), elId(e.to), null]];
+    let labelled = false;
+    for(const [fid, tid, dev] of pairs){
+      if(!$(fid) || !$(tid)) continue;
+      let active = e.active;
+      if(dev && e.to === "developer" && dev.thinking) active = true;
+      const geo = edgeGeom(fid, tid, kind, flow); if(!geo) continue;
+      const color = active ? (EDGE_COLOR[rk]||"#2f5bea") : "var(--line-strong, #c9c9c4)";
+      const mid = "arrow-"+fid+"-"+tid;
+      const marker = mk("marker",{id:mid, viewBox:"0 0 10 10", refX:"6", refY:"5", markerWidth:"3.2", markerHeight:"3.2", orient:"auto-start-reverse"});
+      marker.append(mk("path",{d:"M0,0 L10,5 L0,10 z", fill:color})); defs.append(marker);
+      const line = mk("path",{d:geo.d, class:"edge"+(active?" on":""), "marker-end":`url(#${mid})`, "data-edge":rk});
+      line.style.stroke = color;
+      const title = mk("title",{}); title.textContent = `${e.label}${e.last_at?" · 上次 "+new Date(e.last_at).toLocaleTimeString():""}`; line.append(title);
+      g.append(line);
+      if(labelled) continue;
+      if(geo.hideNarrow && flow.offsetWidth < 320) continue;
+      labelled = true;
+      const txt = mk("text",{x:geo.lx, y:geo.ly, "text-anchor":geo.anchor, class:"elabel"+(e.active?" on":"")});
+      if(e.active) txt.style.fill = EDGE_COLOR[rk]||"#2f5bea";
+      txt.textContent = e.label;
+      if(!e.active && e.last_at){  // keep the last handoff time visible after the glow fades
+        const ts = mk("tspan",{class:"etime", dx:"4"});
+        ts.textContent = relAgo(e.last_at);
+        txt.append(ts);
+      }
+      g.append(txt);
     }
-    g.append(txt);
   }
 }
 function renderFlow(d){ if(!d) return; flowData = d; renderAgents(d); renderEdges(d); }

@@ -298,16 +298,22 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
             from .flow import flow_state
             role_map: dict[str, str] = {}
             configured: dict[str, str] = {}
+            roster: list[dict] = []
             try:
                 reg = ModelRegistry.load(config_path)
                 for a in reg.agents.values():
                     role = a.role.value.lower()
                     role_map[a.id] = role
                     configured.setdefault(role, a.model)
+                    if role == "developer":
+                        roster.append({"id": a.id, "name": a.name,
+                                       "provider": a.provider, "model": a.model,
+                                       "executor": a.executor})
             except Exception:  # noqa: BLE001 - a broken config only loses the model labels
-                role_map, configured = {}, {}
+                role_map, configured, roster = {}, {}, []
             return self._send(200, flow_state(db_path, (q.get("project") or [None])[0] or None,
-                                              role_map=role_map, configured=configured))
+                                              role_map=role_map, configured=configured,
+                                              developers=roster))
 
         def _calls(self, route: str, q: dict):
             """Model call log: list (no full texts) or one call with its input and output."""
