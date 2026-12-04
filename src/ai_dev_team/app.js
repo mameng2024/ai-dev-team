@@ -68,28 +68,39 @@ function readiness(tasks){
   const byId = new Map(tasks.map(t => [t.id, t]));
   const total = tasks.length;
   const done = tasks.filter(t => t.status === "COMPLETED");
-  const merged = tasks.filter(t => t.merge_sha);
+  // Verification tasks (run the tests, confirm no breakage) finish with no
+  // diff, no merge and no review by design. Counting them as unmerged or
+  // unreviewed would block approval of every plan that ends with one.
+  const noCode = t => t.status === "COMPLETED" && !t.merge_sha && !t.diff;
+  const code = tasks.filter(t => !noCode(t));
   lines.push([done.length === total && total > 0, `任务完成 ${done.length}/${total}`]);
   if(done.length < total) blockers.push(`还有 ${total - done.length} 个任务未完成`);
-  lines.push([merged.length === total && total > 0, `已合并 ${merged.length}/${total}`]);
-  if(merged.length < total) blockers.push(`还有 ${total - merged.length} 个任务未合并`);
+  const merged = code.filter(t => t.merge_sha);
+  if(!code.length) lines.push([true, "无代码任务需要合并"]);
+  else {
+    lines.push([merged.length === code.length, `已合并 ${merged.length}/${code.length}`]);
+    if(merged.length < code.length) blockers.push(`还有 ${code.length - merged.length} 个任务未合并`);
+  }
   let worst = null, unreviewed = 0;
-  for(const t of tasks){
+  for(const t of code){
     const rv = (t.last_review || "").trim();
     if(!rv){ unreviewed++; continue; }
     const m = rv.match(/(\d+)/);
     if(rv.startsWith("PASS") && m) worst = worst == null ? +m[1] : Math.min(worst, +m[1]);
     else if(!rv.startsWith("PASS")) blockers.push(`${t.id.split(":").pop()} 审核未通过（${rv}）`);
   }
-  lines.push([unreviewed === 0 && total > 0,
-    unreviewed ? `${unreviewed} 个任务尚无审核记录` : `审核全部通过${worst != null ? "，最低分 " + worst : ""}`]);
-  if(unreviewed) blockers.push(`${unreviewed} 个任务尚无审核记录`);
+  if(!code.length) lines.push([true, "无代码任务需要审核"]);
+  else {
+    lines.push([unreviewed === 0,
+      unreviewed ? `${unreviewed} 个任务尚无审核记录` : `审核全部通过${worst != null ? "，最低分 " + worst : ""}`]);
+    if(unreviewed) blockers.push(`${unreviewed} 个任务尚无审核记录`);
+  }
   const depWait = [];
   for(const t of tasks){
     if(t.status === "COMPLETED") continue;
     for(const dep of (t.depends_on || "").split(",").map(x => x.trim()).filter(Boolean)){
       const dt = byId.get(dep);
-      if(dt && !dt.merge_sha)
+      if(dt && !dt.merge_sha && !noCode(dt))
         depWait.push(`${t.id.split(":").pop()} 等 ${dep.split(":").pop()} 合并`);
     }
   }
@@ -147,7 +158,7 @@ function renderIssues(){
             const {lines, blockers} = readiness(tasks);
             const list = el("div",{class:"ready-list"});
             for(const [ok, txt] of lines)
-              list.append(el("div",{class:"ready-line"}, el("span",{class: ok ? "c-ok" : "c-err"}, ok ? "✓" : "✗"), txt));
+              list.append(el("div",{class:"ready-line"}, el("span",{class: ok ? "c-ok" : "c-warn"}, ok ? "✓" : "○"), txt));
             detail.append(list);
             if(blockers.length)
               detail.append(el("div",{class:"hint",style:"color:var(--warn)"},"未就绪：" + blockers.join("；")));
@@ -527,6 +538,7 @@ function renderDetail(){
   const c = p.counts||{};
   const planned = (p.total||0) > 0;
   const devDisabled = running || !planned;
+  const allDone = planned && (p.total || 0) > 0 && (c.COMPLETED || 0) >= (p.total || 0);
   if(draftState){
     const d = draftState;
     const panel = el("div",{class:"card draft-card"});
@@ -563,18 +575,20 @@ function renderDetail(){
   const integ = p.integration, acc = p.acceptance || {};
   const s1Card = foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 需求"), req,
     el("div",{class:"row",style:"margin-top:10px"},
-      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿"))), "s1", !!planned);
+      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿")),
+    allDone ? el("div",{class:"hint",style:"margin-top:6px"},"上一计划的任务已全部完成，可以写新需求了。") : ""), "s1", !!planned);
   $("step1").replaceChildren(s1Card);
 
   // Only the primary action is always shown; the repair actions appear when
   // the state they fix actually exists (merge queue non-empty, tasks left
   // mid-flight with nothing running, blocked tasks).
-  const devBtns = [el("button",{class:"btn primary",disabled:devDisabled?"":null,onclick:()=>start("run",{project:p.id,mode:"opencode"})},"开始正式开发")];
+  const devBtns = [el("button",{class:"btn" + (allDone ? "" : " primary"),disabled:devDisabled?"":null,onclick:()=>start("run",{project:p.id,mode:"opencode"})},"开始正式开发")];
   if(c.MERGE_QUEUED) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"));
   if(!running && ((c.ASSIGNED||0) + (c.RUNNING||0)) > 0) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("recover")},"恢复中断任务"));
   if(c.BLOCKED) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>{ if(confirm("把最新计划里阻塞的任务重新排队？旧计划的任务不受影响。")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务"));
   stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"② 开发", planned?"":lockBadge()),
     el("div",{class:"row"}, ...devBtns),
+    allDone ? el("div",{style:"margin-top:8px"}, el("span",{class:"mergechip done"},"✓ 本轮任务已全部完成")) : "",
     (ov.concurrency || ov.process_probe === false) ? el("div",{class:"hint"},
       (ov.concurrency ? `有效并发 ${ov.concurrency.effective}（配置 ${ov.concurrency.configured}，Developer ${ov.concurrency.developers}${ov.concurrency.provider_limit!=null?`，提供商限制 ${ov.concurrency.provider_limit}`:""}）` : "")
       + (ov.process_probe === false ? "系统进程探测不可用：中断的租约只会在到期后恢复。" : "")) : ""), "s2", false));
@@ -745,9 +759,12 @@ function slimAcceptance(p, acc){
     card.append(el("div",{class:"row",style:"margin-top:8px"},
       el("button",{class:"btn primary",onclick:()=>showTab("issues")},"去验收 →"),
       el("span",{class:"hint"},"就绪清单、验收报告和决定都在问题页的队列里")));
-  else if(acc.status === "NEEDS_MANAGER_CHECK" || acc.status === "NO_PLAN")
-    card.append(el("div",{class:"hint",style:"margin-top:6px"},
-      acc.status === "NO_PLAN" ? "还没有计划。" : "在问题页的队列里开始 Manager 验收。"));
+  else if(acc.status === "NEEDS_MANAGER_CHECK")
+    card.append(el("div",{class:"row",style:"margin-top:8px"},
+      el("button",{class:"btn primary",disabled:busy()?"":null,onclick:()=>start("acceptance",{project:p.id})},"开始 Manager 验收"),
+      el("span",{class:"hint"},"报告出来后，在问题页的队列里看就绪清单并做决定")));
+  else if(acc.status === "NO_PLAN")
+    card.append(el("div",{class:"hint",style:"margin-top:6px"},"还没有计划。"));
   return card;
 }
 
