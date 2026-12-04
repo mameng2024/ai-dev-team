@@ -105,30 +105,10 @@ document.addEventListener("keydown",e=>{
   if((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==="k"){ e.preventDefault(); $("cmdk").hidden ? cmdkOpen() : cmdkClose(); }
   else if(e.key==="Escape" && !$("cmdk").hidden) cmdkClose();
 });
-// ---------- resizable side columns (widths persist)
-(function(){
-  const rv=$("runView"); if(!rv) return;
-  for(const [prop,key] of [["--colL","aidt.colL"]]){
-    const v=localStorage.getItem(key); if(v) rv.style.setProperty(prop, v+"px");
-  }
-  let rafPending=false;
-  const redrawEdges=()=>{ if(rafPending) return; rafPending=true;
-    requestAnimationFrame(()=>{ rafPending=false; if(flowData) renderEdges(flowData); }); };
-  const drag=(id, prop, key, sel, min, max, invert)=>{
-    const h=$(id); if(!h) return;
-    h.addEventListener("pointerdown", e=>{
-      e.preventDefault(); h.classList.add("on"); h.setPointerCapture(e.pointerId);
-      const startX=e.clientX, startW=rv.querySelector(sel).offsetWidth;
-      const move=ev=>{ const dw=invert ? startX-ev.clientX : ev.clientX-startX;
-        rv.style.setProperty(prop, Math.min(max, Math.max(min, startW+dw))+"px"); redrawEdges(); };
-      const up=()=>{ h.classList.remove("on");
-        h.removeEventListener("pointermove",move); h.removeEventListener("pointerup",up);
-        localStorage.setItem(key, parseInt(getComputedStyle(rv).getPropertyValue(prop))||""); };
-      h.addEventListener("pointermove",move); h.addEventListener("pointerup",up);
-    });
-  };
-  drag("dragL","--colL","aidt.colL",".left",200,460,false);
-})();
+// ---------- add-project dialog (the form used to live in the left column)
+if($("sbAddProj")) $("sbAddProj").onclick = () => { $("projMask").hidden = false; };
+if($("projMaskClose")) $("projMaskClose").onclick = () => { $("projMask").hidden = true; };
+if($("projMask")) $("projMask").addEventListener("click", e => { if(e.target.id === "projMask") $("projMask").hidden = true; });
 $("keysClose").onclick=()=>{ $("keysHelp").hidden=true; };
 $("keysHelp").addEventListener("click",e=>{ if(e.target.id==="keysHelp") $("keysHelp").hidden=true; });
 document.addEventListener("keydown",e=>{
@@ -282,25 +262,27 @@ function renderAll(force){
   renderDetail();
 }
 let ovLoaded = false;
+/* Project switching lives in the status bar now (the left column is gone):
+   a plain <select> with the same switch behaviour the project list had. */
 function renderProjects(){
-  const drawer = $("addProjDrawer");
-  if(drawer && ovLoaded){
-    if(!drawer.dataset.bound){
-      drawer.dataset.bound="1";
-      drawer.querySelector("summary")?.addEventListener("click",()=>{ drawer.dataset.userToggled="1"; });
-    }
-    if(!drawer.dataset.userToggled) drawer.open = !ov.projects.length;
+  const sel = $("sbProjSel"); if(!sel) return;
+  if(!sel.dataset.bound){
+    sel.dataset.bound = "1";
+    sel.addEventListener("change", () => {
+      if(!sel.value || sel.value === current) return;
+      current = sel.value; localStorage.setItem("aidt.project", current);
+      $("req") && ($("req").id = "req-old");
+      renderAll(true); syncBoardProject();
+    });
   }
-  const box=$("projects"); box.innerHTML="";
-  if(!ov.projects.length){ box.append(el("div",{class:"empty"},"还没有项目，先在下面添加一个。")); return; }
-  for(const p of ov.projects){
-    const c=p.counts||{}, done=c.COMPLETED||0;
-    box.append(el("div",{class:"proj"+(p.id===current?" on":""), onclick:()=>{current=p.id; localStorage.setItem("aidt.project",p.id); $("req") && ($("req").id="req-old"); renderAll(true); syncBoardProject();}},
-      el("b",{},p.name||p.id), el("div",{class:"path"},p.repo_path),
-      el("div",{class:"mini"}, el("span",{},`任务 ${p.total}`), el("span",{},`完成 ${done}`),
-        (c.BLOCKED? el("span",{class:"c-err"},`阻塞 ${c.BLOCKED}`):""),
-        p.integration?.commits?.length ? el("span",{},`待你合并 ${p.integration.commits.filter(x=>x.includes("Merge ")).length}`):"")));
+  sel.innerHTML = "";
+  if(!ov.projects.length){
+    sel.append(el("option",{value:""},"还没有项目"));
+    return;
   }
+  for(const p of ov.projects)
+    sel.append(el("option",{value:p.id}, p.name || p.id));
+  sel.value = current;
 }
 function busy(kind){ return jobsCache.some(j=>j.status==="running" && j.project===current && (!kind || j.kind===kind)); }
 async function approveDraft(andRun){
@@ -553,7 +535,7 @@ $("pick").onclick = async () => { try { const d=await api("/api/pick-folder",{})
   if(!$("nid").value) $("nid").value=d.path.split("/").pop().toLowerCase().replace(/[^a-z0-9._-]+/g,"-"); } } catch(e){ toast(e.message); } };
 $("add").onclick = async () => {
   const job = await start("project_add",{path:$("npath").value.trim(), id:$("nid").value.trim(), branch:$("nbranch").value.trim()||"main"});
-  if(job){ current=$("nid").value.trim(); localStorage.setItem("aidt.project",current); $("npath").value=""; $("nid").value=""; }
+  if(job){ current=$("nid").value.trim(); localStorage.setItem("aidt.project",current); $("npath").value=""; $("nid").value=""; if($("projMask")) $("projMask").hidden = true; }
 };
 
 // ---------- jobs
@@ -1120,7 +1102,6 @@ function updateTopStat(){
 function updateStatusBar(){
   const bar = $("statusBar"); if(!bar) return;
   const proj = (ov.projects||[]).find(x=>x.id===current);
-  $("sbProj").textContent = proj ? (proj.name || proj.id) : "未选择项目";
   let n=0;
   if(flowData){ for(const info of Object.values(flowData.roles||{})) if(info.thinking) n++;
     for(const d of flowData.developers||[]) if(d.thinking) n++; }
@@ -1173,78 +1154,43 @@ function renderFlowOverview(){
   if(!OV_ROLES.some(r=>roles[r]?.thinking || roles[r]?.last_done))
     box.append(el("div",{class:"ov-empty"}, flowData.note || "四个角色都还没有调用记录（空闲）。"));
 }
+/* Project status strip inside the flow card (the old 项目总览 column is
+   gone): task-state counts for the current project, repo trouble, and
+   config problems. Name/path/branch live in the status bar + settings. */
 function renderOverview(){
-  const box = $("ovBody"); if(!box) return;
+  const box = $("flowMeta"); if(!box) return;
   box.innerHTML = "";
   if(!ovLoaded){
-    setPill("ovState","","加载中…");
-    box.append(el("div",{class:"ov-empty"},"正在读取 /api/overview…"));
+    box.append(el("span",{class:"hint"},"正在读取项目状态…"));
     renderFlowOverview();
     return;
   }
   if(ov.error || !Array.isArray(ov.projects)){
-    setPill("ovState","err","读取失败");
-    box.append(el("div",{class:"ov-empty err"},"/api/overview 读取失败：" +
-      (ov.error || "没有返回数据") + "。重试，或检查本地服务和设置。"));
-    box.append(el("div",{class:"ov-actions"},
-      el("button",{class:"btn btn-sm",onclick:()=>loadOverview()},"重试"),
-      el("button",{class:"btn btn-sm",onclick:()=>showTab("settings")},"去设置")));
+    box.append(el("span",{class:"fm-err"},"项目状态读取失败：" + (ov.error || "没有返回数据")),
+      el("button",{class:"btn btn-sm",onclick:()=>loadOverview()},"重试"));
     renderFlowOverview();
     return;
   }
-  setPill("ovState","ok","已加载");
   const p = ov.projects.find(x=>x.id===current);
   if(!ov.projects.length){
-    box.append(el("div",{class:"ov-empty"},
-      "还没有登记任何项目。在下面「添加项目」里填 Git 仓库路径即可，不会改动仓库。"));
+    box.append(el("span",{class:"hint"},"还没有登记任何项目，点顶栏「＋ 添加」登记一个（只登记路径，不改仓库）。"));
   } else if(!p){
-    box.append(el("div",{class:"ov-empty"},"未选择项目：请在下方项目列表里点选一个。"));
+    box.append(el("span",{class:"hint"},"未选择项目：请在顶栏切换。"));
   } else {
-    box.append(el("div",{class:"ov-title"}, p.name || p.id));
-    box.append(el("div",{class:"ov-path",title:p.repo_path||""}, p.repo_path || "（没有记录路径）"));
-    box.append(el("div",{class:"ov-row"}, el("b",{},"默认分支"),
-      el("span",{class:"mono"}, p.default_branch || "main"),
-      el("span",{class:"hint inline-hint"}, p.repo_ok ? "仓库正常" : "仓库路径不存在")));
     const kinds = Object.entries(p.counts || {}).filter(([,v])=>v);
     const wrap = el("div",{class:"ov-counts"});
-    if(!kinds.length) wrap.append(el("span",{class:"none"},"还没有任务（先完成① 规划并保存任务）"));
+    if(!kinds.length) wrap.append(el("span",{class:"none"},"还没有任务（先完成第①步：规划并保存任务）"));
     for(const [k,v] of kinds)
       wrap.append(el("span",{class:["BLOCKED","FAILED"].includes(k)?"c-err":""}, (STATUS[k]||k) + " " + v));
-    box.append(el("div",{class:"ov-row"}, el("b",{},"状态"), wrap));
+    box.append(wrap);
+    if(p.repo_ok === false) box.append(el("span",{class:"fm-err"},"仓库路径不存在"));
   }
-  // four-role state from /api/flow, visible on every sub-tab of 项目总览
-  box.append(el("div",{class:"ov-row"}, el("b",{},"四角色"),
-    el("span",{class:"mini-pill",id:"ovFlowState"},"")));
-  box.append(el("div",{class:"ov-flow",id:"ovFlow"}));
   const problems = ov.problems || [];
   if(problems.length){
-    setPill("ovState","warn",problems.length + " 项待处理");
-    const ul = el("ul",{class:"ov-problems"});
-    for(const x of problems.slice(0,6)) ul.append(el("li",{},x));
-    box.append(el("div",{class:"ov-row"}, el("b",{},"配置问题"), ul));
-    box.append(el("div",{class:"ov-actions"},
+    box.append(el("span",{class:"fm-warn"},`⚠ ${problems.length} 项配置待处理`),
       el("button",{class:"btn btn-sm primary",onclick:()=>showTab("settings")},"去模型设置"),
-      el("button",{class:"btn btn-sm",onclick:()=>start("config_check")},"检查配置")));
-  } else {
-    box.append(el("div",{class:"ov-ok"},"✓ 配置就绪，没有待处理的问题"));
+      el("button",{class:"btn btn-sm",onclick:()=>start("config_check")},"检查配置"));
   }
-  // latest run: /api/jobs only (no /api/dashboard dependency)
-  const lastRun = (ovJobs.length ? ovJobs : (jobsCache || []))[0];
-  box.append(el("div",{class:"ov-row"}, el("b",{},"最近运行"),
-    lastRun
-      ? el("span",{}, lastRun.label + " · " + (JOBST[lastRun.status]||lastRun.status) + " · " +
-          new Date(lastRun.started*1000).toLocaleTimeString("zh-CN",{hour12:false}))
-      : el("span",{class:"ov-empty"},"本次启动还没有运行记录")));
-  // latest error: /api/errors
-  const errText = !errorsState.loaded ? "读取中…"
-    : errorsState.msg ? "读取失败：" + errorsState.msg
-    : errorsState.count ? errorsState.count + " 条（见「最近错误」）" : "没有新的错误";
-  box.append(el("div",{class:"ov-row"}, el("b",{},"最近错误"),
-    el("span",{class:errorsState.msg?"c-err":errorsState.count?"c-warn":"ov-empty"}, errText)));
-  // 运行历史 is a secondary entry: a link, not another main tab
-  if(ov.projects.length)
-    box.append(el("div",{class:"ov-actions"},
-      el("button",{class:"btn btn-sm",onclick:()=>setSubTab("runs")},"查看运行历史（二级）")));
   renderFlowOverview();
 }
 // "最近运行" card: /api/jobs only

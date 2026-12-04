@@ -50,7 +50,7 @@
 </div>
 <div class="conn-banner" id="connBanner" role="status" hidden>与本地服务连接中断，正在重连…</div>
 <div class="statusbar" id="statusBar">
-  <span class="sb-item">项目 <b id="sbProj">—</b></span>
+  <span class="sb-item">项目 <select id="sbProjSel" class="sb-proj-sel" title="切换项目"></select><button type="button" class="btn btn-sm" id="sbAddProj">＋ 添加</button></span>
   <span class="sb-item"><span class="dot" id="sbDot"></span><span id="sbState">空闲</span></span>
   <span class="sb-item" id="sbRun">运行中 0</span>
   <span class="sb-slot" id="sbPending"></span>
@@ -60,30 +60,6 @@
 </div>
 
 <div class="view on" id="runView">
-  <div class="col left">
-    <div class="card">
-      <div class="overview-card" id="overviewCard">
-      <h3>项目总览<span class="spacer"></span><span class="pill mini-pill" id="ovState">加载中…</span></h3>
-      <div class="ov-body" id="ovBody"></div>
-    </div>
-      <div id="projects" class="col projects-list"></div>
-    </div>
-    <details class="card add-proj" id="addProjDrawer">
-      <summary>添加项目</summary>
-      <div class="add-proj-body">
-        <label>Git 仓库路径</label>
-        <div class="row"><input id="npath" placeholder="/Users/你/code/MiniTot"><button class="btn" id="pick" title="选择文件夹">选择…</button></div>
-        <label>项目 ID（英文，例如 minitot）</label>
-        <input id="nid" placeholder="minitot">
-        <label>主分支</label>
-        <input id="nbranch" value="main">
-        <div class="row add-proj-actions"><button class="btn primary" id="add">添加</button></div>
-        <div class="hint">只登记路径，不改仓库里的任何东西。</div>
-      </div>
-    </details>
-  </div>
-
-  <div class="coldrag" id="dragL" title="拖动调整左栏宽度"></div>
   <div class="col mid">
     <div class="card" id="errCard" hidden>
       <h3>最近错误</h3>
@@ -92,6 +68,7 @@
     <div class="card" id="flowCard">
       <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
         <span class="legend-wrap" tabindex="0"><span class="legend-label">图例</span><span class="legend-pop"><span class="flowlegend"><span><i class="ring"></i>执行中</span><span><i class="done"></i>已完成</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span><span class="flowedge-note"><i></i>交接中</span></span></span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><span class="flowcost" id="flowCost"></span><button type="button" class="btn btn-sm" id="replayBtn">回放</button></div>
+      <div class="flowmeta" id="flowMeta"></div>
       <div class="replaybar" id="replayBar" hidden>
         <input type="range" id="replayRange" min="0" max="0" value="0">
         <span class="replay-time" id="replayTime"></span>
@@ -109,6 +86,22 @@
     <div class="col" id="detail"></div>
   </div>
 
+</div>
+
+<div class="quit-mask" id="projMask" hidden>
+  <div class="diff-dialog add-proj-dialog" role="dialog" aria-modal="true" aria-labelledby="projDlgTitle">
+    <h3 id="projDlgTitle">添加项目</h3>
+    <div class="add-proj-body">
+      <label>Git 仓库路径</label>
+      <div class="row"><input id="npath" placeholder="/Users/你/code/MiniTot"><button class="btn" id="pick" title="选择文件夹">选择…</button></div>
+      <label>项目 ID（英文，例如 minitot）</label>
+      <input id="nid" placeholder="minitot">
+      <label>主分支</label>
+      <input id="nbranch" value="main">
+      <div class="row add-proj-actions"><button class="btn primary" id="add">添加</button><button class="btn" id="projMaskClose">关闭</button></div>
+      <div class="hint">只登记路径，不改仓库里的任何东西。</div>
+    </div>
+  </div>
 </div>
 
 <div class="card" id="inspectorCard" hidden>
