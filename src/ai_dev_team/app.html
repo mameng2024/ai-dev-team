@@ -123,6 +123,15 @@
     <div class="head"><h2 id="diffTitle">集成分支 diff</h2><button class="btn" id="diffClose">关闭</button></div>
     <div class="diff-files" id="diffFiles"></div>
     <pre class="diff-body" id="diffBody" tabindex="0">加载中…</pre>
+    <div class="diff-comments" id="diffComments" hidden>
+      <div class="dc-head"><b>评论</b><span class="hint">点 diff 中的行加评论，攒齐后一次发回给对应任务返工（不占审核返工次数）</span></div>
+      <div class="dc-list" id="dcList"></div>
+      <div class="row dc-actions">
+        <button class="btn btn-sm" id="dcClear">清空</button>
+        <button class="btn btn-sm primary" id="dcSend">发回返工</button>
+        <span class="hint" id="dcMsg"></span>
+      </div>
+    </div>
   </div>
 </div>
 <div class="quit-mask" id="quitMask" hidden>

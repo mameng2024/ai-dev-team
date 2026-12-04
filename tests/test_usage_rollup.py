@@ -1,6 +1,18 @@
 """R1/R4 data layer: executor usage parsing + per-role cost rollup in /api/flow."""
+import json
+import shutil
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from ai_dev_team.domain import TaskSpec, TaskStatus as S
 from ai_dev_team.executors.opencode import parse_json_output
 from ai_dev_team.flow import flow_state
+from ai_dev_team.settings_server import make_handler
+
+ROOT = Path(__file__).resolve().parents[1]
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def test_parse_json_output_sums_steps_and_cache():
@@ -53,3 +65,29 @@ def test_flow_usage_rollup_run_and_total(repo):
     assert dev["total_unmetered"] == 1
     agg = state["roles"]["developer"]["usage"]
     assert agg["run_unmetered"] == 1 and agg["total_tokens"] == 0
+
+
+def test_task_reopen_route(tmp_path, repo):
+    """R2's send path: POST /api/task/reopen mirrors the CLI reopen command."""
+    repo.create_task(TaskSpec(id="p1:T1", project_id="p1", title="t", description="d",
+                              acceptance_criteria=["c"]))
+    for st in (S.READY, S.ASSIGNED, S.RUNNING, S.COMPLETED):
+        repo.transition("p1:T1", st)
+    cfg = tmp_path / "agents.yaml"
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, "tk", repo.db.path))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        def post(path, body):
+            req = urllib.request.Request(
+                base + path, data=json.dumps(body).encode(), method="POST",
+                headers={"X-Token": "tk", "Content-Type": "application/json"})
+            with OPENER.open(req, timeout=5) as r:
+                return json.loads(r.read())
+
+        out = post("/api/task/reopen", {"task": "p1:T1", "reason": "人工 diff 评论返工"})
+        assert out["status"] == "READY"
+        assert repo.get_task("p1:T1")["status"] == "READY"
+    finally:
+        srv.shutdown()

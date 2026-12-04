@@ -78,6 +78,25 @@ body { display: flex; flex-direction: column; margin: 0; }
 .statusbar .sb-err-t { color: var(--err); }
 .statusbar .sb-warn-t { color: var(--warn); }
 .agent .costline { font-variant-numeric: tabular-nums; }
+.issues-head { margin-bottom: 10px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: transparent; padding: 5px 12px; font: inherit; color: var(--mute); cursor: pointer; }
+.seg button.on { background: var(--surface-3); color: var(--ink); font-weight: 600; }
+.queue-item { border-top: 1px solid var(--line); padding: 8px 0; }
+.queue-item:first-of-type { border-top: 0; }
+.queue-detail { padding: 6px 0 2px; }
+.ready-list { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
+.ready-line { display: flex; gap: 8px; align-items: baseline; font-size: var(--text-sm); }
+.diff-body span[data-file] { cursor: pointer; }
+.diff-body span[data-file]:hover { background: var(--surface-3); }
+.dc-editor { display: flex; gap: 6px; padding: 4px 0; }
+.dc-editor .dc-input { flex: 1; }
+.diff-comments { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
+.dc-head { display: flex; gap: 10px; align-items: baseline; margin-bottom: 6px; }
+.dc-item { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; border-top: 1px dashed var(--line); font-size: var(--text-sm); }
+.dc-item .dc-loc { color: var(--mute); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-item .dc-text { flex: 1; }
+.dc-actions { margin-top: 8px; }
 .statusbar #sbState { color: var(--ink); font-weight: 600; }
 .statusbar .sb-errn { color: var(--err); font-weight: 600; }
 .statusbar #sbCost { font-variant-numeric: tabular-nums; }

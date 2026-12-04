@@ -95,8 +95,8 @@ async function load(){
     const isBlk = t.status==="BLOCKED" || t.status==="FAILED";
     const row=el("tr",{class:"click"+(t.id===taskFilter?" sel":"")+(isBlk?" is-blocked":""),title:"点击查看详情与模型调用"},
       el("td",{},el("span",{class:"st "+t.status},CN[t.status]||t.status)),
-      el("td",{},el("div",{class:"mono"},t.id),el("div",{},t.title),
-         t.branch_name?el("div",{class:"mono mute branch",title:t.branch_name},t.branch_name):"",
+      el("td",{},el("div",{class:"ttl",title:(t.title||"")+(t.branch_name?" · "+t.branch_name:"")},
+           el("span",{class:"mono mute"},t.id.split(":").pop())," ",t.title||""),
          taskExtras(t),
          lastNote?longText("rework","最近返工："+lastNote,notes.join("\n"),"tbl:"+t.id+":rework"):"",
          t.last_error?longText("err",t.last_error.slice(0,80),t.last_error,"tbl:"+t.id+":err"):""),

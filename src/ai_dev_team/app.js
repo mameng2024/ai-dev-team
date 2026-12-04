@@ -47,35 +47,172 @@ function gotoSetting(hash){
   showTab("settings");
   if(!fresh) setTimeout(()=>f.contentWindow?.postMessage({type:"aidt-nav",hash},location.origin),80);
 }
+let issueScope = localStorage.getItem("aidt.issueScope") || "current";
+const issueTasksCache = new Map();
+async function fetchIssueTasks(pid){
+  const hit = issueTasksCache.get(pid);
+  if(hit && Date.now() - hit.at < 20000) return hit.tasks;
+  let tasks = [];
+  try {
+    const r = await fetch("/api/dashboard?project=" + encodeURIComponent(pid),
+                          {headers: {"X-Token": TOKEN}});
+    const d = await r.json();
+    tasks = d.tasks || [];
+  } catch(e){ tasks = []; }
+  issueTasksCache.set(pid, {at: Date.now(), tasks});
+  return tasks;
+}
+function readiness(tasks){
+  // (ok, text) lines + blockers, from board task rows (R3 checklist).
+  const lines = [], blockers = [];
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  const total = tasks.length;
+  const done = tasks.filter(t => t.status === "COMPLETED");
+  const merged = tasks.filter(t => t.merge_sha);
+  lines.push([done.length === total && total > 0, `任务完成 ${done.length}/${total}`]);
+  if(done.length < total) blockers.push(`还有 ${total - done.length} 个任务未完成`);
+  lines.push([merged.length === total && total > 0, `已合并 ${merged.length}/${total}`]);
+  if(merged.length < total) blockers.push(`还有 ${total - merged.length} 个任务未合并`);
+  let worst = null, unreviewed = 0;
+  for(const t of tasks){
+    const rv = (t.last_review || "").trim();
+    if(!rv){ unreviewed++; continue; }
+    const m = rv.match(/(\d+)/);
+    if(rv.startsWith("PASS") && m) worst = worst == null ? +m[1] : Math.min(worst, +m[1]);
+    else if(!rv.startsWith("PASS")) blockers.push(`${t.id.split(":").pop()} 审核未通过（${rv}）`);
+  }
+  lines.push([unreviewed === 0 && total > 0,
+    unreviewed ? `${unreviewed} 个任务尚无审核记录` : `审核全部通过${worst != null ? "，最低分 " + worst : ""}`]);
+  if(unreviewed) blockers.push(`${unreviewed} 个任务尚无审核记录`);
+  const depWait = [];
+  for(const t of tasks){
+    if(t.status === "COMPLETED") continue;
+    for(const dep of (t.depends_on || "").split(",").map(x => x.trim()).filter(Boolean)){
+      const dt = byId.get(dep);
+      if(dt && !dt.merge_sha)
+        depWait.push(`${t.id.split(":").pop()} 等 ${dep.split(":").pop()} 合并`);
+    }
+  }
+  if(depWait.length){ lines.push([false, "依赖未就绪：" + depWait.join("；")]);
+    blockers.push(...depWait); }
+  else lines.push([true, "依赖全部就绪"]);
+  return {lines, blockers};
+}
 function renderIssues(){
   const box = $("issuesWrap"); if(!box) return;
   box.innerHTML = "";
   const jump = pid => { if(pid !== current){ current = pid;
       localStorage.setItem("aidt.project", pid); renderAll(true); syncBoardProject(); } showTab("run"); };
-  const pending = (ov.projects || []).filter(p => { const a = p.acceptance || {};
-    return (a.status === "AWAITING_HUMAN" || a.status === "GAPS") && !a.stale; });
-  const sec1 = el("div",{class:"card"}, el("h3",{},`待你处理（${pending.length}）`));
-  if(pending.length) for(const p of pending)
-    sec1.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
-      el("span",{class:"hint"}, (p.acceptance || {}).status === "GAPS" ? "验收发现缺口" : "等你人工验收"),
+  const inScope = pid => issueScope === "all" || pid === current;
+  const head = el("div",{class:"row issues-head"},
+    el("div",{class:"seg"},
+      el("button",{class: issueScope === "current" ? "on" : "",
+        onclick:()=>{ issueScope = "current"; localStorage.setItem("aidt.issueScope","current"); renderIssues(); }},"当前项目"),
+      el("button",{class: issueScope === "all" ? "on" : "",
+        onclick:()=>{ issueScope = "all"; localStorage.setItem("aidt.issueScope","all"); renderIssues(); }},"全部项目")),
+    el("span",{class:"hint"},"验收只在这里处理；运行页③只留入口。"));
+  box.append(head);
+  // ---- approval queue ----
+  const pendP = (ov.projects || []).filter(p => { const a = p.acceptance || {};
+    return ((a.status === "AWAITING_HUMAN" || a.status === "GAPS") && !a.stale)
+        || a.status === "NEEDS_MANAGER_CHECK"; });
+  const queue = pendP.filter(p => inScope(p.id));
+  const otherN = pendP.length - queue.length;
+  let qCount = queue.length + ((draftState && inScope(current)) ? 1 : 0);
+  const sec1 = el("div",{class:"card"}, el("h3",{},`待你处理（${qCount}）`));
+  if(draftState && inScope(current)){
+    sec1.append(el("div",{class:"row"}, el("span",{},(ov.projects.find(p=>p.id===current)||{}).name || current),
+      el("span",{class:"hint"},"计划草稿待你批准"),
       el("span",{style:"flex:1"}),
-      el("button",{class:"btn btn-sm",onclick:()=>{ jump(p.id);
-        setTimeout(()=>$("acceptCard")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); }},"去处理")));
-  else sec1.append(el("div",{class:"empty"},"没有等你处理的项目。"));
+      el("button",{class:"btn btn-sm",onclick:()=>{ showTab("run");
+        setTimeout(()=>document.querySelector(".draft-card")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); }},"去批准")));
+  }
+  for(const p of queue){
+    const a = p.acceptance || {};
+    const detail = el("div",{class:"queue-detail", hidden:""});
+    const item = el("div",{class:"queue-item"});
+    item.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
+      el("span",{class:"hint"}, a.status === "GAPS" ? "验收发现缺口"
+        : a.status === "NEEDS_MANAGER_CHECK" ? "等你启动 Manager 验收" : "等你人工验收"),
+      el("span",{style:"flex:1"}),
+      el("button",{class:"btn btn-sm",onclick:async e=>{
+        const open = detail.hidden;
+        detail.hidden = !open; e.target.textContent = open ? "收起" : "展开";
+        if(open && !detail.dataset.built){
+          detail.dataset.built = "1";
+          detail.append(el("div",{class:"hint"},"正在读取任务数据…"));
+          const tasks = await fetchIssueTasks(p.id);
+          detail.innerHTML = "";
+          if(tasks.length){
+            const {lines, blockers} = readiness(tasks);
+            const list = el("div",{class:"ready-list"});
+            for(const [ok, txt] of lines)
+              list.append(el("div",{class:"ready-line"}, el("span",{class: ok ? "c-ok" : "c-err"}, ok ? "✓" : "✗"), txt));
+            detail.append(list);
+            if(blockers.length)
+              detail.append(el("div",{class:"hint",style:"color:var(--warn)"},"未就绪：" + blockers.join("；")));
+            const card = acceptanceCard(p, busy(), true);
+            if(blockers.length){
+              const btn = [...card.querySelectorAll("button")].find(b => b.textContent.includes("验收通过"));
+              if(btn){ btn.disabled = true; btn.title = "未就绪：" + blockers[0]; }
+            }
+            detail.append(card);
+          } else {
+            detail.append(el("div",{class:"empty"},"读不到该项目的任务数据。"));
+            detail.append(acceptanceCard(p, busy(), true));
+          }
+        }}},"展开")));
+    item.append(detail);
+    sec1.append(item);
+  }
+  if(!qCount) sec1.append(el("div",{class:"empty"},"没有等你处理的事。"));
+  if(otherN > 0) sec1.append(el("div",{class:"hint"},`另有 ${otherN} 个项目也在等你处理，切到「全部项目」查看。`));
   box.append(sec1);
+  // ---- blocked / failed ----
   const blockedP = (ov.projects || []).filter(p => { const c = p.counts || {};
-    return (c.BLOCKED || 0) + (c.FAILED || 0) > 0; });
+    return (c.BLOCKED || 0) + (c.FAILED || 0) > 0; }).filter(p => inScope(p.id));
   const sec2 = el("div",{class:"card"}, el("h3",{},`阻塞 / 失败（${blockedP.length} 个项目）`));
   if(blockedP.length) for(const p of blockedP){ const c = p.counts || {};
     sec2.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
       el("span",{class:"hint"}, `阻塞 ${c.BLOCKED || 0} · 失败 ${c.FAILED || 0}`),
       el("span",{style:"flex:1"}),
-      el("button",{class:"btn btn-sm",onclick:()=>jump(p.id)},"去查看"))); }
+      el("button",{class:"btn btn-sm",onclick:()=>jump(p.id)},"去查看")));
+    if(p.id === current){
+      const holder = el("div",{class:"queue-detail"});
+      holder.append(el("div",{class:"hint"},"正在读取阻塞任务…"));
+      sec2.append(holder);
+      fetchIssueTasks(p.id).then(tasks => {
+        holder.innerHTML = "";
+        const bad = tasks.filter(t => t.status === "BLOCKED" || t.status === "FAILED");
+        const byId = new Map(tasks.map(t => [t.id, t]));
+        for(const t of tasks){
+          if(t.status === "COMPLETED" || bad.includes(t)) continue;
+          const unmet = (t.depends_on || "").split(",").map(x => x.trim()).filter(Boolean)
+            .filter(dep => { const dt = byId.get(dep); return dt && !dt.merge_sha; });
+          if(unmet.length) bad.push({...t, _depWait: unmet});
+        }
+        if(!bad.length){ holder.append(el("div",{class:"empty"},"没有具体的阻塞任务（计数可能来自已结束的运行）。")); return; }
+        for(const t of bad)
+          holder.append(el("div",{class:"row"},
+            el("span",{class:"mono"}, t.id.split(":").pop()),
+            el("span",{}, t.title || ""),
+            el("span",{class:"hint"}, t._depWait ? "等依赖合并：" + t._depWait.map(x=>x.split(":").pop()).join(", ")
+              : (t.last_error || t.status).slice(0, 90)),
+            el("span",{style:"flex:1"}),
+            el("button",{class:"btn btn-sm",onclick:()=>openTaskOnBoard(t.id)},"在看板查看")));
+      });
+    } }
   else sec2.append(el("div",{class:"empty"},"没有阻塞或失败的任务。"));
   box.append(sec2);
+  // ---- errors, scoped ----
+  const projKeys = new Set();
+  for(const p of ov.projects || []){ projKeys.add(p.id); if(p.name) projKeys.add(p.name); }
+  const curName = (ov.projects.find(p=>p.id===current) || {}).name;
+  const rows = lastErrRows.filter(r => issueScope === "all" || !r.proj
+    || r.proj === current || r.proj === curName || !projKeys.has(r.proj));
   const sec3 = el("div",{class:"card"}, el("h3",{},"最近错误 ", el("span",{class:"hint"},"本次启动以来")));
-  if(lastErrRows.length){ const list = el("div",{class:"col err-list"});
-    for(const r of lastErrRows.slice(0, 20)) list.append(errRow(r));
+  if(rows.length){ const list = el("div",{class:"col err-list"});
+    for(const r of rows.slice(0, 20)) list.append(errRow(r));
     sec3.append(list); }
   else sec3.append(el("div",{class:"empty"},"本次启动以来没有错误。"));
   box.append(sec3);
@@ -88,6 +225,7 @@ function cmdkItems(){
   const view=(tab,ttl,kw)=>items.push({cat:"视图",ttl,kw,run:()=>showTab(tab)});
   view("run","项目与运行","run yunxing 运行 总览");
   view("board","看板","board kanban 看板 任务");
+  view("issues","问题 · 待你处理","issues wenti 问题 待处理 验收 队列");
   view("settings","模型设置","settings shezhi 设置 模型");
   const secs=[["#checkbox","设置 · 检查结果","checks jiancha 检查"],
     ["#sec-agents","设置 · Agent 模型","agents model 模型 角色"],
@@ -441,7 +579,7 @@ function renderDetail(){
       (ov.concurrency ? `有效并发 ${ov.concurrency.effective}（配置 ${ov.concurrency.configured}，Developer ${ov.concurrency.developers}${ov.concurrency.provider_limit!=null?`，提供商限制 ${ov.concurrency.provider_limit}`:""}）` : "")
       + (ov.process_probe === false ? "系统进程探测不可用：中断的租约只会在到期后恢复。" : "")) : ""), "s2", false));
 
-  const accCard = foldable(acceptanceCard(p, running, planned), "s3", acc.status==="APPROVED");
+  const accCard = slimAcceptance(p, acc);
   accCard.id = "acceptCard";
   stepsGrid.append(accCard);
 
@@ -483,10 +621,77 @@ function closeDiff(){
   $("diffMask").hidden=true;
   if(diffRelease){ diffRelease(); diffRelease=null; }
 }
+let dcComments = [], dcProject = null;
+function dcLoad(pid){
+  dcProject = pid;
+  try { dcComments = JSON.parse(localStorage.getItem("aidt.dc." + pid) || "[]"); }
+  catch(e){ dcComments = []; }
+  dcRender();
+}
+function dcSave(){
+  localStorage.setItem("aidt.dc." + dcProject, JSON.stringify(dcComments));
+  dcRender();
+}
+function dcRender(){
+  const panel = $("diffComments"), list = $("dcList");
+  if(!panel || !list) return;
+  panel.hidden = $("diffMask") ? $("diffMask").hidden : !dcComments.length;
+  list.innerHTML = "";
+  dcComments.forEach((c, i) => {
+    list.append(el("div",{class:"dc-item"},
+      el("span",{class:"mono dc-loc"}, c.file + " · " + c.line.slice(0, 60)),
+      el("span",{class:"dc-text"}, c.text),
+      el("button",{class:"btn btn-sm",onclick:()=>{ dcComments.splice(i, 1); dcSave(); }},"删除")));
+  });
+}
+async function dcSend(){
+  const msg = $("dcMsg");
+  if(!dcComments.length) return;
+  msg.textContent = "正在发回…";
+  let tasks = [];
+  try {
+    const r = await fetch("/api/dashboard?project=" + encodeURIComponent(dcProject),
+                          {headers: {"X-Token": TOKEN}});
+    tasks = (await r.json()).tasks || [];
+  } catch(e){ /* mapping falls back to the acceptance note */ }
+  const byTask = new Map(), unmapped = [];
+  for(const c of dcComments){
+    const owners = tasks.filter(t => (t.owned_files || []).includes(c.file));
+    if(owners.length === 1){
+      if(!byTask.has(owners[0])) byTask.set(owners[0], []);
+      byTask.get(owners[0]).push(c);
+    } else unmapped.push(c);
+  }
+  let sent = 0, reopened = 0;
+  for(const [t, cs] of byTask){
+    const text = "人工 diff 评论（集成分支）：" + cs.map(c =>
+      `\n- ${c.file}「${c.line.slice(0, 80)}」→ ${c.text}`).join("");
+    try {
+      await api("/api/task/note", {task: t.id, text});
+      sent++;
+      if(t.status === "COMPLETED"){
+        await api("/api/task/reopen", {task: t.id, reason: "人工 diff 评论返工"});
+        reopened++;
+      }
+    } catch(e){ unmapped.push(...cs); }
+  }
+  if(unmapped.length){
+    const key = "aidt.accnote." + dcProject;
+    const prev = localStorage.getItem(key) || "";
+    const extra = unmapped.map(c => `[diff 评论] ${c.file}「${c.line.slice(0, 60)}」→ ${c.text}`).join("\n");
+    localStorage.setItem(key, (prev ? prev + "\n" : "") + extra);
+  }
+  dcComments = []; dcSave();
+  msg.textContent = "";
+  toast(`已发回 ${sent} 个任务${reopened ? `（${reopened} 个已重新打开）` : ""}` +
+    (unmapped.length ? `；${unmapped.length} 条没匹配到任务，已存入验收意见` : "") +
+    "。下次运行时 Developer 会先处理这些评论。");
+}
 async function showIntegrationDiff(p){
   const mask=$("diffMask"), files=$("diffFiles"), body=$("diffBody");
   $("diffTitle").textContent = `${p.integration.branch} → ${p.default_branch||"main"}`;
   files.innerHTML=""; body.textContent="加载中…"; mask.hidden=false;
+  dcLoad(p.id);
   diffRelease = trapFocus(mask, closeDiff);
   let d;
   try { d = await api("/api/integration/diff?project="+encodeURIComponent(p.id)); }
@@ -496,15 +701,55 @@ async function showIntegrationDiff(p){
   for(const f of d.files) files.append(el("div",{}, el("span",{class:"add"},`+${n(f.added)} `), el("span",{class:"del"},`-${n(f.removed)} `), f.path));
   body.innerHTML="";
   if(!d.patch){ body.textContent="没有改动。"; return; }
+  let curFile = "";
   for(const line of d.patch.split("\n")){
     const c = line.startsWith("diff --git") ? "f" : line.startsWith("@@") ? "h"
       : line.startsWith("+") && !line.startsWith("+++") ? "a" : line.startsWith("-") && !line.startsWith("---") ? "d" : "";
-    const s = document.createElement("span"); if(c) s.className=c; s.textContent = line + (c ? "" : "\n"); body.append(s);
+    if(c === "f"){ const mm = line.match(/ b\/(.+)$/); if(mm) curFile = mm[1]; }
+    const s = document.createElement("span"); if(c) s.className=c; s.textContent = line + (c ? "" : "\n");
+    if(curFile && (c === "a" || c === "d" || c === "")){
+      s.dataset.file = curFile; s.title = "点击给这一行加评论";
+      s.addEventListener("click", () => {
+        if(s.nextElementSibling?.classList?.contains("dc-editor")){ s.nextElementSibling.remove(); return; }
+        const ed = el("div",{class:"dc-editor"},
+          el("input",{type:"text", placeholder:"评论这一行…", class:"dc-input"}),
+          el("button",{class:"btn btn-sm primary",onclick:()=>{
+            const v = ed.querySelector(".dc-input").value.trim();
+            if(v){ dcComments.push({file: curFile, line: line.trim(), text: v}); dcSave(); }
+            ed.remove(); }},"添加"),
+          el("button",{class:"btn btn-sm",onclick:()=>ed.remove()},"取消"));
+        s.after(ed);
+        ed.querySelector(".dc-input").focus();
+      });
+    }
+    body.append(s);
   }
   if(d.truncated) body.append(el("div",{class:"h"},"…太长，只显示了前一部分。"));
 }
 $("diffClose").onclick = closeDiff;
+$("dcClear").onclick = () => { dcComments = []; dcSave(); };
+$("dcSend").onclick = dcSend;
 $("diffMask").onclick = (e)=>{ if(e.target.id==="diffMask") closeDiff(); };
+
+function slimAcceptance(p, acc){
+  // The run page keeps only a pointer; the approval itself (readiness
+  // checklist, Manager report, note, decide buttons) lives in the issues
+  // queue, which is the single place the user acts on it (R3).
+  const card = el("div",{class:"card"}, el("h3",{},"③ 整体验收"));
+  const line = el("div",{class:"mini"}, el("span",{}, ACC[acc.status] || acc.status),
+    acc.stale ? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收") : "");
+  if(acc.status === "IN_PROGRESS")
+    line.append(el("span",{class:"hint"}, `还有 ${(acc.pending || []).length} 个任务没完成`));
+  card.append(line);
+  if((acc.status === "AWAITING_HUMAN" || acc.status === "GAPS") && !acc.stale)
+    card.append(el("div",{class:"row",style:"margin-top:8px"},
+      el("button",{class:"btn primary",onclick:()=>showTab("issues")},"去验收 →"),
+      el("span",{class:"hint"},"就绪清单、验收报告和决定都在问题页的队列里")));
+  else if(acc.status === "NEEDS_MANAGER_CHECK" || acc.status === "NO_PLAN")
+    card.append(el("div",{class:"hint",style:"margin-top:6px"},
+      acc.status === "NO_PLAN" ? "还没有计划。" : "在问题页的队列里开始 Manager 验收。"));
+  return card;
+}
 
 const ACC = AIDT.words.acceptance;
 const CRIT = Object.fromEntries(Object.entries(AIDT.colors).map(([k,v])=>[k,[AIDT.label("criterion",k),v]]));
@@ -1205,10 +1450,7 @@ function updateStatusBar(){
   if(pending.length){
     const b = el("button",{class:"btn btn-sm warn-btn"},`待你处理 ${pending.length}`);
     b.title = "有项目在等你验收";
-    b.onclick = ()=>{ const pid = pending[0].id;
-      if(pid !== current){ current = pid; localStorage.setItem("aidt.project", pid); renderAll(true); syncBoardProject(); }
-      showTab("run");
-      setTimeout(()=>$("acceptCard")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); };
+    b.onclick = ()=>{ showTab("issues"); };
     slot.append(b);
   }
   const issBadge = $("issBadge");

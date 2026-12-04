@@ -573,6 +573,21 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     repo.add_steering_note(tid, text)
                     return self._send(200, {"queued": len(
                         repo.steering_notes(tid, pending_only=True))})
+                if route == "/api/task/reopen":
+                    from .store.errors import TransitionError
+
+                    repo = _repo()
+                    if repo is None:
+                        return self._send(404, {"error": "数据库还没初始化"})
+                    tid = str(body.get("task") or "")
+                    reason = str(body.get("reason") or "").strip()
+                    try:
+                        status = repo.reopen_task(tid, reason=reason)
+                    except KeyError:
+                        return self._send(404, {"error": "没有这个任务"})
+                    except (ValueError, TransitionError) as exc:
+                        return self._send(400, {"error": str(exc)})
+                    return self._send(200, {"status": status.value})
                 if route == "/api/task/restore":
                     repo = _repo()
                     if repo is None:
