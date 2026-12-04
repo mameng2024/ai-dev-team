@@ -132,12 +132,20 @@ function markNet(ok){
   const b = $("connBanner");
   if(b) b.hidden = netErrs < 2;
 }
+let ocCheckedAt = 0, ocMissing = 0;
+async function refreshOcMissing(){
+  const now = Date.now(); if(now - ocCheckedAt < 30000) return; ocCheckedAt = now;
+  try { const r = await api("/api/opencode-config");
+    ocMissing = (r.needed || []).filter(x => !x.present).length; } catch(e){ /* keep last known */ }
+}
 async function refresh(){
   if(document.visibilityState==="hidden") return;   // don't spawn git just for a hidden tab
   lastOvAt = Date.now();
   try { ov = await api("/api/overview"); ovLoaded = true; markNet(true); } catch(e){ markNet(false); return; }
+  await refreshOcMissing();
   const ready = $("ready");
-  if(ov.problems.length){ ready.className="pill warn"; ready.textContent=`还差 ${ov.problems.length} 项设置`; }
+  const nProb = (ov.problems || []).length + ocMissing;
+  if(nProb){ ready.className="pill warn"; ready.textContent=`还差 ${nProb} 项设置`; }
   else { ready.className="pill"; ready.textContent="已就绪"; }
   ready.onclick = () => showTab("settings");
   if(!ov.projects.find(p=>p.id===current)) current = ov.projects[0]?.id || "";
@@ -275,8 +283,8 @@ function renderProjects(){
   pop.innerHTML = "";
   for(const p of ov.projects){
     const item = el("button",{class:"pp-item"+(p.id===current?" on":"")},
-      el("b",{}, p.name || p.id),
-      el("span",{class:"pp-path"}, p.repo_path || ""));
+      el("b",{}, (p.id===current ? "✓ " : "") + (p.name || p.id)),
+      el("span",{class:"pp-path",title:p.repo_path||""}, p.repo_path || ""));
     item.onclick = () => { pop.hidden = true;
       if(p.id !== current){ current = p.id; localStorage.setItem("aidt.project", current);
         $("req") && ($("req").id = "req-old"); renderAll(true); syncBoardProject(); } };
@@ -567,7 +575,10 @@ async function loadErrors(){
       proj: e.logger || "",
       label: e.message,
       detail:e.run_id?"运行 "+e.run_id:""}))];
-  $("errCard").hidden = !rows.length;
+  lastErrSig = [...new Set(rows.map(r => r.run || ""))].join("|");
+  const errDismissed = lastErrSig && localStorage.getItem("aidt.errDismissed") === lastErrSig;
+  $("errCard").hidden = !rows.length || !!errDismissed;
+  $("errDismiss").onclick = () => { localStorage.setItem("aidt.errDismissed", lastErrSig); $("errCard").hidden = true; };
   const box=$("errList");
   const openErr = saveOpenDetails(box);
   box.innerHTML="";
@@ -1067,7 +1078,7 @@ setInterval(()=>{
 // counts, the four-role state, configuration problems and the latest run / error. The
 // four-role flow diagram (团队协作) and the ①…④ business controls stay untouched, and
 // 运行历史 stays a secondary entry: it reads /api/jobs, exactly like this card.
-let flowError = "", errorsState = {loaded:false, count:0, msg:""}, ovJobs = [];
+let flowError = "", errorsState = {loaded:false, count:0, errs:0, warns:0, msg:""}, ovJobs = [], lastErrSig = "";
 const OV_ROLES = ["manager","architect","developer","reviewer"];
 function setPill(id, cls, text){
   const b = $(id); if(!b) return;
@@ -1085,14 +1096,6 @@ function roleChip(role, info, blocked){
   return chip;
 }
 function updateTopStat(){
-  const t=$("topStat"); if(!t) return;
-  let n=0;
-  if(flowData){ for(const info of Object.values(flowData.roles||{})) if(info.thinking) n++;
-    for(const d of flowData.developers||[]) if(d.thinking) n++; }
-  t.innerHTML="";
-  t.className="topstat"+(n?" run":"");
-  t.append(el("span",{class:"dot"}), document.createTextNode(n?`执行中 ${n}`:"空闲"));
-  if(errorsState.loaded && errorsState.count>0) t.append(el("span",{class:"errn"},`错误 ${errorsState.count}`));
   updateStatusBar();
 }
 /* One-glance status bar under the top bar: current project, overall state,
@@ -1122,7 +1125,9 @@ function updateStatusBar(){
     slot.append(b);
   }
   const errEl = $("sbErr");
-  if(errorsState.loaded && errorsState.count>0){ errEl.hidden = false; errEl.textContent = `错误 ${errorsState.count}`; }
+  if(errorsState.loaded && (errorsState.errs || 0) > 0){ errEl.hidden = false;
+    errEl.textContent = `错误 ${errorsState.errs}` + (errorsState.warns ? ` · 警告 ${errorsState.warns}` : ""); }
+  else if(errorsState.loaded && (errorsState.warns || 0) > 0){ errEl.hidden = false; errEl.textContent = `警告 ${errorsState.warns}`; }
   else errEl.hidden = true;
   const cst = flowData && flowData.cost;
   $("sbCost").textContent = cst && cst.calls
@@ -1225,7 +1230,9 @@ async function loadOverview(){
     if(j.status === "fulfilled"){ ovJobs = (j.value.jobs || []); renderRecentRuns(); }
     if(er.status === "fulfilled"){
       const d = er.value;
-      errorsState = {loaded:true, count:(d.failed_jobs || []).length + (d.errors || []).length, msg:""};
+      const _warns = (d.errors || []).filter(e => e.level === "WARN" || e.level === "WARNING").length;
+      errorsState = {loaded:true, errs:(d.failed_jobs || []).length + (d.errors || []).length - _warns,
+        warns:_warns, count:(d.failed_jobs || []).length + (d.errors || []).length, msg:""};
     } else {
       errorsState = {loaded:true, count:0, msg:String(er.reason?.message || er.reason)};
     }

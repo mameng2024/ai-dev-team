@@ -200,7 +200,9 @@ button.btn:hover:not(:disabled) {
 
 .btn:disabled,
 button.btn:disabled {
-  opacity: .5;
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--mute);
   cursor: not-allowed;
 }
 
@@ -223,6 +225,14 @@ button.primary:hover:not(:disabled),
   filter: brightness(1.06);
   background: var(--accent);
   border-color: var(--accent);
+}
+
+button.primary:disabled,
+.btn.primary:disabled {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--mute);
+  filter: none;
 }
 
 button.danger,
