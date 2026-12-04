@@ -410,7 +410,7 @@ async function loadCalls(p){
       el("td",{},el("span",{class:"st "+c.status},CALLST[c.status]||c.status)),
       el("td",{},c.input_tokens!=null?`${c.input_tokens} / ${c.output_tokens}`+(c.cost_usd!=null?` · $${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`:""):"未计量"),
       el("td",{class:"mute"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
-      el("td",{class:"mute"},summarizeOutput(c.output_preview)));
+      el("td",{class:"mute outprev"},summarizeOutput(c.output_preview)));
     row.onclick=()=>openCall(c.id); tb.append(row);
   }
 }

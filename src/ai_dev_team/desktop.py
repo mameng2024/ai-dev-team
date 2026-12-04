@@ -196,6 +196,16 @@ def main(argv: list[str] | None = None) -> int:
                                      on_shutdown=_close_window)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    try:
+        # R4: one OS notification whenever something new starts waiting on
+        # the user (plan draft or overall acceptance). Best-effort only.
+        from .db import Database
+        from .notify import PendingNotifier
+        from .repository import TaskRepository
+
+        PendingNotifier(TaskRepository(Database(settings.database_path))).start()
+    except Exception as exc:  # noqa: BLE001 - notifications must never block startup
+        print(f"notifier unavailable: {exc}", file=sys.stderr)
 
     if argv and argv[0] == "--smoke":
         # Packaging check: the server answers and the heavy imports resolve.
