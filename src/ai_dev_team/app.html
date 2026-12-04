@@ -70,7 +70,7 @@
     <div id="step1"></div>
     <div class="card" id="flowCard">
       <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
-        <span class="flowlegend"><span><i class="ring"></i>工作中</span><span><i class="done"></i>已完成</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span><span class="flowedge-note"><i></i>交接中</span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><button type="button" class="btn btn-sm" id="replayBtn">回放</button></div>
+        <span class="flowlegend"><span><i class="ring"></i>工作中</span><span><i class="wait"></i>等我处理</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span><span class="flowedge-note"><i></i>交接中</span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><button type="button" class="btn btn-sm" id="replayBtn">回放</button></div>
       <div class="flowmeta" id="flowMeta"></div>
       <div class="replaybar" id="replayBar" hidden>
         <input type="range" id="replayRange" min="0" max="0" value="0">
@@ -80,10 +80,10 @@
       </div>
       <div class="flow" id="flow">
         <svg id="flowSvg" aria-hidden="true"><defs></defs><g id="flowEdges"></g></svg>
-        <div class="agent" id="ag-manager"><div class="body"><div class="name" data-role="manager">经理 <small>Manager</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div></div></div>
-        <div class="agent" id="ag-architect"><div class="body"><div class="name" data-role="architect">架构师 <small>Architect</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div></div></div>
+        <div class="agent" id="ag-manager"><div class="body"><div class="name" data-role="manager">经理 <small>Manager</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div><div class="meta costline"></div></div></div>
+        <div class="agent" id="ag-architect"><div class="body"><div class="name" data-role="architect">架构师 <small>Architect</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div><div class="meta costline"></div></div></div>
         <div class="devcol" id="devCol"><div class="skel"></div><div class="skel"></div></div>
-        <div class="agent" id="ag-reviewer"><div class="body"><div class="name" data-role="reviewer">审核 <small>Reviewer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div></div></div>
+        <div class="agent" id="ag-reviewer"><div class="body"><div class="name" data-role="reviewer">审核 <small>Reviewer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div><div class="meta costline"></div></div></div>
       </div>
     </div>
     <div class="col" id="detail"></div>

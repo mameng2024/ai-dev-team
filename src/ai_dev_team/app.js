@@ -735,6 +735,30 @@ function relAgo(iso){
   return new Date(iso).toLocaleDateString("zh-CN",{month:"numeric", day:"numeric"});
 }
 function shortModel(m){ return (m||"").replace(/^openrouter\//,""); }
+function fmtTok(n){ if(n == null) return ""; return n >= 1000 ? (n/1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n); }
+function paintUsage(box, info){
+  const c = box.querySelector(".costline"); if(!c) return;
+  const u = info.usage;
+  if(!u){ if(c.textContent) c.textContent = ""; return; }
+  let run;
+  if((u.run_unmetered || 0) > 0 && !u.run_tokens) run = "本轮 未计量";
+  else if(u.run_cost_usd != null) run = "本轮 " + fmtUsd(u.run_cost_usd);
+  else if(u.run_tokens) run = "本轮 " + fmtTok(u.run_tokens) + " 令牌";
+  else run = "本轮 —";
+  let txt;
+  if(!(u.total_tokens || 0) && u.total_unmetered)
+    txt = run + ` · 累计 未计量（${u.total_unmetered} 次）`;
+  else {
+    txt = run + " · 累计 " + fmtTok(u.total_tokens || 0) + " 令牌";
+    if(u.total_unmetered) txt += `（含未计量 ${u.total_unmetered} 次）`;
+  }
+  if(c.textContent !== txt){ c.textContent = txt; c.title = txt; }
+}
+function acceptanceWaiting(){
+  const p = (ov.projects || []).find(x => x.id === current);
+  const a = p && p.acceptance;
+  return !!(a && (a.status === "AWAITING_HUMAN" || a.status === "GAPS") && !a.stale);
+}
 function paintLastDone(box, info){
   const ld = box.querySelector(".lastdone");
   if(!ld) return;
@@ -779,15 +803,22 @@ function renderAgents(d){
     box.classList.toggle("thinking", !!info.thinking);
     box.classList.toggle("blocked", false);
     box.classList.toggle("done", !info.thinking && !!info.last_done);
-    const state = info.thinking ? `工作中 ${flowSecs(info.elapsed_s)}` : "空闲";
+    const waiting = !info.thinking && ((r === "manager" && !!draftState) ||
+                                       (r === "reviewer" && acceptanceWaiting()));
+    box.classList.toggle("waiting", waiting);
+    const state = info.thinking ? `工作中 ${flowSecs(info.elapsed_s)}` : waiting ? "等我处理" : "空闲";
     const st = box.querySelector(".state");
     if(st.textContent !== state){ st.textContent = state; st.title = state; }
     const m = box.querySelector(".model");
-    if(m){ m.textContent = shortModel(info.model || ""); m.title = info.model || ""; }
+    if(m){ const eff = (d.effort || {})[r];
+      const mTxt = shortModel(info.model || "") + (eff ? " · " + eff : "");
+      if(m.textContent !== mTxt){ m.textContent = mTxt; m.title = info.model || ""; } }
     const t = box.querySelector(".task");
-    t.textContent = info.thinking ? (info.activity || info.task_title || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中"))) : "当前没有任务";
+    t.textContent = info.thinking ? (info.activity || info.task_title || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中")))
+      : waiting ? (r === "manager" ? "计划草稿待你批准" : "整体验收待你处理") : "当前没有任务";
     t.title = t.textContent;
     paintLastDone(box, info);
+    paintUsage(box, info);
     bindMetaActions(box, info);
   }
   renderDevelopers(d);
@@ -810,7 +841,7 @@ function renderDevelopers(d){
       box.append(el("div",{class:"body"},
         el("div",{class:"name"}), el("div",{class:"state"}),
         el("div",{class:"meta mono model"}), el("div",{class:"meta task"}),
-        el("div",{class:"meta lastdone"})));
+        el("div",{class:"meta lastdone"}), el("div",{class:"meta costline"})));
       return box;
     }));
   }
@@ -830,13 +861,14 @@ function renderDevelopers(d){
     const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}` : "空闲";
     if(st.textContent !== state){ st.textContent = state; st.title = state; }
     const m = box.querySelector(".model");
-    const mText = shortModel(dev.model || "") + (dev.executor && dev.executor !== "llm" ? " · " + dev.executor : "");
+    const mText = shortModel(dev.model || "") + (dev.executor && dev.executor !== "llm" ? " · " + dev.executor : "") + (dev.reasoning ? " · " + dev.reasoning : "");
     if(m.textContent !== mText){ m.textContent = mText;
       m.title = (dev.model || "") + (dev.provider ? " · " + dev.provider : ""); }
     const t = box.querySelector(".task");
     const tText = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "当前没有任务";
     if(t.textContent !== tText){ t.textContent = tText; t.title = tText; }
     paintLastDone(box, dev);
+    paintUsage(box, dev);
     bindMetaActions(box, dev);
   }
 }
@@ -1182,12 +1214,15 @@ function updateStatusBar(){
   const issBadge = $("issBadge");
   if(issBadge){ const nBlk = (ov.projects || []).reduce((a,p)=>{ const c=p.counts||{};
       return a + (((c.BLOCKED||0)+(c.FAILED||0)) > 0 ? 1 : 0); }, 0);
-    const nIss = (errorsState.errs || 0) + pending.length + nBlk;
+    const nIss = pending.length + nBlk;  // badge = items waiting on the user, not the error count
     issBadge.hidden = !nIss; issBadge.textContent = nIss; }
   const errEl = $("sbErr");
   if(errorsState.loaded && (errorsState.errs || 0) > 0){ errEl.hidden = false;
-    errEl.textContent = `错误 ${errorsState.errs}` + (errorsState.warns ? ` · 警告 ${errorsState.warns}` : ""); }
-  else if(errorsState.loaded && (errorsState.warns || 0) > 0){ errEl.hidden = false; errEl.textContent = `警告 ${errorsState.warns}`; }
+    errEl.innerHTML = "";
+    errEl.append(el("span",{class:"sb-err-t"}, `错误 ${errorsState.errs}`));
+    if(errorsState.warns) errEl.append(el("span",{class:"sb-warn-t"}, ` · 警告 ${errorsState.warns}`)); }
+  else if(errorsState.loaded && (errorsState.warns || 0) > 0){ errEl.hidden = false;
+    errEl.innerHTML = ""; errEl.append(el("span",{class:"sb-warn-t"}, `警告 ${errorsState.warns}`)); }
   else errEl.hidden = true;
   const cst = flowData && flowData.cost;
   $("sbCost").textContent = cst && cst.calls

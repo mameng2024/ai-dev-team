@@ -350,6 +350,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
             from .flow import flow_state
             role_map: dict[str, str] = {}
             configured: dict[str, str] = {}
+            effort: dict[str, str] = {}
             roster: list[dict] = []
             try:
                 reg = ModelRegistry.load(config_path)
@@ -357,15 +358,18 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     role = a.role.value.lower()
                     role_map[a.id] = role
                     configured.setdefault(role, a.model)
+                    effort.setdefault(role, a.reasoning)
                     if role == "developer":
                         roster.append({"id": a.id, "name": a.name,
                                        "provider": a.provider, "model": a.model,
-                                       "executor": a.executor})
+                                       "executor": a.executor,
+                                       "reasoning": a.reasoning})
             except Exception:  # noqa: BLE001 - a broken config only loses the model labels
                 role_map, configured, roster = {}, {}, []
             state = flow_state(db_path, (q.get("project") or [None])[0] or None,
                                role_map=role_map, configured=configured,
                                developers=roster)
+            state["effort"] = effort
             try:  # display-time cost rollup for the flow header (estimates)
                 from .pricing import call_cost
 
@@ -385,6 +389,24 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     state["cost"] = {"usd": round(usd, 4), "calls": calls,
                                       "priced_calls": priced,
                                       "input_tokens": tin, "output_tokens": tout}
+                    # Per-role / per-Developer run cost, priced from the same
+                    # parts the flow layer aggregated (R1: cost on the card).
+                    overrides2 = self._price_overrides()
+                    holders = list(state.get("roles", {}).values()) + \
+                        list(state.get("developers") or [])
+                    for h in holders:
+                        u = h.get("usage")
+                        if not u:
+                            continue
+                        tot, any_priced = 0.0, False
+                        for part in u.get("run_parts") or []:
+                            c = call_cost(part["model"], part["input_tokens"],
+                                          part["output_tokens"], overrides2)
+                            if c is not None:
+                                tot += c
+                                any_priced = True
+                        u["run_cost_usd"] = round(tot, 4) if any_priced else None
+                        u.pop("run_parts", None)
             except Exception:  # noqa: BLE001, S110 - the header figure is cosmetic
                 pass
             return self._send(200, state)

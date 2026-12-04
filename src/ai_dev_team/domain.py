@@ -100,3 +100,5 @@ class ExecutionResult(BaseModel):
     finished_at: datetime
     timed_out: bool = False
     commit_sha: str | None = None
+    input_tokens: int | None = None   # None = unmetered (executor reported no usage)
+    output_tokens: int | None = None

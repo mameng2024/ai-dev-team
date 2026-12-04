@@ -75,6 +75,9 @@ body { display: flex; flex-direction: column; margin: 0; }
 .statusbar .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); flex: none; }
 .statusbar .dot.sb-run { background: var(--accent); animation: pulse 1s infinite; }
 .statusbar .dot.sb-err { background: var(--err); }
+.statusbar .sb-err-t { color: var(--err); }
+.statusbar .sb-warn-t { color: var(--warn); }
+.agent .costline { font-variant-numeric: tabular-nums; }
 .statusbar #sbState { color: var(--ink); font-weight: 600; }
 .statusbar .sb-errn { color: var(--err); font-weight: 600; }
 .statusbar #sbCost { font-variant-numeric: tabular-nums; }
@@ -316,8 +319,8 @@ textarea { min-height: 96px; resize: vertical; }
 .diff-dialog .head h2 { margin: 0; font-size: var(--text-md); flex: 1; }
 .diff-files { font: var(--text-sm) var(--font-mono, ui-monospace, Menlo, monospace); margin-bottom: 8px; max-height: 22%; overflow: auto; }
 .diff-files div { padding: 2px 0; }
-.diff-files .add { color: var(--ok); }
-.diff-files .del { color: var(--err); }
+.diff-files .add { color: var(--mute); }
+.diff-files .del { color: var(--mute); }
 .diff-body { flex: 1; overflow: auto; margin: 0; font: var(--text-sm)/1.5 var(--font-mono, ui-monospace, Menlo, monospace); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; white-space: pre; color: var(--ink); }
 .diff-body .a { background: var(--ok-soft); color: var(--ok); display: block; }
 .diff-body .d { background: var(--err-soft); color: var(--err); display: block; }
@@ -340,7 +343,7 @@ textarea { min-height: 96px; resize: vertical; }
 .flowlegend { display: flex; gap: 10px; font-size: var(--text-xs); color: var(--mute); flex-wrap: wrap; }
 .flowlegend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: middle; margin-right: 4px; background: var(--line-strong); }
 .flowlegend i.ring { background: var(--accent); }
-.flowlegend i.done { background: var(--ok); }
+.flowlegend i.wait { background: var(--warn); }
 .flowlegend i.blk { background: var(--err); }
 .flowedge-note { display: inline-flex; align-items: center; font-size: var(--text-xs); color: var(--mute); white-space: nowrap; }
 .flowedge-note i { display: inline-block; width: 16px; border-top: 3px dashed var(--accent); margin-right: 5px; }
@@ -400,8 +403,11 @@ textarea { min-height: 96px; resize: vertical; }
 .agent .state::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); margin-right: 5px; vertical-align: 1px; transition: background-color .25s; }
 .agent.thinking .state { color: var(--accent); }
 .agent.thinking .state::before { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
-.agent.done .state { color: var(--ok); }
-.agent.done .state::before { background: var(--ok); }
+.agent.done .state { color: var(--mute); }
+.agent.done .state::before { background: var(--line-strong); }
+.agent.waiting .state { color: var(--warn); }
+.agent.waiting .state::before { background: var(--warn); animation: pulse 1.6s ease-in-out infinite; }
+.agent.waiting { border-color: var(--warn); }
 .agent.blocked .state { color: var(--err); }
 .agent.blocked .state::before { background: var(--err); }
 .agent .meta { font-size: var(--text-xs); color: var(--mute); margin-top: 2px; }
@@ -445,7 +451,7 @@ textarea { min-height: 96px; resize: vertical; }
 /* ---- left rail shell (review batch E) */
 .shell { display: flex; height: 100vh; }
 .rail { width: 202px; flex: none; display: flex; flex-direction: column; gap: 6px;
-  padding: 14px 10px; background: var(--surface-2); border-right: 1px solid var(--line); }
+  padding: 14px 10px; background: var(--rail-bg); border-right: 1px solid var(--line); }
 .rail-brand { font-size: var(--text-lg); font-weight: 700; padding: 2px 8px 10px; }
 .rail-nav { flex-direction: column; align-items: stretch; }
 .rail-nav button { text-align: left; display: flex; align-items: center; gap: 8px; padding: 7px 10px; }

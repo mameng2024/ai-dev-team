@@ -3,6 +3,7 @@
   --card: #ffffff;
   --surface: var(--card);
   --surface-2: #fafaf8;
+  --rail-bg: #e6e4df;
   --surface-3: #f0f0ee;
   --ink: #1d1d1f;
   --mute: #6e6e73;
@@ -68,6 +69,7 @@ html[data-theme="dark"] {
   --card: #15171b;
   --surface: var(--card);
   --surface-2: #111317;
+  --rail-bg: #0b0d10;
   --surface-3: #23262d;
   --ink: #f2f3f5;
   --mute: #9aa0aa;
@@ -237,9 +239,9 @@ button.primary:disabled,
 
 button.danger,
 .btn.danger {
-  color: var(--err);
-  border-color: var(--err-soft);
-  background: var(--err-soft);
+  color: var(--mute);
+  border-color: var(--line);
+  background: transparent;
 }
 
 button.danger:hover:not(:disabled),

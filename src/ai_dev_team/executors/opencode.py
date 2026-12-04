@@ -15,6 +15,7 @@ once, so older/newer versions only get the flags they support.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import signal
@@ -97,6 +98,48 @@ def probe(binary: str = "opencode", timeout: int = 20) -> OpenCodeCapabilities:
     except subprocess.TimeoutExpired:
         caps.error = "OpenCode did not answer --help in time"
     return caps
+
+
+def parse_json_output(raw: str) -> tuple[str, int | None, int | None, list[str]]:
+    """Rebuild the transcript and usage from `opencode run --format json` output.
+
+    Events are JSONL: ``text`` parts carry the agent's narration, ``step_finish``
+    parts carry per-step ``tokens`` ({input, output, reasoning, cache{read,write}})
+    and ``error`` events carry failures.  Returns (text, input_tokens,
+    output_tokens, errors); the token counts are None when no step reported
+    usage, so callers can tell "unmetered" apart from a real zero.
+    """
+    texts: list[str] = []
+    errors: list[str] = []
+    in_tok = out_tok = 0
+    seen_usage = False
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        part = ev.get("part") or {}
+        if ev.get("type") == "text" and part.get("text"):
+            texts.append(part["text"])
+        elif ev.get("type") == "step_finish":
+            tok = part.get("tokens") or {}
+            if tok:
+                seen_usage = True
+                cache = tok.get("cache") or {}
+                in_tok += int(tok.get("input") or 0) + int(cache.get("read") or 0) \
+                    + int(cache.get("write") or 0)
+                out_tok += int(tok.get("output") or 0) + int(tok.get("reasoning") or 0)
+        elif ev.get("type") == "error":
+            err = ev.get("error") or {}
+            msg = (err.get("data") or {}).get("message") or err.get("name") or "opencode error"
+            errors.append(str(msg))
+    if not texts and not seen_usage and not errors:
+        return raw, None, None, []
+    return "\n".join(texts), (in_tok if seen_usage else None), \
+        (out_tok if seen_usage else None), errors
 
 
 def _existing_inventory(workspace: Path | None, files: list[str]) -> str:
@@ -208,6 +251,10 @@ class OpenCodeExecutor:
             cmd.append("--auto")
         if caps.has("--archived"):
             cmd.append("--archived")
+        if caps.has("--format"):
+            # JSON events carry per-step token usage; without them a Developer
+            # call is unmetered and its cost silently missing from every total.
+            cmd += ["--format", "json"]
         if caps.has("--dir"):                  # older CLIs
             cmd += ["--dir", str(workspace)]
         cmd.append(prompt)
@@ -245,12 +292,20 @@ class OpenCodeExecutor:
             raise
         finally:
             self._processes.pop(execution_id, None)
+        raw_out = ANSI.sub("", stdout_b.decode("utf-8", errors="replace"))
+        raw_err = ANSI.sub("", stderr_b.decode("utf-8", errors="replace"))
+        in_tok = out_tok = None
+        caps = self.caps
+        if caps is not None and caps.has("--format"):
+            raw_out, in_tok, out_tok, json_errors = parse_json_output(raw_out)
+            if json_errors:
+                raw_err = (raw_err + "\n" + "\n".join(json_errors)).strip()
         return ExecutionResult(
             execution_id=execution_id, task_id=task.id, worker_id=worker_id,
             exit_code=proc.returncode if proc.returncode is not None else -9,
-            stdout=ANSI.sub("", stdout_b.decode("utf-8", errors="replace"))[-200000:],
-            stderr=ANSI.sub("", stderr_b.decode("utf-8", errors="replace"))[-200000:], prompt=prompt,
-            started_at=started, finished_at=datetime.now(UTC), timed_out=timed_out)
+            stdout=raw_out[-200000:], stderr=raw_err[-200000:], prompt=prompt,
+            started_at=started, finished_at=datetime.now(UTC), timed_out=timed_out,
+            input_tokens=in_tok, output_tokens=out_tok)
 
     @staticmethod
     def _kill_group(proc: asyncio.subprocess.Process) -> None:

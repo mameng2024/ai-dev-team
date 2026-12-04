@@ -98,7 +98,8 @@ def empty_flow(note: str | None = None) -> dict:
     out = {"window_s": WINDOW_S,
            "roles": {r: {"thinking": False, "model": None, "task_id": None,
                          "task_title": None, "since": None,
-                         "elapsed_s": None, "last_done": None} for r in ROLES},
+                         "elapsed_s": None, "last_done": None,
+                         "usage": None} for r in ROLES},
            "edges": [{"from": f, "to": t, "label": lbl, "active": False, "last_at": None,
                       "age_s": None} for f, t, lbl in EDGES]}
     out["roles"]["developer"].update(count=0, active=[])
@@ -131,8 +132,10 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
     devs_out = [{"id": d["id"], "name": d.get("name") or "",
                  "provider": d.get("provider") or "",
                  "model": d.get("model"), "executor": d.get("executor") or "",
+                 "reasoning": d.get("reasoning") or "",
                  "thinking": False, "task_id": None, "task_title": None,
-                 "since": None, "elapsed_s": None, "last_done": None}
+                 "since": None, "elapsed_s": None, "last_done": None,
+                 "usage": None}
                 for d in roster]
     out["developers"] = devs_out
     if db_path is None or not Path(db_path).exists():
@@ -141,7 +144,7 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
     conn = sqlite3.connect(db_path, timeout=2.0)  # reads only
     conn.row_factory = sqlite3.Row
     try:
-        running, recent, events = _read(conn, project_id)
+        running, recent, events, usage_rows = _read(conn, project_id)
     except sqlite3.OperationalError:  # database from before v0.7 (no call log yet)
         return out
     finally:
@@ -230,6 +233,40 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
     for d in devs_out:
         d.pop("_used_model", None)
 
+    # Usage rollup per role and per Developer: this run (the newest run_id in
+    # the project) and all time.  A finished call with 0/0 tokens is unmetered
+    # (its executor reported no usage) — counted separately so the UI can say
+    # so instead of showing a misleading $0.
+    latest_run = recent[0]["run_id"] if recent else None
+
+    def _blank_usage():
+        return {"run_tokens": 0, "total_tokens": 0, "run_unmetered": 0,
+                "total_unmetered": 0, "run_parts": []}
+
+    role_usage = {r: _blank_usage() for r in ROLES}
+    dev_usage = {d["id"]: _blank_usage() for d in devs_out}
+    for u in usage_rows:
+        targets = []
+        r = role_of(u["role"], u["kind"], role_map)
+        if r:
+            targets.append(role_usage[r])
+        d = owner(u)
+        if d is not None:
+            targets.append(dev_usage[d["id"]])
+        for t in targets:
+            t["total_tokens"] += (u["in_t"] or 0) + (u["out_t"] or 0)
+            t["total_unmetered"] += u["unmetered"] or 0
+            if latest_run is not None and u["run_id"] == latest_run:
+                t["run_tokens"] += (u["in_t"] or 0) + (u["out_t"] or 0)
+                t["run_unmetered"] += u["unmetered"] or 0
+                t["run_parts"].append({"model": u["model"],
+                                       "input_tokens": u["in_t"] or 0,
+                                       "output_tokens": u["out_t"] or 0})
+    for r in ROLES:
+        roles[r]["usage"] = role_usage[r]
+    for d in devs_out:
+        d["usage"] = dev_usage[d["id"]]
+
     # Manager acceptance: busy from ACCEPTANCE_STARTED to ACCEPTANCE_ENDED, including
     # the test and contract checks that run before its model call.
     acc_start = acc_end = None
@@ -296,11 +333,20 @@ def _read(conn: sqlite3.Connection, project_id: str | None):
             WHERE c.status='RUNNING' {pc} ORDER BY c.id""", pp)]
     recent = [dict(r) for r in conn.execute(
         f"""SELECT c.role, c.kind, c.model, c.task_id, c.status, c.created_at,
-            c.finished_at, c.duration_ms, t.title AS task_title,
+            c.finished_at, c.duration_ms, c.run_id, t.title AS task_title,
             {AGE.format(col='c.finished_at')} AS finished_age_s
             FROM model_calls c LEFT JOIN tasks t ON t.id = c.task_id
             WHERE c.status<>'RUNNING' {pc}
             ORDER BY c.id DESC LIMIT 200""", pp)]
+    usage_rows = [dict(r) for r in conn.execute(
+        f"""SELECT c.role, c.kind, c.model, c.run_id,
+            SUM(c.input_tokens) AS in_t, SUM(c.output_tokens) AS out_t,
+            SUM(CASE WHEN COALESCE(c.input_tokens, 0) = 0
+                      AND COALESCE(c.output_tokens, 0) = 0
+                     THEN 1 ELSE 0 END) AS unmetered
+            FROM model_calls c
+            WHERE c.status<>'RUNNING' {pc}
+            GROUP BY c.role, c.kind, c.model, c.run_id""", pp)]
     if project_id:
         ev_where, ev_params = "WHERE e.project_id=? OR t.project_id=?", (project_id, project_id)
     else:
@@ -310,4 +356,4 @@ def _read(conn: sqlite3.Connection, project_id: str | None):
             {AGE.format(col='e.created_at')} AS age_s
             FROM events e LEFT JOIN tasks t ON t.id = e.task_id {ev_where}
             ORDER BY e.id DESC LIMIT 400""", ev_params)]
-    return running, recent, events
+    return running, recent, events, usage_rows

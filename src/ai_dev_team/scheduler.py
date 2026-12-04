@@ -410,6 +410,8 @@ class DurableScheduler:
             record(role=worker.id, kind="opencode",
                    model=claim.model_id or self.model_for(claim.task, worker),
                    status=status, input_text=result.prompt, output_text=out,
+                   input_tokens=getattr(result, "input_tokens", None),
+                   output_tokens=getattr(result, "output_tokens", None),
                    duration_ms=int((result.finished_at - result.started_at)
                                    .total_seconds() * 1000),
                    task_id=claim.task.id, project_id=claim.task.project_id,
