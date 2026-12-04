@@ -143,3 +143,7 @@ button.adddev:hover { color: var(--ink); border-color: var(--accent); }
 .diffbox { margin-top: 8px; }
 .diffbox summary { cursor: pointer; color: var(--mute); font-size: var(--text-sm); }
 .diffbox pre { margin: 6px 0 0; max-height: 240px; overflow: auto; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: var(--text-sm)/1.45 var(--font-mono, ui-monospace, Menlo, monospace); white-space: pre; color: var(--ink); }
+
+/* De-boxed panels: settings sections separate by background level,
+   borders stay only on inputs and inner result boxes. */
+.card { border-color: transparent; box-shadow: none; background: var(--surface-2); }
