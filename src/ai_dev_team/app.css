@@ -85,7 +85,7 @@ iframe { border: 0; width: 100%; height: 100%; background: var(--bg); }
 
 #runView.on {
   display: grid;
-  grid-template-columns: var(--colL, 250px) 14px minmax(420px, 1fr) 14px var(--colR, 380px);
+  grid-template-columns: var(--colL, 250px) 14px minmax(420px, 1fr);
   gap: 14px 0;
   padding: 14px 16px;
   overflow: hidden;
@@ -180,7 +180,12 @@ textarea { min-height: 96px; resize: vertical; }
 .draft-row .draft-id { color: var(--mute); font-size: var(--text-sm); min-width: 44px; }
 .draft-row input.draft-title { flex: 1; }
 .draft-row .draft-deps { white-space: nowrap; }
-.steps-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.steps-grid { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: start; }
+/* No right column anymore: the node inspector floats as a drawer over the
+   right edge, shown only while a flow node is selected. */
+#inspectorCard { position: fixed; top: 104px; right: 16px; z-index: 70;
+  width: min(400px, calc(100vw - 32px)); max-height: calc(100vh - 124px);
+  overflow: auto; box-shadow: var(--shadow-md); }
 .steps-grid .card.folded > :not(h3) { display: none; }
 .fold-head { cursor: pointer; }
 .fold-chev { margin-left: auto; display: inline-flex; flex: none; color: var(--mute);

@@ -108,7 +108,7 @@ document.addEventListener("keydown",e=>{
 // ---------- resizable side columns (widths persist)
 (function(){
   const rv=$("runView"); if(!rv) return;
-  for(const [prop,key] of [["--colL","aidt.colL"],["--colR","aidt.colR"]]){
+  for(const [prop,key] of [["--colL","aidt.colL"]]){
     const v=localStorage.getItem(key); if(v) rv.style.setProperty(prop, v+"px");
   }
   let rafPending=false;
@@ -128,7 +128,6 @@ document.addEventListener("keydown",e=>{
     });
   };
   drag("dragL","--colL","aidt.colL",".left",200,460,false);
-  drag("dragR","--colR","aidt.colR",".right",300,620,true);
 })();
 $("keysClose").onclick=()=>{ $("keysHelp").hidden=true; };
 $("keysHelp").addEventListener("click",e=>{ if(e.target.id==="keysHelp") $("keysHelp").hidden=true; });
