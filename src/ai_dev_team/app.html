@@ -50,6 +50,7 @@
 </div>
 <div class="conn-banner" id="connBanner" role="status" hidden>与本地服务连接中断，正在重连…</div>
 <div class="statusbar" id="statusBar">
+  <span class="sb-item">项目 <button type="button" class="sb-proj-btn" id="sbProjBtn">—</button></span>
   <span class="sb-item"><span class="dot" id="sbDot"></span><span id="sbState">空闲</span></span>
   <span class="sb-item" id="sbRun">运行中 0</span>
   <span class="sb-slot" id="sbPending"></span>
@@ -81,12 +82,13 @@
         <div class="devcol" id="devCol"><div class="skel"></div><div class="skel"></div></div>
         <div class="agent" id="ag-reviewer"><div class="body"><div class="name" data-role="reviewer">审核 <small>Reviewer</small></div><div class="state"></div><div class="meta mono model"></div><div class="meta task"></div><div class="meta lastdone"></div></div></div>
       </div>
-      <div class="flowfoot"><span class="ff-label">项目</span><select id="sbProjSel" class="sb-proj-sel" title="切换项目"></select><button type="button" class="btn btn-sm" id="sbAddProj">＋ 添加</button></div>
     </div>
     <div class="col" id="detail"></div>
   </div>
 
 </div>
+
+<div class="proj-pop" id="projPop" hidden></div>
 
 <div class="quit-mask" id="projMask" hidden>
   <div class="diff-dialog add-proj-dialog" role="dialog" aria-modal="true" aria-labelledby="projDlgTitle">

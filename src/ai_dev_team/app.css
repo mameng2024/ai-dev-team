@@ -96,12 +96,23 @@ iframe { border: 0; width: 100%; height: 100%; background: var(--bg); }
 .flowmeta:empty { display: none; }
 .flowmeta .fm-warn { color: var(--warn); font-size: var(--text-sm); font-weight: 600; }
 .flowmeta .fm-err { color: var(--err); font-size: var(--text-sm); font-weight: 600; }
-.sb-proj-sel { font: inherit; font-weight: 600; color: var(--ink); background: var(--surface-2);
-  border: 1px solid var(--line); border-radius: 6px; padding: 1px 4px; max-width: 220px; }
-/* Project switcher sits at the bottom of the flow card. */
-.flowfoot { display: flex; align-items: center; gap: 8px; margin-top: 12px;
-  padding-top: 10px; border-top: 1px solid var(--line); }
-.flowfoot .ff-label { color: var(--mute); font-size: var(--text-sm); font-weight: 600; }
+/* Status-bar project name: click opens a popover listing all projects,
+   with 添加项目 as the last row. The popover is fixed-positioned (the status
+   bar clips overflow, so it cannot live inside it); JS sets top/left on open. */
+.sb-proj-btn { font: inherit; font-weight: 600; color: var(--ink); background: var(--surface-2);
+  border: 1px solid var(--line); border-radius: 6px; padding: 1px 8px; cursor: pointer; max-width: 240px; }
+.sb-proj-btn:hover { background: var(--surface-3); }
+.proj-pop { position: fixed; z-index: 90;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: var(--shadow-md); padding: 6px; min-width: 250px; max-width: 340px; }
+.proj-pop .pp-item { display: block; width: 100%; text-align: left; padding: 7px 9px;
+  border: 0; border-radius: 6px; background: none; cursor: pointer; font: inherit; color: var(--ink); }
+.proj-pop .pp-item:hover { background: var(--surface-2); }
+.proj-pop .pp-item.on { background: var(--accent-soft); }
+.proj-pop .pp-item b { display: block; font-size: var(--text-base); }
+.proj-pop .pp-path { display: block; font-size: var(--text-xs); color: var(--mute); word-break: break-all; }
+.proj-pop .pp-add { border-top: 1px solid var(--line); border-radius: 0 0 6px 6px;
+  margin-top: 4px; padding-top: 9px; color: var(--accent); font-weight: 600; }
 .coldrag { cursor: col-resize; position: relative; }
 .coldrag::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 3px;
   transform: translateX(-50%); border-radius: 2px; background: transparent; transition: background .15s; }

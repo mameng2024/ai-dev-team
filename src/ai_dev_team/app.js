@@ -105,8 +105,11 @@ document.addEventListener("keydown",e=>{
   if((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==="k"){ e.preventDefault(); $("cmdk").hidden ? cmdkOpen() : cmdkClose(); }
   else if(e.key==="Escape" && !$("cmdk").hidden) cmdkClose();
 });
-// ---------- add-project dialog (the form used to live in the left column)
-if($("sbAddProj")) $("sbAddProj").onclick = () => { $("projMask").hidden = false; };
+// ---------- project popover + add-project dialog
+if($("sbProjBtn")) $("sbProjBtn").onclick = e => { e.stopPropagation(); const p = $("projPop"), b = $("sbProjBtn"); if(!p) return;
+  if(p.hidden){ const r = b.getBoundingClientRect(); p.style.top = (r.bottom + 4) + "px"; p.style.left = r.left + "px"; p.hidden = false; }
+  else p.hidden = true; };
+document.addEventListener("click", e => { const p = $("projPop"); if(p && !p.hidden && !p.contains(e.target)) p.hidden = true; });
 if($("projMaskClose")) $("projMaskClose").onclick = () => { $("projMask").hidden = true; };
 if($("projMask")) $("projMask").addEventListener("click", e => { if(e.target.id === "projMask") $("projMask").hidden = true; });
 $("keysClose").onclick=()=>{ $("keysHelp").hidden=true; };
@@ -262,27 +265,26 @@ function renderAll(force){
   renderDetail();
 }
 let ovLoaded = false;
-/* Project switching lives in the status bar now (the left column is gone):
-   a plain <select> with the same switch behaviour the project list had. */
+/* Project switching: the status bar shows the current project name; clicking
+   it opens a popover listing all projects, with 添加项目 as the last row. */
 function renderProjects(){
-  const sel = $("sbProjSel"); if(!sel) return;
-  if(!sel.dataset.bound){
-    sel.dataset.bound = "1";
-    sel.addEventListener("change", () => {
-      if(!sel.value || sel.value === current) return;
-      current = sel.value; localStorage.setItem("aidt.project", current);
-      $("req") && ($("req").id = "req-old");
-      renderAll(true); syncBoardProject();
-    });
+  const btn = $("sbProjBtn"), pop = $("projPop");
+  const cur = (ov.projects || []).find(x=>x.id===current);
+  if(btn) btn.textContent = ov.projects.length ? (cur ? (cur.name || cur.id) : "未选择项目") : "还没有项目";
+  if(!pop) return;
+  pop.innerHTML = "";
+  for(const p of ov.projects){
+    const item = el("button",{class:"pp-item"+(p.id===current?" on":"")},
+      el("b",{}, p.name || p.id),
+      el("span",{class:"pp-path"}, p.repo_path || ""));
+    item.onclick = () => { pop.hidden = true;
+      if(p.id !== current){ current = p.id; localStorage.setItem("aidt.project", current);
+        $("req") && ($("req").id = "req-old"); renderAll(true); syncBoardProject(); } };
+    pop.append(item);
   }
-  sel.innerHTML = "";
-  if(!ov.projects.length){
-    sel.append(el("option",{value:""},"还没有项目"));
-    return;
-  }
-  for(const p of ov.projects)
-    sel.append(el("option",{value:p.id}, p.name || p.id));
-  sel.value = current;
+  const add = el("button",{class:"pp-item pp-add"},"＋ 添加项目");
+  add.onclick = () => { pop.hidden = true; if($("projMask")) $("projMask").hidden = false; };
+  pop.append(add);
 }
 function busy(kind){ return jobsCache.some(j=>j.status==="running" && j.project===current && (!kind || j.kind===kind)); }
 async function approveDraft(andRun){
@@ -1170,9 +1172,9 @@ function renderOverview(){
   }
   const p = ov.projects.find(x=>x.id===current);
   if(!ov.projects.length){
-    box.append(el("span",{class:"hint"},"还没有登记任何项目，用卡片下方「＋ 添加」登记一个（只登记路径，不改仓库）。"));
+    box.append(el("span",{class:"hint"},"还没有登记任何项目，点顶部项目名、选「添加项目」登记一个（只登记路径，不改仓库）。"));
   } else if(!p){
-    box.append(el("span",{class:"hint"},"未选择项目：请在卡片下方切换。"));
+    box.append(el("span",{class:"hint"},"未选择项目：请点顶部项目名切换。"));
   } else {
     const kinds = Object.entries(p.counts || {}).filter(([,v])=>v);
     const wrap = el("div",{class:"ov-counts"});
