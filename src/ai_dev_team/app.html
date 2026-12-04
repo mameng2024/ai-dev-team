@@ -111,21 +111,6 @@
       <div class="insp-head" id="inspHead"></div>
       <div id="inspBody"></div>
     </div>
-    <div class="card" id="recordsCard">
-      <div class="records-tabs" role="tablist" aria-label="记录">
-        <button type="button" class="on" data-rtab="ops" role="tab" aria-selected="true">操作记录</button>
-        <button type="button" data-rtab="recent" role="tab" aria-selected="false">最近运行</button>
-        <button type="button" data-rtab="activity" role="tab" aria-selected="false">活动</button>
-        <button type="button" data-rtab="log" role="tab" aria-selected="false">日志</button>
-      </div>
-      <div class="rtab-pane" id="pane-ops"><div class="jobs" id="jobs"></div></div>
-      <div class="rtab-pane" id="pane-recent" hidden><div class="jobs" id="recentRuns"></div></div>
-      <div class="rtab-pane" id="pane-activity" hidden><div class="timeline" id="timeline"></div></div>
-      <div class="rtab-pane" id="pane-log" hidden>
-        <div class="loghead"><b id="logTitle">日志</b><span class="pill" id="logStatus" hidden></span><span class="spacer"></span><button class="btn btn-sm" id="copyLog" type="button">复制</button><button class="btn btn-sm danger" id="stop" disabled>停止</button></div>
-        <div id="logBlocks"><div class="hint">选择一条操作记录查看输出。</div></div>
-      </div>
-    </div>
     <div class="card" id="errCard" hidden>
       <h3>最近错误</h3>
       <div class="col err-list" id="errList"></div>

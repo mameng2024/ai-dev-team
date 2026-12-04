@@ -354,10 +354,6 @@ function renderDetail(){
   const c = p.counts||{};
   const planned = (p.total||0) > 0;
   const devDisabled = running || !planned;
-  box.append(el("div",{class:"card"},
-    el("h3",{},`${p.name||p.id} · 主分支 ${p.default_branch}`),
-    p.repo_ok ? "" : el("div",{class:"problems"},el("li",{},"仓库路径不存在了，请重新添加项目")),
-    el("div",{class:"mini"}, Object.entries(c).map(([k,v])=>el("span",{},`${STATUS[k]||k} ${v}`)))));
   if(draftState){
     const d = draftState;
     const panel = el("div",{class:"card draft-card"});
@@ -392,35 +388,20 @@ function renderDetail(){
   req.oninput = () => localStorage.setItem("aidt.req."+current, req.value);
   const stepsGrid = el("div",{class:"steps-grid"});
   const integ = p.integration, acc = p.acceptance || {};
-  const started = ["ASSIGNED","RUNNING","TESTING","REVIEWING","REWORK","MERGE_QUEUED","COMPLETED","BLOCKED","FAILED"]
-    .some(k=>c[k]);
-  const gsSteps = [
-    ["添加项目", true],
-    ["生成计划（草稿批准后写入看板）", !!(planned || draftState)],
-    ["开始开发", started],
-    ["任务完成并进入集成", (c.COMPLETED||0) > 0 || (integ?.commits||0) > 0],
-    ["整体验收", !!acc.status],
-  ];
-  const gsDone = gsSteps.filter(s=>s[1]).length;
-  if(gsDone < gsSteps.length){
-    const gs = el("div",{class:"card gs-card"});
-    gs.append(el("h3",{},"快速上手", el("span",{class:"pill"},`${gsDone}/${gsSteps.length}`)));
-    gs.append(el("div",{class:"gs-list"}, gsSteps.map(([label, done])=>
-      el("div",{class:"gs-row"+(done?" done":"")},
-        el("span",{class:"gs-ic"}, done ? "✓" : "○"), el("span",{},label)))));
-    box.append(gs);
-  }
-  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 写需求，让 Manager 和 Architect 规划"), req,
+  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 需求"), req,
     el("div",{class:"row",style:"margin-top:10px"},
       el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿")),
     el("div",{class:"hint"},"规划会调用 Manager 和 Architect 模型，先生成一份可编辑的草稿；你批准后才写入看板并开始开发。")), "s1", !!planned));
 
+  // Only the primary action is always shown; the repair actions appear when
+  // the state they fix actually exists (merge queue non-empty, tasks left
+  // mid-flight with nothing running, blocked tasks).
+  const devBtns = [el("button",{class:"btn primary",disabled:devDisabled?"":null,onclick:()=>start("run",{project:p.id,mode:"opencode"})},"开始正式开发")];
+  if(c.MERGE_QUEUED) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"));
+  if(!running && ((c.ASSIGNED||0) + (c.RUNNING||0)) > 0) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("recover")},"恢复中断任务"));
+  if(c.BLOCKED) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>{ if(confirm("把最新计划里阻塞的任务重新排队？旧计划的任务不受影响。")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务"));
   stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"② 开发", planned?"":lockBadge()),
-    el("div",{class:"row"},
-      el("button",{class:"btn primary",disabled:devDisabled?"":null,onclick:()=>start("run",{project:p.id,mode:"opencode"})},"开始正式开发"),
-      el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"),
-      el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("recover")},"恢复中断任务"),
-      el("button",{class:"btn",disabled:(devDisabled||!c.BLOCKED)?"":null,onclick:()=>{ if(confirm("把最新计划里阻塞的任务重新排队？旧计划的任务不受影响。")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务")),
+    el("div",{class:"row"}, ...devBtns),
     el("div",{class:"hint"}, (planned ? "OpenCode 在独立 worktree 写代码，测试、审核后合并到集成分支；main 不会被改动。" : "先完成第①步：写出需求并点击“规划并保存任务”，这里才会启用。")
       + (ov.concurrency ? ` 有效并发 ${ov.concurrency.effective}（配置 ${ov.concurrency.configured}，Developer ${ov.concurrency.developers}${ov.concurrency.provider_limit!=null?`，提供商限制 ${ov.concurrency.provider_limit}`:""}）。` : "")
       + (ov.process_probe === false ? " 系统进程探测不可用：中断的租约只会在到期后恢复。" : "")),
@@ -644,76 +625,22 @@ function dayLabel(ts){
 async function loadJobs(){
   lastOvAt = Date.now();
   try { jobsCache = (await api("/api/jobs")).jobs; markNet(true); } catch(e){ markNet(false); return; }
-  const box=$("jobs"); box.innerHTML="";
   renderAll();
   loadErrors();
-  if(!jobsCache.length) box.append(el("div",{class:"empty"},"还没有操作。"));
-  let lastDay="";
-  for(const j of jobsCache){
-    const dl=dayLabel(j.started);
-    if(dl!==lastDay){ lastDay=dl; box.append(el("div",{class:"job-day"},dl)); }
-    const t=new Date(j.started*1000).toLocaleTimeString();
-    box.append(el("div",{class:"job"+(j.id===jobId?" on":""),onclick:()=>selectJob(j.id)},
-      el("span",{class:"dot "+j.status}), el("span",{},`${j.label}${j.project?" · "+j.project:""}`),
-      el("span",{class:"spacer"}), el("span",{class:"empty"},`${JOBST[j.status]} ${t}`)));
-  }
-  if(jobId === null && jobsCache.length){ jobId = jobsCache[0].id; openJobId = jobId; pollLog(); }
-  renderLogBlocks();
+  if(jobId === null && jobsCache.length){ jobId = jobsCache[0].id; openJobId = jobId; }
 }
 const jobBuf = new Map();  // job id -> {lines: [], next: 0}
 let openJobId = null;
 function bufFor(id){ let b = jobBuf.get(id); if(!b){ b = {lines: [], next: 0}; jobBuf.set(id, b); } return b; }
-function renderLogBlocks(){
-  const box = $("logBlocks"); if(!box) return;
-  const openPre = box.querySelector(".logblock.open pre");
-  const keepScroll = openPre ? {top: openPre.scrollTop,
-    atBottom: openPre.scrollTop + openPre.clientHeight >= openPre.scrollHeight - 30} : null;
-  box.innerHTML = "";
-  if(!jobsCache.length){ box.append(el("div",{class:"hint"},"还没有操作。")); return; }
-  for(const j of jobsCache.slice(0, 10)){
-    const buf = bufFor(j.id), open = j.id === openJobId;
-    const head = el("div",{class:"lb-head"},
-      el("span",{class:"dot "+j.status}),
-      el("span",{class:"lb-label"}, j.label),
-      j.project ? el("span",{class:"lb-meta"}, j.project) : "",
-      el("span",{class:"lb-meta"}, JOBST[j.status] || j.status),
-      el("span",{class:"lb-meta"}, new Date(j.started*1000).toLocaleTimeString("zh-CN",{hour12:false})),
-      el("span",{class:"lb-lines"}, buf.lines.length ? buf.lines.length + " 行" : ""),
-      el("span",{class:"lb-meta"}, open ? "▾" : "▸"));
-    head.onclick = () => { if(openJobId === j.id){ openJobId = null; renderLogBlocks(); } else selectJob(j.id); };
-    const block = el("div",{class:"logblock"+(open?" open":"")}, head);
-    if(open){
-      const pre = el("pre",{}, buf.lines.length ? buf.lines.join("\n") + "\n" : "（暂无输出）");
-      pre.dataset.job = j.id;
-      block.append(pre);
-    }
-    box.append(block);
-  }
-  if(keepScroll){ const pre = box.querySelector(".logblock.open pre");
-    if(pre) pre.scrollTop = keepScroll.atBottom ? pre.scrollHeight : keepScroll.top; }
-}
-function selectJob(id){ jobId=id; openJobId=id; pollLog(); loadJobs();
-  document.querySelector('.records-tabs button[data-rtab="log"]')?.click(); }
+function selectJob(id){ jobId=id; openJobId=id; pollLog(); loadJobs(); }
+/* The records/log panel is gone (kept the page to status + steps only); this
+   poll now only tracks the latest job so the view refreshes when it finishes. */
 async function pollLog(){
   if(!jobId) return;
   const buf = bufFor(jobId);
   let j; try { j = await api(`/api/jobs/${jobId}?since=${buf.next}`); } catch(e){ return; }
-  if(j.lines.length){ buf.lines.push(...j.lines); if(buf.lines.length > 2000) buf.lines.splice(0, buf.lines.length - 2000);
-    const pre = document.querySelector(`.logblock.open pre[data-job="${jobId}"]`);
-    if(pre){ const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
-      pre.textContent = buf.lines.join("\n") + "\n"; if(atBottom) pre.scrollTop = pre.scrollHeight; }
-    const cnt = document.querySelector(".logblock.open .lb-lines"); if(cnt) cnt.textContent = buf.lines.length + " 行"; }
+  if(j.lines.length){ buf.lines.push(...j.lines); if(buf.lines.length > 2000) buf.lines.splice(0, buf.lines.length - 2000); }
   buf.next = j.next; since = j.next;
-  $("logTitle").textContent = `${j.label}${j.project?" · "+j.project:""} — ${JOBST[j.status]}${j.exit_code!=null&&j.status==="failed"?" (退出码 "+j.exit_code+")":""}`;
-  const stPill = $("logStatus");
-  if(stPill){ stPill.hidden = false; stPill.className = "pill" + (j.status==="failed"?" warn":""); stPill.textContent = JOBST[j.status] || j.status; }
-  if(j.error){
-    const hint = `${j.error.code} · ${j.error.hint}`;
-    $("logTitle").textContent += " — " + hint;
-    $("logTitle").title = hint;
-  }
-  $("stop").disabled = j.status!=="running";
-  $("stop").onclick = async () => { if(confirm("停止这个操作？进行中的任务会在恢复后重新排队。")) { await api(`/api/jobs/${jobId}/stop`,{}); toast("正在停止…"); } };
   if(j.status!=="running" && !finishedSeen.has(j.id)){ finishedSeen.add(j.id); refresh(); }
 }
 
