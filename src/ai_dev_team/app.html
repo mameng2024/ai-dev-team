@@ -10,15 +10,17 @@
 <script src="/theme.js"></script>
 </head>
 <body>
-<div class="top">
-  <h1>AI Dev Team</h1>
-  <div class="tabs">
+<div class="shell">
+<aside class="rail">
+  <div class="rail-brand">AI Dev Team</div>
+  <nav class="tabs rail-nav" aria-label="主导航">
     <button data-tab="run" class="on">项目与运行</button>
     <button data-tab="board">看板</button>
+    <button data-tab="issues">问题<span class="rail-badge" id="issBadge" hidden></span></button>
     <button data-tab="settings">模型设置</button>
-  </div>
+  </nav>
   <button class="btn cmdk-hint" id="cmdkBtn" title="全局搜索与命令">搜索 <kbd>⌘K</kbd></button>
-  <span class="spacer"></span>
+  <div class="rail-flex"></div>
   <details class="disp-menu" id="dispMenu">
     <summary>显示</summary>
     <div class="disp-panel">
@@ -46,7 +48,8 @@
   </details>
   <span class="pill" id="ready">检查中…</span>
   <button class="btn" id="quit">退出</button>
-</div>
+</aside>
+<div class="main-col">
 <div class="conn-banner" id="connBanner" role="status" hidden>与本地服务连接中断，正在重连…</div>
 <div class="statusbar" id="statusBar">
   <span class="sb-item">项目 <button type="button" class="sb-proj-btn" id="sbProjBtn">—</button></span>
@@ -111,6 +114,7 @@
   <div id="inspBody"></div>
 </div>
 
+<div class="view" id="issuesView"><div class="issues-wrap" id="issuesWrap"></div></div>
 <div class="view" id="boardView"><iframe id="boardFrame" title="看板"></iframe></div>
 <div class="view" id="settingsView"><iframe id="settingsFrame" title="模型设置"></iframe></div>
 <div class="toast" id="toast"></div>
@@ -132,6 +136,8 @@
   </div>
 </div>
 
+</div>
+</div>
 <div id="cmdk" hidden>
   <div class="cmdk-box" role="dialog" aria-label="全局搜索与命令">
     <input id="cmdkInput" placeholder="搜索项目、设置分区、动作…" autocomplete="off">

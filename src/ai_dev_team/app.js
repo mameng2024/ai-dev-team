@@ -23,6 +23,8 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => showTab
 function showTab(tab){
   document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on", x.dataset.tab===tab));
   $("runView").classList.toggle("on", tab==="run");
+  $("issuesView").classList.toggle("on", tab==="issues");
+  if(tab==="issues") renderIssues();
   $("boardView").classList.toggle("on", tab==="board");
   $("settingsView").classList.toggle("on", tab==="settings");
   const q = "token="+encodeURIComponent(TOKEN)+"&embed=1";
@@ -45,6 +47,42 @@ function gotoSetting(hash){
   showTab("settings");
   if(!fresh) setTimeout(()=>f.contentWindow?.postMessage({type:"aidt-nav",hash},location.origin),80);
 }
+function renderIssues(){
+  const box = $("issuesWrap"); if(!box) return;
+  box.innerHTML = "";
+  const jump = pid => { if(pid !== current){ current = pid;
+      localStorage.setItem("aidt.project", pid); renderAll(true); syncBoardProject(); } showTab("run"); };
+  const pending = (ov.projects || []).filter(p => { const a = p.acceptance || {};
+    return (a.status === "AWAITING_HUMAN" || a.status === "GAPS") && !a.stale; });
+  const sec1 = el("div",{class:"card"}, el("h3",{},`待你处理（${pending.length}）`));
+  if(pending.length) for(const p of pending)
+    sec1.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
+      el("span",{class:"hint"}, (p.acceptance || {}).status === "GAPS" ? "验收发现缺口" : "等你人工验收"),
+      el("span",{style:"flex:1"}),
+      el("button",{class:"btn btn-sm",onclick:()=>{ jump(p.id);
+        setTimeout(()=>$("acceptCard")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); }},"去处理")));
+  else sec1.append(el("div",{class:"empty"},"没有等你处理的项目。"));
+  box.append(sec1);
+  const blockedP = (ov.projects || []).filter(p => { const c = p.counts || {};
+    return (c.BLOCKED || 0) + (c.FAILED || 0) > 0; });
+  const sec2 = el("div",{class:"card"}, el("h3",{},`阻塞 / 失败（${blockedP.length} 个项目）`));
+  if(blockedP.length) for(const p of blockedP){ const c = p.counts || {};
+    sec2.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
+      el("span",{class:"hint"}, `阻塞 ${c.BLOCKED || 0} · 失败 ${c.FAILED || 0}`),
+      el("span",{style:"flex:1"}),
+      el("button",{class:"btn btn-sm",onclick:()=>jump(p.id)},"去查看"))); }
+  else sec2.append(el("div",{class:"empty"},"没有阻塞或失败的任务。"));
+  box.append(sec2);
+  const sec3 = el("div",{class:"card"}, el("h3",{},"最近错误 ", el("span",{class:"hint"},"本次启动以来")));
+  if(lastErrRows.length){ const list = el("div",{class:"col err-list"});
+    for(const r of lastErrRows.slice(0, 20)) list.append(errRow(r));
+    sec3.append(list); }
+  else sec3.append(el("div",{class:"empty"},"本次启动以来没有错误。"));
+  box.append(sec3);
+}
+document.addEventListener("keydown", e => {
+  if((e.metaKey || e.ctrlKey) && e.key === ","){ e.preventDefault(); showTab("settings"); }
+});
 function cmdkItems(){
   const items=[];
   const view=(tab,ttl,kw)=>items.push({cat:"视图",ttl,kw,run:()=>showTab(tab)});
@@ -578,6 +616,7 @@ async function loadErrors(){
       detail:e.run_id?"运行 "+e.run_id:""}))];
   lastErrSig = [...new Set(rows.map(r => r.run || ""))].join("|");
   const errDismissed = lastErrSig && localStorage.getItem("aidt.errDismissed") === lastErrSig;
+  lastErrRows = rows;
   $("errCard").hidden = !rows.length || !!errDismissed;
   $("errDismiss").onclick = () => { localStorage.setItem("aidt.errDismissed", lastErrSig); $("errCard").hidden = true; };
   const box=$("errList");
@@ -1077,7 +1116,7 @@ setInterval(()=>{
 // counts, the four-role state, configuration problems and the latest run / error. The
 // four-role flow diagram (团队协作) and the ①…④ business controls stay untouched, and
 // 运行历史 stays a secondary entry: it reads /api/jobs, exactly like this card.
-let flowError = "", errorsState = {loaded:false, count:0, errs:0, warns:0, msg:""}, ovJobs = [], lastErrSig = "";
+let flowError = "", errorsState = {loaded:false, count:0, errs:0, warns:0, msg:""}, ovJobs = [], lastErrSig = "", lastErrRows = [];
 const OV_ROLES = ["manager","architect","developer","reviewer"];
 function setPill(id, cls, text){
   const b = $(id); if(!b) return;
@@ -1123,6 +1162,11 @@ function updateStatusBar(){
       setTimeout(()=>$("acceptCard")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); };
     slot.append(b);
   }
+  const issBadge = $("issBadge");
+  if(issBadge){ const nBlk = (ov.projects || []).reduce((a,p)=>{ const c=p.counts||{};
+      return a + (((c.BLOCKED||0)+(c.FAILED||0)) > 0 ? 1 : 0); }, 0);
+    const nIss = (errorsState.errs || 0) + pending.length + nBlk;
+    issBadge.hidden = !nIss; issBadge.textContent = nIss; }
   const errEl = $("sbErr");
   if(errorsState.loaded && (errorsState.errs || 0) > 0){ errEl.hidden = false;
     errEl.textContent = `错误 ${errorsState.errs}` + (errorsState.warns ? ` · 警告 ${errorsState.warns}` : ""); }
