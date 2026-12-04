@@ -348,7 +348,7 @@ textarea { min-height: 96px; resize: vertical; }
 #flowCard { border-color: var(--line-strong); box-shadow: var(--shadow-md); }
 /* The four-column pipeline layout is the only layout: it stays put at every
    window size instead of reflowing into a 2x2 grid whose edges cross. */
-.flow { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 48px; row-gap: 16px; padding: 26px 2px 26px; }
+.flow { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 48px; row-gap: 16px; padding: 26px 2px 68px; }
 #ag-manager { order: 1; }
 #ag-architect { order: 2; }
 #devCol { order: 3; }
@@ -417,7 +417,7 @@ textarea { min-height: 96px; resize: vertical; }
 .edge { fill: none; stroke: var(--line-strong); stroke-width: 4; stroke-linecap: round; transition: stroke .3s; }
 .edge.on { stroke-dasharray: 10 8; animation: flowdash .6s linear infinite; }
 @keyframes flowdash { from { stroke-dashoffset: 18; } to { stroke-dashoffset: 0; } }
-.elabel { font-size: var(--text-xs); fill: var(--mute); paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }
+.elabel { font-size: 12px; fill: var(--mute); paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }
 .elabel.on { font-weight: 600; }
 .elabel .etime { font-size: var(--text-xs); font-weight: 400; opacity: .75; }
 
@@ -437,3 +437,7 @@ textarea { min-height: 96px; resize: vertical; }
 }
 
 #errList { max-height: 240px; overflow-y: auto; }
+
+.agent { display: flex; }
+.agent .body { flex: 1; display: flex; flex-direction: column; }
+.agent .lastdone { margin-top: auto; }

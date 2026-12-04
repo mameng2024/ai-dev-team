@@ -379,9 +379,10 @@ function renderDetail(){
   req.oninput = () => localStorage.setItem("aidt.req."+current, req.value);
   const stepsGrid = el("div",{class:"steps-grid"});
   const integ = p.integration, acc = p.acceptance || {};
-  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 需求"), req,
+  const s1Card = foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 需求"), req,
     el("div",{class:"row",style:"margin-top:10px"},
-      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿"))), "s1", !!planned));
+      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿"))), "s1", !!planned);
+  $("step1").replaceChildren(s1Card);
 
   // Only the primary action is always shown; the repair actions appear when
   // the state they fix actually exists (merge queue non-empty, tasks left
@@ -733,9 +734,7 @@ function renderAgents(d){
     box.classList.toggle("thinking", !!info.thinking);
     box.classList.toggle("blocked", false);
     box.classList.toggle("done", !info.thinking && !!info.last_done);
-    const state = info.thinking ? `思考中 ${flowSecs(info.elapsed_s)}`
-      : info.last_done ? (info.last_done.status === "OK" ? "已完成" : "上次未成功")
-      : "尚未开始";
+    const state = info.thinking ? `工作中 ${flowSecs(info.elapsed_s)}` : "空闲";
     const st = box.querySelector(".state"); st.textContent = state; st.title = state;
     const m = box.querySelector(".model");
     if(m){ m.textContent = shortModel(info.model || ""); m.title = info.model || ""; }
@@ -780,8 +779,7 @@ function renderDevelopers(d){
       ...(dev.name ? [el("span",{class:"devid"}, dev.id)] : []));
     name.title = dev.id;
     const st = box.querySelector(".state");
-    const state = dev.thinking ? `执行中 ${flowSecs(dev.elapsed_s)}`
-      : dev.last_done ? (dev.last_done.status === "OK" ? "已完成" : "上次未成功") : "尚未开始";
+    const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}` : "空闲";
     st.textContent = state; st.title = state;
     const m = box.querySelector(".model");
     m.textContent = shortModel(dev.model || "") + (dev.executor && dev.executor !== "llm" ? " · " + dev.executor : "");
@@ -818,8 +816,9 @@ function edgeGeom(fromId, toId, kind, flow, nextId){
   }
   if(kind === "return"){
     if(wide){
-      const y = Math.min(a.t, z.t) - 22;
-      return {d:`M${a.cx},${a.t-2} Q${(a.cx+z.cx)/2},${y} ${z.cx},${z.t-2}`, lx:(a.cx+z.cx)/2, ly:y+4, anchor:"middle"};
+      const y = Math.max(a.b, z.b) + 42;
+      return {d:`M${a.cx},${a.b+2} L${a.cx},${y} L${z.cx},${y} L${z.cx},${z.b+2}`,
+              lx:(a.cx+z.cx)/2, ly:y+15, anchor:"middle"};
     }
     const midY = (a.t + z.b) / 2;
     return {d:`M${a.cx},${a.t-pad} L${a.cx},${midY} L${z.cx},${midY} L${z.cx},${z.b+pad}`,

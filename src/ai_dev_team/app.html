@@ -64,9 +64,10 @@
       <h3>最近错误 <span class="hint">本次启动以来</span><span style="flex:1"></span><button type="button" class="btn btn-sm" id="errDismiss">标为已处理</button></h3>
       <div class="col err-list" id="errList"></div>
     </div>
+    <div id="step1"></div>
     <div class="card" id="flowCard">
       <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
-        <span class="legend-wrap" tabindex="0"><span class="legend-label">图例</span><span class="legend-pop"><span class="flowlegend"><span><i class="ring"></i>执行中</span><span><i class="done"></i>已完成</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span><span class="flowedge-note"><i></i>交接中</span></span></span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><button type="button" class="btn btn-sm" id="replayBtn">回放</button></div>
+        <span class="flowlegend"><span><i class="ring"></i>工作中</span><span><i class="done"></i>已完成</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span><span class="flowedge-note"><i></i>交接中</span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><button type="button" class="btn btn-sm" id="replayBtn">回放</button></div>
       <div class="flowmeta" id="flowMeta"></div>
       <div class="replaybar" id="replayBar" hidden>
         <input type="range" id="replayRange" min="0" max="0" value="0">
