@@ -116,6 +116,14 @@ html[data-font="large"] {
   box-sizing: border-box;
 }
 
+/* Author display rules (.pill, .replaybar, .sb-item …) silently defeat the
+   hidden attribute, so elements meant to be hidden stayed visible (the replay
+   bar and the flow-stale pill rendered permanently). One global guard fixes
+   the whole class of bug. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   background: var(--bg);
