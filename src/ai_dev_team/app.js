@@ -258,6 +258,9 @@ $("replayBtn")?.addEventListener("click", ()=>{
 });
 $("replayExit")?.addEventListener("click", ()=>setReplay(false));
 $("replayRange")?.addEventListener("input", applyReplay);
+let replayDragging = false;
+$("replayRange")?.addEventListener("pointerdown", ()=>{ replayDragging = true; });
+window.addEventListener("pointerup", ()=>{ replayDragging = false; });
 
 async function loadTimeline(){
   const box = $("timeline"); if(!box || !current) return;
@@ -277,7 +280,7 @@ async function loadTimeline(){
       if(it.task_id) row.onclick = () => openTaskOnBoard(it.task_id);
       box.append(row);
     }
-    if(replayOn) applyReplay();
+    if(replayOn && !replayDragging) applyReplay();
   } catch(e){ /* timeline is optional chrome */ }
 }
 let draftState = null, draftSig = "", draftEdits = {}, draftRemoved = new Set();
@@ -308,7 +311,10 @@ function renderAll(force){
   if(!force && (active==="req" || active==="accnote"
       || document.activeElement?.classList?.contains("draft-title"))) return;
   lastKey = key;
+  const scroller = $("detail")?.closest(".mid");
+  const keepScroll = (!force && scroller) ? scroller.scrollTop : null;
   renderDetail();
+  if(keepScroll !== null && scroller) scroller.scrollTop = keepScroll;
 }
 let ovLoaded = false;
 /* Project switching: the status bar shows the current project name; clicking
@@ -774,7 +780,8 @@ function renderAgents(d){
     box.classList.toggle("blocked", false);
     box.classList.toggle("done", !info.thinking && !!info.last_done);
     const state = info.thinking ? `工作中 ${flowSecs(info.elapsed_s)}` : "空闲";
-    const st = box.querySelector(".state"); st.textContent = state; st.title = state;
+    const st = box.querySelector(".state");
+    if(st.textContent !== state){ st.textContent = state; st.title = state; }
     const m = box.querySelector(".model");
     if(m){ m.textContent = shortModel(info.model || ""); m.title = info.model || ""; }
     const t = box.querySelector(".task");
@@ -813,19 +820,22 @@ function renderDevelopers(d){
     box.classList.toggle("thinking", !!dev.thinking);
     box.classList.toggle("done", !dev.thinking && !!dev.last_done);
     const name = box.querySelector(".name");
-    name.replaceChildren(roleIcon("developer"), document.createTextNode(dev.name || dev.id),
-      el("small",{},"Developer"),
-      ...(dev.name ? [el("span",{class:"devid"}, dev.id)] : []));
-    name.title = dev.id;
+    const nsig = (dev.name || "") + "|" + dev.id;
+    if(box.dataset.nsig !== nsig){ box.dataset.nsig = nsig;
+      name.replaceChildren(roleIcon("developer"), document.createTextNode(dev.name || dev.id),
+        el("small",{},"Developer"),
+        ...(dev.name ? [el("span",{class:"devid"}, dev.id)] : []));
+      name.title = dev.id; }
     const st = box.querySelector(".state");
     const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}` : "空闲";
-    st.textContent = state; st.title = state;
+    if(st.textContent !== state){ st.textContent = state; st.title = state; }
     const m = box.querySelector(".model");
-    m.textContent = shortModel(dev.model || "") + (dev.executor && dev.executor !== "llm" ? " · " + dev.executor : "");
-    m.title = (dev.model || "") + (dev.provider ? " · " + dev.provider : "");
+    const mText = shortModel(dev.model || "") + (dev.executor && dev.executor !== "llm" ? " · " + dev.executor : "");
+    if(m.textContent !== mText){ m.textContent = mText;
+      m.title = (dev.model || "") + (dev.provider ? " · " + dev.provider : ""); }
     const t = box.querySelector(".task");
-    t.textContent = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "当前没有任务";
-    t.title = t.textContent;
+    const tText = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "当前没有任务";
+    if(t.textContent !== tText){ t.textContent = tText; t.title = tText; }
     paintLastDone(box, dev);
     bindMetaActions(box, dev);
   }
@@ -876,9 +886,16 @@ function edgeGeom(fromId, toId, kind, flow, nextId){
   return {d:`M${a.cx},${a.b+pad} L${a.cx},${midY} L${z.cx},${midY} L${z.cx},${z.t-pad}`,
           lx:a.cx-10, ly:midY+4, anchor:"end", hideNarrow:true};
 }
+let lastEdgeSig = "";
 function renderEdges(d){
   const flow = $("flow"), g = $("flowEdges"), defs = $("flowSvg").querySelector("defs");
   if(!flow.offsetWidth) return;  // tab hidden
+  const anchors = ["ag-manager","ag-architect","ag-reviewer",
+    ...[...flow.querySelectorAll(".agent")].map(b=>b.id)];
+  const sig = JSON.stringify([d.edges.map(e=>[e.from,e.to,e.label,e.active,e.last_at]),
+    anchors.map(id=>{ const b=$(id); return b ? [b.offsetLeft,b.offsetTop,b.offsetWidth,b.offsetHeight] : 0; })]);
+  if(sig === lastEdgeSig) return;
+  lastEdgeSig = sig;
   g.innerHTML = ""; defs.innerHTML = "";
   const NS = "http://www.w3.org/2000/svg";
   const mk = (tag, attrs) => { const e=document.createElementNS(NS, tag); for(const [k,v] of Object.entries(attrs)) e.setAttribute(k,v); return e; };

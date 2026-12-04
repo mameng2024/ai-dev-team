@@ -35,7 +35,7 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; }
   .grid > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 
-.settings-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; margin-top: 8px; }
+.settings-pair { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; margin-top: 8px; }
 .settings-pair h2 { margin-top: 12px; }
 @media (max-width: 900px) { .settings-pair { grid-template-columns: 1fr; } }
 
