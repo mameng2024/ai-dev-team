@@ -693,8 +693,7 @@ function renderLogBlocks(){
     if(pre) pre.scrollTop = keepScroll.atBottom ? pre.scrollHeight : keepScroll.top; }
 }
 function selectJob(id){ jobId=id; openJobId=id; pollLog(); loadJobs();
-  const lc = document.querySelector(".logcard");
-  if(lc && lc.classList.contains("collapsed")){ lc.classList.remove("collapsed"); const t = $("logToggle"); if(t) t.textContent = "收起"; } }
+  document.querySelector('.records-tabs button[data-rtab="log"]')?.click(); }
 async function pollLog(){
   if(!jobId) return;
   const buf = bufFor(jobId);
@@ -1129,11 +1128,11 @@ for(const btn of document.querySelectorAll(".records-tabs button[data-rtab]")){
     }
   };
 }
-if($("logToggle")) $("logToggle").onclick = () => {
-  const lc = document.querySelector(".logcard"); if(!lc) return;
-  const collapsed = lc.classList.toggle("collapsed");
-  $("logToggle").textContent = collapsed ? "展开" : "收起";
-};
+const dispMenu = $("dispMenu");
+if(dispMenu){
+  document.addEventListener("click", e=>{ if(dispMenu.open && !dispMenu.contains(e.target)) dispMenu.open = false; });
+  dispMenu.querySelectorAll("select").forEach(s=>s.addEventListener("change", ()=>{ dispMenu.open = false; }));
+}
 if($("copyLog")) $("copyLog").onclick = async () => {
   const id = openJobId || jobId, buf = id ? jobBuf.get(id) : null;
   const txt = buf ? buf.lines.join("\n") : "";
@@ -1187,6 +1186,24 @@ function updateTopStat(){
   t.className="topstat"+(n?" run":"");
   t.append(el("span",{class:"dot"}), document.createTextNode(n?`执行中 ${n}`:"空闲"));
   if(errorsState.loaded && errorsState.count>0) t.append(el("span",{class:"errn"},`错误 ${errorsState.count}`));
+  updateStatusBar();
+}
+/* One-glance status bar under the top bar: current project, overall state,
+   running count, pending-approval button and the cost estimate. Everything on
+   it is derived from the same data the top stat and overview already load. */
+function updateStatusBar(){
+  const bar = $("statusBar"); if(!bar) return;
+  const proj = (ov.projects||[]).find(x=>x.id===current);
+  $("sbProj").textContent = proj ? (proj.name || proj.id) : "未选择项目";
+  let n=0;
+  if(flowData){ for(const info of Object.values(flowData.roles||{})) if(info.thinking) n++;
+    for(const d of flowData.developers||[]) if(d.thinking) n++; }
+  const counts = (proj && proj.counts) || {};
+  const blocked = ((counts.BLOCKED||0) + (counts.FAILED||0)) > 0;
+  $("sbDot").className = "dot" + (blocked ? " sb-err" : n ? " sb-run" : "");
+  $("sbState").textContent = blocked ? "有阻塞" : n ? "执行中" : "空闲";
+  $("sbRun").textContent = `运行中 ${n}`;
+  const slot = $("sbPending"); slot.innerHTML = "";
   const pending = (ov.projects||[]).filter(p=>{ const a=p.acceptance||{};
     return (a.status==="AWAITING_HUMAN" || a.status==="GAPS") && !a.stale; });
   if(pending.length){
@@ -1196,8 +1213,14 @@ function updateTopStat(){
       if(pid !== current){ current = pid; localStorage.setItem("aidt.project", pid); renderAll(true); syncBoardProject(); }
       showTab("run");
       setTimeout(()=>$("acceptCard")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); };
-    t.append(b);
+    slot.append(b);
   }
+  const errEl = $("sbErr");
+  if(errorsState.loaded && errorsState.count>0){ errEl.hidden = false; errEl.textContent = `错误 ${errorsState.count}`; }
+  else errEl.hidden = true;
+  const cst = flowData && flowData.cost;
+  $("sbCost").textContent = cst && cst.calls
+    ? `估算 ${fmtUsd(cst.usd)} · 令牌 ${((cst.input_tokens||0)+(cst.output_tokens||0)).toLocaleString("en-US")}` : "";
 }
 function renderFlowOverview(){
   updateTopStat();

@@ -20,30 +20,44 @@
   <button class="btn cmdk-hint" id="cmdkBtn" title="全局搜索与命令">搜索 <kbd>⌘K</kbd></button>
   <span class="topstat" id="topStat"></span>
   <span class="spacer"></span>
-  <label class="theme-pick"><span>显示</span>
-    <select id="themeMode" data-theme-select aria-label="显示模式">
-      <option value="system">跟随系统</option>
-      <option value="light">浅色</option>
-      <option value="dark">深色</option>
-    </select>
-  </label>
-  <label class="theme-pick"><span>字号</span>
-    <select id="fontMode" data-font-select aria-label="字号">
-      <option value="small">小</option>
-      <option value="standard">标准</option>
-      <option value="large">大</option>
-    </select>
-  </label>
-  <label class="theme-pick"><span>密度</span>
-    <select id="densityMode" data-density-select aria-label="密度">
-      <option value="comfortable">舒适</option>
-      <option value="compact">紧凑</option>
-    </select>
-  </label>
+  <details class="disp-menu" id="dispMenu">
+    <summary>显示</summary>
+    <div class="disp-panel">
+      <label class="theme-pick"><span>主题</span>
+        <select id="themeMode" data-theme-select aria-label="显示模式">
+          <option value="system">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </label>
+      <label class="theme-pick"><span>字号</span>
+        <select id="fontMode" data-font-select aria-label="字号">
+          <option value="small">小</option>
+          <option value="standard">标准</option>
+          <option value="large">大</option>
+        </select>
+      </label>
+      <label class="theme-pick"><span>密度</span>
+        <select id="densityMode" data-density-select aria-label="密度">
+          <option value="comfortable">舒适</option>
+          <option value="compact">紧凑</option>
+        </select>
+      </label>
+    </div>
+  </details>
   <span class="pill" id="ready">检查中…</span>
   <button class="btn" id="quit">退出</button>
 </div>
 <div class="conn-banner" id="connBanner" role="status" hidden>与本地服务连接中断，正在重连…</div>
+<div class="statusbar" id="statusBar">
+  <span class="sb-item">项目 <b id="sbProj">—</b></span>
+  <span class="sb-item"><span class="dot" id="sbDot"></span><span id="sbState">空闲</span></span>
+  <span class="sb-item" id="sbRun">运行中 0</span>
+  <span class="sb-slot" id="sbPending"></span>
+  <span class="spacer"></span>
+  <span class="sb-item sb-errn" id="sbErr" hidden></span>
+  <span class="sb-item" id="sbCost"></span>
+</div>
 
 <div class="view on" id="runView">
   <div class="col left">
@@ -73,7 +87,7 @@
   <div class="col mid">
     <div class="card" id="flowCard">
       <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
-        <span class="flowlegend"><span><i class="ring"></i>执行中</span><span><i class="done"></i>已完成</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span><span class="flowedge-note"><i></i>交接中</span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><span class="flowcost" id="flowCost"></span><button type="button" class="btn btn-sm" id="replayBtn">回放</button></div>
+        <span class="legend-wrap" tabindex="0"><span class="legend-label">图例</span><span class="legend-pop"><span class="flowlegend"><span><i class="ring"></i>执行中</span><span><i class="done"></i>已完成</span><span><i class="blk"></i>阻塞</span><span><i></i>空闲</span></span><span class="flowedge-note"><i></i>交接中</span></span></span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><span class="flowcost" id="flowCost"></span><button type="button" class="btn btn-sm" id="replayBtn">回放</button></div>
       <div class="replaybar" id="replayBar" hidden>
         <input type="range" id="replayRange" min="0" max="0" value="0">
         <span class="replay-time" id="replayTime"></span>
@@ -102,18 +116,19 @@
         <button type="button" class="on" data-rtab="ops" role="tab" aria-selected="true">操作记录</button>
         <button type="button" data-rtab="recent" role="tab" aria-selected="false">最近运行</button>
         <button type="button" data-rtab="activity" role="tab" aria-selected="false">活动</button>
+        <button type="button" data-rtab="log" role="tab" aria-selected="false">日志</button>
       </div>
       <div class="rtab-pane" id="pane-ops"><div class="jobs" id="jobs"></div></div>
       <div class="rtab-pane" id="pane-recent" hidden><div class="jobs" id="recentRuns"></div></div>
       <div class="rtab-pane" id="pane-activity" hidden><div class="timeline" id="timeline"></div></div>
+      <div class="rtab-pane" id="pane-log" hidden>
+        <div class="loghead"><b id="logTitle">日志</b><span class="pill" id="logStatus" hidden></span><span class="spacer"></span><button class="btn btn-sm" id="copyLog" type="button">复制</button><button class="btn btn-sm danger" id="stop" disabled>停止</button></div>
+        <div id="logBlocks"><div class="hint">选择一条操作记录查看输出。</div></div>
+      </div>
     </div>
     <div class="card" id="errCard" hidden>
       <h3>最近错误</h3>
       <div class="col err-list" id="errList"></div>
-    </div>
-    <div class="card logcard collapsed">
-      <div class="loghead"><b id="logTitle">日志</b><span class="pill" id="logStatus" hidden></span><span class="spacer"></span><button class="btn btn-sm" id="logToggle" type="button">展开</button><button class="btn btn-sm" id="copyLog" type="button">复制</button><button class="btn btn-sm danger" id="stop" disabled>停止</button></div>
-      <div id="logBlocks"><div class="hint">选择一条操作记录查看输出。</div></div>
     </div>
   </div>
 </div>
