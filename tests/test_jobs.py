@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from ai_dev_team.jobs import Job, JobError, JobManager, build_argv
-from ai_dev_team.settings_server import make_handler
+from ai_dev_team.settings_server import _maybe_start_acceptance, make_handler
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "t" * 32
@@ -226,3 +226,90 @@ def test_server_start_recovers_dead_workers_tasks(tmp_path, monkeypatch):
         assert repo.status_of("p1:T1") == S.READY       # recovered on startup
     finally:
         server.server_close()                            # never served: no shutdown() wait
+
+
+# ------------------------------------------------------- v9: auto acceptance
+
+class _EmptyStdout:
+    def __iter__(self):
+        return iter(())
+
+
+class _EmptyProc:
+    stdout = _EmptyStdout()
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def test_on_job_done_hook_fires_with_the_finished_job():
+    seen = []
+    jm = JobManager(on_job_done=seen.append)
+    job = Job("j9", "run", ["run", "p"], "p")
+    job.proc = _EmptyProc()
+    jm._pump(job)
+    assert job.status == "succeeded"
+    assert seen == [job]                       # hook sees the final status
+
+
+def test_on_job_done_hook_failure_does_not_break_the_pump():
+    def boom(job):
+        raise RuntimeError("callback exploded")
+
+    jm = JobManager(on_job_done=boom)
+    job = Job("j10", "run", ["run", "p"], "p")
+    job.proc = _EmptyProc()
+    jm._pump(job)
+    assert job.finished is not None and job.status == "succeeded"
+
+
+class _RecordingJobs:
+    def __init__(self):
+        self.started = []
+
+    def start(self, kind, args):
+        self.started.append((kind, args))
+
+
+def _done_job(kind="run", project="p1", exit_code=0):
+    job = Job("jx", kind, [kind], project)
+    job.exit_code = exit_code
+    job.finished = time.time()
+    return job
+
+
+def _plan_with_completed_task(repo, complete=True):
+    from ai_dev_team.agents.planning import ProjectPlan
+    from ai_dev_team.domain import TaskSpec
+
+    repo.create_tasks([TaskSpec(id="p1:T1", project_id="p1", title="t",
+                                description="d", acceptance_criteria=["ok"])])
+    plan = ProjectPlan(summary="s", milestones=[{"name": "m", "goal": "g"}],
+                       completion_criteria=["ok"])
+    repo.save_plan("p1", "do it", plan.model_dump(), ["p1:T1"])
+    if complete:
+        with repo.db.transaction() as conn:
+            conn.execute("UPDATE tasks SET status='COMPLETED' WHERE id='p1:T1'")
+
+
+def test_auto_acceptance_starts_when_plan_waits_for_manager_check(repo):
+    _plan_with_completed_task(repo)
+    jobs = _RecordingJobs()
+    assert _maybe_start_acceptance(jobs, _done_job(), repo.db.path) is True
+    assert jobs.started == [("acceptance", {"project": "p1"})]
+
+
+def test_auto_acceptance_skips_unfinished_plan_and_wrong_triggers(repo):
+    _plan_with_completed_task(repo, complete=False)      # still IN_PROGRESS
+    jobs = _RecordingJobs()
+    assert _maybe_start_acceptance(jobs, _done_job(), repo.db.path) is False
+    assert jobs.started == []
+
+    with repo.db.transaction() as conn:                  # now NEEDS_MANAGER_CHECK
+        conn.execute("UPDATE tasks SET status='COMPLETED' WHERE id='p1:T1'")
+    for job in (_done_job(kind="acceptance"),            # never self-loops
+                _done_job(kind="plan"),
+                _done_job(exit_code=1),                  # failed run: no trigger
+                _done_job(project=None)):
+        assert _maybe_start_acceptance(jobs, job, repo.db.path) is False
+    assert jobs.started == []

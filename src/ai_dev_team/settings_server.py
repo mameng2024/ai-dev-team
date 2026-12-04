@@ -7,6 +7,7 @@ Stdlib only: no web framework dependency.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets as pysecrets
 import sys
@@ -52,6 +53,8 @@ from .config_service import (
 )
 from .event_hub import EventHub
 from .secrets import delete_secret, set_secret
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "GIT_CACHE_TTL_S", "HEADER", "OPENROUTER_MODELS_URL", "RUN_KINDS", "ZH",
@@ -757,6 +760,50 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
     return Handler
 
 
+# Job kinds whose success can leave a project waiting for its Manager check.
+_AUTO_ACCEPTANCE_KINDS = {"run", "merge", "review"}
+
+
+def _maybe_start_acceptance(jobs, job, db_path) -> bool:
+    """Auto-start the Manager acceptance after a job that can complete a plan.
+
+    The user should only ever make the final human decision; requiring a click
+    to *run* the Manager check first was pure friction. Fires only when the
+    acceptance state is NEEDS_MANAGER_CHECK, so a stale or missing check is
+    (re)done and an existing fresh one is never repeated. The acceptance job
+    itself is not in the trigger set, so this cannot self-loop. Best effort:
+    any failure is logged and swallowed — the manual button stays as fallback.
+    Returns True when an acceptance job was started.
+    """
+    try:
+        if (job.kind not in _AUTO_ACCEPTANCE_KINDS or job.status != "succeeded"
+                or not job.project or db_path is None or not Path(db_path).exists()):
+            return False
+        from .acceptance import state as acceptance_state
+        from .db import Database
+        from .repository import TaskRepository
+        from .worktrees import GitError, WorktreeManager
+
+        repo = TaskRepository(Database(Path(db_path)))
+        proj = repo.get_project(job.project)
+        if proj is None:
+            return False
+        wt = None
+        try:
+            wt = WorktreeManager(Path(proj["repo_path"]), proj["id"],
+                                 proj["default_branch"])
+        except (GitError, OSError):
+            wt = None
+        if acceptance_state(repo, job.project, wt).get("status") != "NEEDS_MANAGER_CHECK":
+            return False
+        jobs.start("acceptance", {"project": job.project})
+        return True
+    except Exception:  # noqa: BLE001 - the trigger must never break job completion
+        log.warning("auto acceptance trigger failed for project %s",
+                    getattr(job, "project", None), exc_info=True)
+        return False
+
+
 def start_server(config_path: Path, port: int = 8765, db_path: Path | None = None,
                  on_shutdown=None):
     """Bind the local page and return (server, url, jobs) without blocking."""
@@ -795,7 +842,13 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
         hub.publish({"id": 0, "project_id": None, "task_id": None,
                      "event_type": "JOB_FINISHED", "created_at": "", "payload": {}})
 
-    jobs = JobManager(db_path=db_path, on_finish=_job_finished)
+    def _auto_acceptance(job) -> None:
+        # `jobs` is bound by the JobManager construction below; this closure is
+        # only invoked from pump threads once jobs exist (late binding).
+        _maybe_start_acceptance(jobs, job, db_path)
+
+    jobs = JobManager(db_path=db_path, on_finish=_job_finished,
+                      on_job_done=_auto_acceptance)
     handler = make_handler(config_path, token, db_path, jobs, on_shutdown=on_shutdown, hub=hub)
     server = None
     for candidate in [port, *range(port + 1, port + 11)] if port else [0]:

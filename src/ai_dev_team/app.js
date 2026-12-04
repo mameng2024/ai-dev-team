@@ -457,12 +457,13 @@ function renderAll(force){
   if(!force && key===lastKey) return;
   const active = document.activeElement?.id;
   renderProjects();
-  if(!force && (active==="req" || active==="accnote"
+  if(!force && (active==="req" || active==="accnote" || active==="flowaccnote"
       || document.activeElement?.classList?.contains("draft-title"))) return;
   lastKey = key;
   const scroller = $("detail")?.closest(".mid");
   const keepScroll = (!force && scroller) ? scroller.scrollTop : null;
   renderDetail();
+  renderFlowAcc();
   if(keepScroll !== null && scroller) scroller.scrollTop = keepScroll;
 }
 let ovLoaded = false;
@@ -842,6 +843,84 @@ function acceptanceCard(p, running, planned){
     if(acc.human) card.append(el("div",{class:"hint"},`上次决定：${acc.human.verdict==="APPROVED"?"通过":"打回"}${acc.human.payload?.note?"（"+acc.human.payload.note+"）":""}`));
   }
   return card;
+}
+
+function flowAccCheckResults(acc){
+  // Command evidence for the pinned card: rendered expanded, no <details>
+  // for the user to open first (that extra click is what this card removes).
+  const box = el("div",{class:"col",style:"gap:2px;margin-top:6px"});
+  for(const r of acc.check_results){
+    const ok = r.refused ? false : (!r.timed_out && r.exit_code===0);
+    box.append(el("div",{class:"mono",style:"padding:3px 0"},
+      el("b",{class:ok?"c-ok":"c-err"},(ok?"✓ ":"✗ ")+r.command),
+      el("span",{class:"c-mute"},r.refused?` · 未执行：${r.refused}`
+        :` · 退出码 ${r.exit_code}${r.timed_out?" · 超时":""} · ${(r.duration_s||0).toFixed(1)}s`),
+      (!ok && r.output_tail) ? el("pre",{class:"out"},r.output_tail) : ""));
+  }
+  return box;
+}
+
+function renderFlowAcc(){
+  // Pinned acceptance card on the flow page: the Manager check now starts by
+  // itself when a run finishes, and once it is done the full result and the
+  // human decision live here — no detour via the issues queue, no expanding.
+  // Other states render nothing; the run page's slim ③ card already gives
+  // the one-line status for those.
+  const box = $("flowAcc"); if(!box) return;
+  const p = (ov.projects || []).find(x => x.id === current);
+  const acc = p?.acceptance;
+  box.innerHTML = "";
+  if(!p || !acc) return;
+  if(acc.status === "NEEDS_MANAGER_CHECK"){
+    const card = el("div",{class:"card"}, el("h3",{},"③ 整体验收"));
+    card.append(el("div",{class:"mini"}, el("span",{},ACC[acc.status] || acc.status),
+      acc.stale ? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收") : ""));
+    if(acc.progress?.running){
+      const STEP={tests:"跑测试",commands:"跑验收命令",contract:"校验契约",changes:"汇总改动",manager:"Manager 逐条对照",report:"生成报告"};
+      card.append(el("div",{class:"hint"},"Manager 验收进行中："+(STEP[acc.progress.step] || "准备中")));
+    } else if(busy("acceptance")){
+      card.append(el("div",{class:"hint"},"Manager 验收进行中…"));
+    } else {
+      card.append(el("div",{class:"hint"},"任务已全部完成，Manager 验收将自动进行，不用你点；结果出来后直接在这里人工验收。"));
+    }
+    box.append(card);
+    return;
+  }
+  if(!((acc.status === "AWAITING_HUMAN" || acc.status === "GAPS") && !acc.stale)) return;
+  const running = busy();
+  const card = el("div",{class:"card"}, el("h3",{},"③ 整体验收"),
+    el("div",{class:"mini"}, el("span",{},ACC[acc.status] || acc.status)));
+  const m = acc.manager?.payload;
+  if(m)
+    card.append(el("div",{class:"mini"}, el("span",{},`测试 ${m.tests_passed?"通过":"未通过"}`), m.manager_model_ok? "" : el("span",{class:"c-warn"},"Manager 模型没有响应，只有程序检查结果")));
+  if(acc.check_results?.length) card.append(flowAccCheckResults(acc));
+  if(m?.criteria?.length){
+    card.append(el("div",{class:"col",style:"gap:6px;margin-top:6px"}, m.criteria.map(c=>{
+      const [txt,color] = CRIT[c.status];
+      return el("div",{class:"step"},
+        el("b",{},c.criterion),
+        el("p",{}, el("span",{style:`color:${color};font-weight:600`},txt), ` · ${BY[c.decided_by]||c.decided_by}`),
+        c.evidence? el("p",{class:"acc-evidence"},c.evidence.slice(0,600)) : "",
+        c.status==="needs_human" && c.how_to_verify ? el("p",{},"怎么验："+c.how_to_verify) : "");
+    })));
+    if(m.summary) card.append(el("p",{},"Manager："+m.summary));
+    if(m.human_focus?.length) card.append(el("ul",{}, m.human_focus.map(x=>el("li",{},x))));
+  }
+  if(acc.status === "GAPS" && m?.follow_ups?.length)
+    card.append(el("div",{class:"problems"}, m.follow_ups.map(f=>el("li",{},f.slice(0,300)))));
+  const note = el("textarea",{id:"flowaccnote"});
+  note.value = localStorage.getItem("aidt.accnote."+p.id) || "";
+  note.oninput = () => localStorage.setItem("aidt.accnote."+p.id, note.value);
+  card.append(el("label",{},"你的验收意见"), note,
+    el("div",{class:"row",style:"margin-top:8px"},
+      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>{
+        const force = acc.status==="GAPS";
+        if(force && !confirm("Manager 发现了缺口，仍然验收通过？")) return;
+        start("accept",{project:p.id,note:note.value,force}); }},"验收通过"),
+      el("button",{class:"btn danger",disabled:running?"":null,onclick:()=>{
+        if(note.value.trim().length<2){ toast("请先写下哪里不对"); return; }
+        if(confirm("打回并让 Manager 和 Architect 规划新任务？")) start("reject",{project:p.id,note:note.value,replan:true}); }},"打回并生成新任务")));
+  box.append(card);
 }
 
 // ---------- add project

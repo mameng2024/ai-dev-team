@@ -159,13 +159,15 @@ class Job:
 
 class JobManager:
     def __init__(self, env: dict[str, str] | None = None, python: str = sys.executable,
-                 db_path: Path | None = None, on_finish: Callable[[], None] | None = None):
+                 db_path: Path | None = None, on_finish: Callable[[], None] | None = None,
+                 on_job_done: Callable[[Job], None] | None = None):
         self.python = python
         self.env = env
         self.db_path = Path(db_path) if db_path is not None else None
         self.error_log = (self.db_path.parent / "errors.jsonl"
                           if self.db_path is not None else home_dir() / "errors.jsonl")
         self.on_finish = on_finish
+        self.on_job_done = on_job_done
         self.jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
         self._runs_lock = threading.Lock()
@@ -214,6 +216,19 @@ class JobManager:
             self.on_finish()
         except Exception:
             log.warning("job finish callback failed", exc_info=True)
+
+    def _notify_job_done(self, job: Job) -> None:
+        """Per-job completion hook (e.g. auto-starting the Manager acceptance).
+
+        Runs after the run row is written and ``finished`` is set, so the job's
+        status is final. A broken hook must never stall the pump.
+        """
+        if self.on_job_done is None:
+            return
+        try:
+            self.on_job_done(job)
+        except Exception:
+            log.warning("job done callback failed", exc_info=True)
 
     def running(self) -> list[Job]:
         return [j for j in self.jobs.values() if j.finished is None]
@@ -273,6 +288,7 @@ class JobManager:
             # finished must also see its final status in the database.
             self._record_finish(job, status)
             job.finished = time.time()
+            self._notify_job_done(job)
             self._notify_finished()
 
     def stop(self, job_id: str, grace: float = 8.0) -> Job:
