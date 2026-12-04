@@ -29,8 +29,7 @@ from .agents.prompts import MANAGER_ACCEPT_SYSTEM
 from .domain import TaskStatus
 from .llm import LLMError
 from .repository import TaskRepository
-from .tester import (PROJECT_CONFIG, Tester, TestReport, resolve_command, scrubbed_env,
-                     workspace_env)
+from .tester import PROJECT_CONFIG, Tester, TestReport, resolve_command, scrubbed_env, workspace_env
 from .worktrees import GitError, WorktreeManager, git
 
 log = logging.getLogger(__name__)

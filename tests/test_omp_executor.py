@@ -3,7 +3,6 @@ a fake omp binary, per-Developer routing, and registry/config wiring."""
 from __future__ import annotations
 
 import asyncio
-import os
 import stat
 from pathlib import Path
 

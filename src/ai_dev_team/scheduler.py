@@ -24,8 +24,12 @@ from .contract_verifier import is_verification_task, obsolete_reason
 from .domain import Claim, TaskSpec, TaskStatus
 from .errors import classify, describe, is_programming
 from .executors import CodeExecutor
-from .failures import (FailureType, attempt_status_for_task, classify_execution,
-                       permanent_provider_marker)
+from .failures import (
+    FailureType,
+    attempt_status_for_task,
+    classify_execution,
+    permanent_provider_marker,
+)
 from .repository import TaskRepository, TransitionError
 from .verification import VerificationResult, VerificationRunner
 

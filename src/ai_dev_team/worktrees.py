@@ -206,7 +206,7 @@ class WorktreeManager:
 
     def _guard(self, branch: str) -> None:
         if branch in PROTECTED or branch == self.default_branch or not (
-                branch.startswith("aidt/") or branch.startswith(f"{ATTEMPT_PREFIX}/")):
+                branch.startswith(("aidt/", f"{ATTEMPT_PREFIX}/"))):
             raise GitError(f"refusing to operate on protected branch '{branch}'")
 
     def _branch_exists(self, branch: str) -> bool:

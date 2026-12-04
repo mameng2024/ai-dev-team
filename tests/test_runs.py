@@ -26,7 +26,7 @@ def make_repo(tmp_path):
 
 
 def test_dashboard_tasks_carry_executor_display_name(tmp_path):
-    db_path, repo = make_repo(tmp_path)
+    _db_path, repo = make_repo(tmp_path)
     repo.start_run("r1", "run", project_id="p1", label="正式开发")
     repo.add_run_tasks("r1", ["p1:T1", "p1:T2"])
     repo.finish_run("r1", "succeeded", 0)

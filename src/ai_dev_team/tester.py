@@ -240,7 +240,7 @@ def criteria_test_paths(workspace: Path, acceptance_criteria: list[str] | None) 
         for token in tokens:
             if not token.endswith(".py"):
                 continue
-            rel = token[2:] if token.startswith("./") else token
+            rel = token.removeprefix("./")
             safe = _safe_workspace_path(workspace, rel)
             if safe is not None:
                 found.append(safe.as_posix())

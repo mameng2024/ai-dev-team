@@ -359,7 +359,7 @@ def reopen(task_id: str,
     except (KeyError, ValueError) as exc:
         print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
-    except Exception as exc:  # noqa: BLE001 - TransitionError and friends
+    except Exception as exc:
         print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     print(f"[green]{task_id} reopened[/green] -> {status.value}")

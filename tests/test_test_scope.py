@@ -15,8 +15,8 @@ from ai_dev_team.gitdiff import DiffBundle
 from ai_dev_team.pipeline import ReviewPipeline
 from ai_dev_team.reviewer import build_input
 from ai_dev_team.tester import (
-    TestReport,
     Tester,
+    TestReport,
     load_project_commands,
     targeted_test_commands,
 )
@@ -72,8 +72,8 @@ def test_acceptance_criteria_decide_which_tests_run(tmp_path):
     (ws / "tests" / "test_jobs.py").write_text("def test_ok():\n    assert True\n")
     cmds = targeted_test_commands(
         ws, ["src/ai_dev_team/app.html", "tests/test_ui_smoke.py"],
-        acceptance_criteria=["uv run pytest tests/test_ui_smoke.py tests/test_flow.py "
-                             "tests/test_jobs.py -q"])
+        acceptance_criteria=[("uv run pytest tests/test_ui_smoke.py tests/test_flow.py "
+                             "tests/test_jobs.py -q")])
     assert cmds == [["python", "-m", "pytest", "-q",
                      "tests/test_ui_smoke.py", "tests/test_flow.py", "tests/test_jobs.py"]]
 
@@ -324,7 +324,7 @@ def test_run_checks_stamps_the_workspace_head(tmp_path):
     subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t",
                     "commit", "-qm", "init"], cwd=ws, check=True)
     report = Tester().run_checks(ws)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ws,
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ws, check=False,
                           capture_output=True, text=True).stdout.strip()
     assert report.commit_sha == head
     assert not report.is_stale_for(head)

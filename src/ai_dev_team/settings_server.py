@@ -236,7 +236,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     for t in snap.get("tasks", []):
                         if t["id"] in totals:
                             t["cost_usd"] = round(totals[t["id"]], 4)
-                except Exception:  # noqa: BLE001 - costs are cosmetic
+                except Exception:  # noqa: BLE001, S110 - costs are cosmetic
                     pass
                 return self._send(200, snap)
             if route == "/api/timeline":
@@ -385,7 +385,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     state["cost"] = {"usd": round(usd, 4), "calls": calls,
                                       "priced_calls": priced,
                                       "input_tokens": tin, "output_tokens": tout}
-            except Exception:  # noqa: BLE001 - the header figure is cosmetic
+            except Exception:  # noqa: BLE001, S110 - the header figure is cosmetic
                 pass
             return self._send(200, state)
 
@@ -566,7 +566,8 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                             "error": "只有阻塞/失败/返工中的任务能恢复检查点"})
                     from pathlib import Path as _P
 
-                    from .worktrees import GitError, git as _git
+                    from .worktrees import GitError
+                    from .worktrees import git as _git
 
                     with repo.db.connect() as conn:
                         attempt = conn.execute(

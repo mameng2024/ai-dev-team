@@ -18,7 +18,7 @@ from .gitdiff import collect_diff
 from .pretest import PreTestReport, PreTestValidator
 from .repository import TaskRepository
 from .reviewer import Reviewer, build_input
-from .tester import TestReport, Tester, _workspace_stamp
+from .tester import Tester, TestReport, _workspace_stamp
 
 log = logging.getLogger(__name__)
 

@@ -73,7 +73,7 @@ class ExecutionStore:
                 required_symbols=json.loads(row["required_symbols_json"] or "[]"),
                 contract_refs=json.loads(row["contract_refs_json"] or "[]"),
                 model_override=(row["model_override"]
-                                if "model_override" in row.keys() else None),
+                                if "model_override" in row.keys() else None),  # noqa: SIM118 - Row `in` tests values, not keys
             )
             return Claim(
                 execution_id=execution_id, task=task, worker_id=worker_id, model_id=model_id,
