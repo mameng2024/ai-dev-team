@@ -40,6 +40,24 @@ def _proxy_kwargs(provider) -> dict:
     return {}
 
 
+def usage_cache(usage) -> tuple[int | None, int | None]:
+    """(cache_read, cache_write) from a litellm usage object, provider-shaped.
+
+    OpenAI-style reports prompt_tokens_details.cached_tokens; Anthropic-style
+    reports cache_read_input_tokens / cache_creation_input_tokens. Returns
+    None for a side the provider did not report at all.
+    """
+    if usage is None:
+        return None, None
+    read = getattr(usage, "cache_read_input_tokens", None)
+    if read is None:
+        details = getattr(usage, "prompt_tokens_details", None)
+        read = getattr(details, "cached_tokens", None) if details is not None else None
+    write = getattr(usage, "cache_creation_input_tokens", None)
+    return (int(read) if read is not None else None,
+            int(write) if write is not None else None)
+
+
 class LLMError(RuntimeError):
     pass
 
@@ -136,10 +154,16 @@ class LiteLLMClient:
         )
         text = resp.choices[0].message.content or ""
         usage = getattr(resp, "usage", None)
-        return text, {
+        cache_read, cache_write = usage_cache(usage)
+        out = {
             "input_tokens": getattr(usage, "prompt_tokens", 0) or 0,
             "output_tokens": getattr(usage, "completion_tokens", 0) or 0,
         }
+        if cache_read is not None:
+            out["cache_read_tokens"] = cache_read
+        if cache_write is not None:
+            out["cache_write_tokens"] = cache_write
+        return text, out
 
     def complete_json(self, agent_id: str, system: str, user: str,
                       schema: type[T], task_id: str | None = None) -> T:
@@ -232,6 +256,8 @@ class LiteLLMClient:
             self.trace_sink(kind="llm", status=status, output_text=output,
                             input_tokens=usage.get("input_tokens", 0),
                             output_tokens=usage.get("output_tokens", 0),
+                            cache_read_tokens=usage.get("cache_read_tokens"),
+                            cache_write_tokens=usage.get("cache_write_tokens"),
                             duration_ms=int((time.monotonic() - t0) * 1000),
                             project_id=self.project_id, **trace)
         except Exception as exc:  # noqa: BLE001 - logging must never break a run
@@ -239,5 +265,11 @@ class LiteLLMClient:
 
     def _usage(self, model: str, usage: dict, status: str, task_id: str | None) -> None:
         if self.usage_sink:
-            self.usage_sink(model, usage.get("input_tokens", 0), usage.get("output_tokens", 0),
-                            status, task_id=task_id)
+            try:
+                self.usage_sink(model, usage.get("input_tokens", 0),
+                                usage.get("output_tokens", 0), status, task_id=task_id,
+                                cache_read_tokens=usage.get("cache_read_tokens"),
+                                cache_write_tokens=usage.get("cache_write_tokens"))
+            except TypeError:  # a sink predating the cache kwargs
+                self.usage_sink(model, usage.get("input_tokens", 0),
+                                usage.get("output_tokens", 0), status, task_id=task_id)

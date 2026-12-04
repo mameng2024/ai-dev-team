@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Columns added after v0.1.0, applied to existing databases by `initialize()`.
 MIGRATIONS_V2 = [
@@ -35,6 +35,11 @@ MIGRATIONS_V2 = [
     ("reviews", "gate_json", "TEXT NOT NULL DEFAULT '{}'"),
     # v10: per-task model override set by "retry with a different model".
     ("tasks", "model_override", "TEXT"),
+    # v11 (schema 10): prompt-cache split of model-call input tokens (P1).
+    ("model_calls", "cache_read_tokens", "INTEGER"),
+    ("model_calls", "cache_write_tokens", "INTEGER"),
+    ("model_usage", "cache_read_tokens", "INTEGER"),
+    ("model_usage", "cache_write_tokens", "INTEGER"),
 ]
 
 SCHEMA = """
@@ -187,6 +192,8 @@ CREATE TABLE IF NOT EXISTS model_usage (
     model_id TEXT NOT NULL,
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER,
+    cache_write_tokens INTEGER,
     estimated_cost REAL,
     status TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -287,7 +294,7 @@ CREATE TABLE IF NOT EXISTS model_calls (
     task_id TEXT,
     run_id TEXT,
     role TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK(kind IN ('llm','opencode')),
+    kind TEXT NOT NULL CHECK(kind IN ('llm','opencode','direct')),
     model TEXT,
     status TEXT NOT NULL,
     input_text TEXT NOT NULL DEFAULT '',
@@ -295,6 +302,8 @@ CREATE TABLE IF NOT EXISTS model_calls (
     payload_ref TEXT,
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER,
+    cache_write_tokens INTEGER,
     duration_ms INTEGER,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at TEXT
@@ -317,11 +326,39 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as conn:
             self._migrate_columns(conn)
+            self._migrate_call_kind(conn)
             conn.executescript(SCHEMA)
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA busy_timeout = 5000")
             conn.execute("DELETE FROM schema_version")
             conn.execute("INSERT INTO schema_version(version) VALUES(?)", (SCHEMA_VERSION,))
+
+    @staticmethod
+    def _migrate_call_kind(conn: sqlite3.Connection) -> None:
+        """Schema 10: allow kind='direct' in model_calls (P2 direct executor).
+
+        SQLite cannot alter a CHECK constraint, so a pre-v10 table is rebuilt:
+        rename, recreate with the current definition, copy every column by
+        name, drop. Runs after _migrate_columns, so the cache columns already
+        exist on the old table and can be copied too. Idempotent: a table
+        whose definition already names 'direct' is left alone.
+        """
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='model_calls'"
+        ).fetchone()
+        if row is None or "'direct'" in (row[0] or ""):
+            return
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(model_calls)")]
+        collist = ", ".join(cols)
+        create = next(stmt for stmt in SCHEMA.split(";")
+                      if "CREATE TABLE IF NOT EXISTS model_calls" in stmt)
+        create = create.replace("CREATE TABLE IF NOT EXISTS model_calls",
+                                "CREATE TABLE model_calls")
+        conn.execute("ALTER TABLE model_calls RENAME TO model_calls_pre_v10")
+        conn.execute(create)
+        conn.execute(f"INSERT INTO model_calls ({collist}) "
+                     f"SELECT {collist} FROM model_calls_pre_v10")
+        conn.execute("DROP TABLE model_calls_pre_v10")
 
     @staticmethod
     def _migrate_columns(conn: sqlite3.Connection) -> None:

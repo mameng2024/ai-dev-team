@@ -141,8 +141,9 @@ async function load(){
       el("td",{},el("b",{},e.event_type)," ",el("span",{class:"mono"},e.task_id||""),el("div",{class:"mute mono"},pl.slice(0,200))))); }
   const us=document.getElementById("usage"); us.innerHTML="";
   for(const u of d.usage) us.append(el("tr",{},el("td",{class:"mono"},u.model_id+(u.status!=="OK"?" ("+u.status+")":"")),
-    el("td",{},String(u.calls)),el("td",{},String(u.input_tokens||0)),el("td",{},String(u.output_tokens||0))));
-  if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:4,class:"mute"},"暂无调用")));
+    el("td",{},String(u.calls)),el("td",{},String(u.input_tokens||0)),el("td",{},String(u.output_tokens||0)),
+    el("td",{},(u.cache_read_tokens>0&&u.input_tokens>0)?Math.round(u.cache_read_tokens/u.input_tokens*100)+"%":"—")));
+  if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:5,class:"mute"},"暂无调用")));
   renderTaskDrawer(taskMap.get(taskFilter), taskMap);
   await loadCalls(p);
   document.getElementById("stamp").textContent=((sseOpen||IN_IFRAME)?"实时同步 · ":"每 5 秒刷新 · ")+new Date().toLocaleTimeString("zh-CN",{hour12:false});
@@ -388,7 +389,7 @@ for(const btn of document.querySelectorAll(".details-tabs button[data-dtab]")){
 }
 const ROLE={manager:AIDT.label("role","manager"),architect:AIDT.label("role","architect"),
   reviewer:AIDT.label("role","reviewer")};
-const KIND={llm:"",opencode:"OpenCode"};
+const KIND={llm:"",opencode:"OpenCode",direct:"直连"};
 const CALLST=AIDT.words.call;
 function secs(ms){ return ms==null?"":ms<1000?`${ms} ms`:`${(ms/1000).toFixed(1)} 秒`; }
 async function loadCalls(p){
@@ -408,7 +409,7 @@ async function loadCalls(p){
       el("td",{class:"mono mute"},c.model||""),
       el("td",{class:"mono"},c.task_id||"（规划/验收）"),
       el("td",{},el("span",{class:"st "+c.status},CALLST[c.status]||c.status)),
-      el("td",{},c.input_tokens!=null?`${c.input_tokens} / ${c.output_tokens}`+(c.cost_usd!=null?` · $${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`:""):"未计量"),
+      el("td",{},c.input_tokens!=null?`${c.input_tokens} / ${c.output_tokens}`+((c.cache_read_tokens>0&&c.input_tokens>0)?`（缓存 ${Math.round(c.cache_read_tokens/c.input_tokens*100)}%）`:"")+(c.cost_usd!=null?` · $${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`:""):"未计量"),
       el("td",{class:"mute"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
       el("td",{class:"mute outprev"},summarizeOutput(c.output_preview)));
     row.onclick=()=>openCall(c.id); tb.append(row);

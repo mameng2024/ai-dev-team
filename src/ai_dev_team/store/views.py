@@ -121,7 +121,8 @@ class ViewStore:
             usage_sql = ("WHERE " + " AND ".join(usage_where)) if usage_where else ""
             usage = [dict(r) for r in conn.execute(f"""
                 SELECT model_id, status, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens,
-                       SUM(output_tokens) AS output_tokens
+                       SUM(output_tokens) AS output_tokens,
+                       SUM(COALESCE(cache_read_tokens, 0)) AS cache_read_tokens
                 FROM model_usage {usage_sql} GROUP BY model_id, status
                 ORDER BY calls DESC""", usage_params)]
             active_where = ["status='RUNNING'"]

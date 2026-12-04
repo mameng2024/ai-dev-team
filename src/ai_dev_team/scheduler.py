@@ -370,14 +370,42 @@ class DurableScheduler:
             log.warning("ignoring invalid contract for %s", task.id)
             return None
 
+    def _call_kind(self, worker_id: str) -> str:
+        """model_calls kind for a worker's executions.
+
+        A routing executor answers per worker; a plain executor may carry a
+        CALL_KIND class attribute; the historical default is "opencode".
+        """
+        fn = getattr(self.executor, "call_kind_for", None)
+        if callable(fn):
+            try:
+                return fn(worker_id)
+            except Exception:  # noqa: BLE001 - logging must never break a run
+                pass
+        return getattr(self.executor, "CALL_KIND", "opencode")
+
+    def _self_records(self, worker_id: str) -> bool:
+        """True when the worker's executor writes its own model_calls rows
+        (the direct executor records every round itself); the scheduler then
+        writes no summary row, so nothing is double-counted."""
+        fn = getattr(self.executor, "self_records_for", None)
+        if callable(fn):
+            try:
+                return bool(fn(worker_id))
+            except Exception:  # noqa: BLE001
+                return False
+        return bool(getattr(self.executor, "SELF_RECORDS", False))
+
     def _start_call(self, claim: Claim, worker: WorkerSpec,
                     input_text: str = "") -> int | None:
         """Persist the live Developer state and the prompt sent to its executor."""
+        if self._self_records(worker.id):
+            return None
         start = getattr(self.repo, "start_call", None)
         if start is None:
             return None
         try:
-            return start(role=worker.id, kind="opencode",
+            return start(role=worker.id, kind=self._call_kind(worker.id),
                          model=claim.model_id or self.model_for(claim.task, worker),
                          task_id=claim.task.id, project_id=claim.task.project_id,
                          input_text=input_text)
@@ -390,7 +418,8 @@ class DurableScheduler:
         if call_id is None:
             return
         try:
-            self.repo.record_call(role=claim.worker_id, kind="opencode", model=None,
+            self.repo.record_call(role=claim.worker_id,
+                                  kind=self._call_kind(claim.worker_id), model=None,
                                   status="FAILED", input_text=input_text, output_text=error,
                                   call_id=call_id, task_id=claim.task.id,
                                   project_id=claim.task.project_id)
@@ -399,6 +428,8 @@ class DurableScheduler:
 
     def _record_call(self, claim: Claim, worker: WorkerSpec, result, ok: bool,
                      call_id: int | None = None) -> None:
+        if self._self_records(worker.id):
+            return  # the executor already recorded every round itself
         record = getattr(self.repo, "record_call", None)
         if record is None:
             return
@@ -407,11 +438,13 @@ class DurableScheduler:
         if result.stderr.strip():
             out += "\n\n[stderr]\n" + result.stderr
         try:
-            record(role=worker.id, kind="opencode",
+            record(role=worker.id, kind=self._call_kind(worker.id),
                    model=claim.model_id or self.model_for(claim.task, worker),
                    status=status, input_text=result.prompt, output_text=out,
                    input_tokens=getattr(result, "input_tokens", None),
                    output_tokens=getattr(result, "output_tokens", None),
+                   cache_read_tokens=getattr(result, "cache_read_tokens", None),
+                   cache_write_tokens=getattr(result, "cache_write_tokens", None),
                    duration_ms=int((result.finished_at - result.started_at)
                                    .total_seconds() * 1000),
                    task_id=claim.task.id, project_id=claim.task.project_id,

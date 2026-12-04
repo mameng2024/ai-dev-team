@@ -100,18 +100,17 @@ def probe(binary: str = "opencode", timeout: int = 20) -> OpenCodeCapabilities:
     return caps
 
 
-def parse_json_output(raw: str) -> tuple[str, int | None, int | None, list[str]]:
-    """Rebuild the transcript and usage from `opencode run --format json` output.
+def _parse_events(raw: str):
+    """Full parse: (text, input, output, errors, cache_read, cache_write).
 
-    Events are JSONL: ``text`` parts carry the agent's narration, ``step_finish``
-    parts carry per-step ``tokens`` ({input, output, reasoning, cache{read,write}})
-    and ``error`` events carry failures.  Returns (text, input_tokens,
-    output_tokens, errors); the token counts are None when no step reported
-    usage, so callers can tell "unmetered" apart from a real zero.
+    Token counts are None when no step reported usage, so callers can tell
+    "unmetered" apart from a real zero. input still includes the cache parts
+    (the historical totals definition); cache_read/cache_write expose the
+    split (P1).
     """
     texts: list[str] = []
     errors: list[str] = []
-    in_tok = out_tok = 0
+    in_tok = out_tok = cache_read = cache_write = 0
     seen_usage = False
     for line in raw.splitlines():
         line = line.strip()
@@ -129,6 +128,8 @@ def parse_json_output(raw: str) -> tuple[str, int | None, int | None, list[str]]
             if tok:
                 seen_usage = True
                 cache = tok.get("cache") or {}
+                cache_read += int(cache.get("read") or 0)
+                cache_write += int(cache.get("write") or 0)
                 in_tok += int(tok.get("input") or 0) + int(cache.get("read") or 0) \
                     + int(cache.get("write") or 0)
                 out_tok += int(tok.get("output") or 0) + int(tok.get("reasoning") or 0)
@@ -137,9 +138,23 @@ def parse_json_output(raw: str) -> tuple[str, int | None, int | None, list[str]]
             msg = (err.get("data") or {}).get("message") or err.get("name") or "opencode error"
             errors.append(str(msg))
     if not texts and not seen_usage and not errors:
-        return raw, None, None, []
+        return raw, None, None, [], None, None
     return "\n".join(texts), (in_tok if seen_usage else None), \
-        (out_tok if seen_usage else None), errors
+        (out_tok if seen_usage else None), errors, \
+        (cache_read if seen_usage else None), (cache_write if seen_usage else None)
+
+
+def parse_json_output(raw: str) -> tuple[str, int | None, int | None, list[str]]:
+    """Rebuild the transcript and usage from `opencode run --format json` output.
+
+    Events are JSONL: ``text`` parts carry the agent's narration, ``step_finish``
+    parts carry per-step ``tokens`` ({input, output, reasoning, cache{read,write}})
+    and ``error`` events carry failures.  Returns (text, input_tokens,
+    output_tokens, errors); the token counts are None when no step reported
+    usage, so callers can tell "unmetered" apart from a real zero.
+    """
+    text, in_tok, out_tok, errors, _, _ = _parse_events(raw)
+    return text, in_tok, out_tok, errors
 
 
 def _existing_inventory(workspace: Path | None, files: list[str]) -> str:
@@ -294,10 +309,11 @@ class OpenCodeExecutor:
             self._processes.pop(execution_id, None)
         raw_out = ANSI.sub("", stdout_b.decode("utf-8", errors="replace"))
         raw_err = ANSI.sub("", stderr_b.decode("utf-8", errors="replace"))
-        in_tok = out_tok = None
+        in_tok = out_tok = cache_read = cache_write = None
         caps = self.caps
         if caps is not None and caps.has("--format"):
-            raw_out, in_tok, out_tok, json_errors = parse_json_output(raw_out)
+            raw_out, in_tok, out_tok, json_errors, cache_read, cache_write = \
+                _parse_events(raw_out)
             if json_errors:
                 raw_err = (raw_err + "\n" + "\n".join(json_errors)).strip()
         return ExecutionResult(
@@ -305,7 +321,8 @@ class OpenCodeExecutor:
             exit_code=proc.returncode if proc.returncode is not None else -9,
             stdout=raw_out[-200000:], stderr=raw_err[-200000:], prompt=prompt,
             started_at=started, finished_at=datetime.now(UTC), timed_out=timed_out,
-            input_tokens=in_tok, output_tokens=out_tok)
+            input_tokens=in_tok, output_tokens=out_tok,
+            cache_read_tokens=cache_read, cache_write_tokens=cache_write)
 
     @staticmethod
     def _kill_group(proc: asyncio.subprocess.Process) -> None:

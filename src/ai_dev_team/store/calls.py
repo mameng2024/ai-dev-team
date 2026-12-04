@@ -12,7 +12,7 @@ from ..secrets import home_dir
 
 log = logging.getLogger(__name__)
 
-STALE_RUNNING_S: dict[str, int] = {"llm": 900, "opencode": 2100}
+STALE_RUNNING_S: dict[str, int] = {"llm": 900, "opencode": 2100, "direct": 900}
 # Larger bodies go to ~/.ai-dev-team/call-text/*.json.gz; the row keeps ~2k chars.
 CALL_PAYLOAD_LIMIT = 32_000
 CALL_PAYLOAD_PREVIEW = 2_000
@@ -23,13 +23,16 @@ class CallStore:
     STALE_RUNNING_S = STALE_RUNNING_S
 
     def record_usage(self, model_id: str, input_tokens: int, output_tokens: int,
-                     status: str, task_id: str | None = None, cost: float | None = None) -> None:
+                     status: str, task_id: str | None = None, cost: float | None = None,
+                     cache_read_tokens: int | None = None,
+                     cache_write_tokens: int | None = None) -> None:
         with self.db.transaction() as conn:
             conn.execute(
                 """INSERT INTO model_usage(id,task_id,run_id,model_id,input_tokens,output_tokens,
-                   estimated_cost,status) VALUES(?,?,?,?,?,?,?,?)""",
+                   cache_read_tokens,cache_write_tokens,estimated_cost,status)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
                 (str(uuid.uuid4()), task_id, self.run_id, model_id, input_tokens,
-                 output_tokens, cost, status))
+                 output_tokens, cache_read_tokens, cache_write_tokens, cost, status))
     def start_call(self, *, role: str, kind: str, model: str | None,
                    task_id: str | None = None, project_id: str | None = None,
                    input_text: str = "") -> int:
@@ -42,7 +45,9 @@ class CallStore:
                     input_text: str = "", output_text: str = "", input_tokens: int = 0,
                     output_tokens: int = 0, duration_ms: int | None = None,
                     task_id: str | None = None, project_id: str | None = None,
-                    call_id: int | None = None) -> int:
+                    call_id: int | None = None,
+                    cache_read_tokens: int | None = None,
+                    cache_write_tokens: int | None = None) -> int:
         """Keep one model call's full input and output so the board can show it.
         With ``call_id`` the RUNNING row written by ``start_call`` is completed."""
         lim = self.CALL_TEXT_LIMIT
@@ -65,17 +70,21 @@ class CallStore:
                     cur = conn.execute(
                         """UPDATE model_calls SET status=?, model=COALESCE(?, model),
                            input_text=?, output_text=?, payload_ref=?, input_tokens=?,
-                           output_tokens=?, duration_ms=?, finished_at=CURRENT_TIMESTAMP
+                           output_tokens=?, cache_read_tokens=?, cache_write_tokens=?,
+                           duration_ms=?, finished_at=CURRENT_TIMESTAMP
                            WHERE id=? AND status='RUNNING'""",
                         (status, model, stored_in, stored_out, payload_ref,
-                         input_tokens or 0, output_tokens or 0, duration_ms, call_id))
+                         input_tokens or 0, output_tokens or 0, cache_read_tokens,
+                         cache_write_tokens, duration_ms, call_id))
                     if cur.rowcount == 1:
                         return call_id
         return self._insert_call(role=role, kind=kind, model=model, status=status,
                                  input_text=input_text, output_text=output_text,
                                  input_tokens=input_tokens, output_tokens=output_tokens,
                                  duration_ms=duration_ms, task_id=task_id,
-                                 project_id=project_id)
+                                 project_id=project_id,
+                                 cache_read_tokens=cache_read_tokens,
+                                 cache_write_tokens=cache_write_tokens)
     def discard_call(self, call_id: int) -> None:
         """Drop a RUNNING placeholder whose real calls were recorded another way."""
         with self.db.transaction() as conn:
@@ -84,7 +93,9 @@ class CallStore:
                      input_text: str = "", output_text: str = "", input_tokens: int = 0,
                      output_tokens: int = 0, duration_ms: int | None = None,
                      task_id: str | None = None, project_id: str | None = None,
-                     finished: bool = True) -> int:
+                     finished: bool = True,
+                     cache_read_tokens: int | None = None,
+                     cache_write_tokens: int | None = None) -> int:
         lim = self.CALL_TEXT_LIMIT
         input_text = input_text or ""
         output_text = output_text or ""
@@ -103,12 +114,14 @@ class CallStore:
         with self.db.transaction() as conn:
             cur = conn.execute(
                 f"""INSERT INTO model_calls(project_id,task_id,run_id,role,kind,model,status,
-                   input_text,output_text,payload_ref,input_tokens,output_tokens,duration_ms,
+                   input_text,output_text,payload_ref,input_tokens,output_tokens,
+                   cache_read_tokens,cache_write_tokens,duration_ms,
                    finished_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,{"CURRENT_TIMESTAMP" if finished else "NULL"})""",
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{"CURRENT_TIMESTAMP" if finished else "NULL"})""",
                 (project_id, task_id, self.run_id, role, kind, model, status,
                  stored_in, stored_out, payload_ref, input_tokens or 0,
-                 output_tokens or 0, duration_ms))
+                 output_tokens or 0, cache_read_tokens, cache_write_tokens,
+                 duration_ms))
             return int(cur.lastrowid)
     def stale_running_calls(self, project_id: str | None = None) -> int:
         """Close model calls left RUNNING by a previous app/worker process.
@@ -151,7 +164,8 @@ class CallStore:
         with self.db.connect() as conn:
             rows = [dict(r) for r in conn.execute(
                 f"""SELECT id, project_id, task_id, role, kind, model, status, input_tokens,
-                    output_tokens, duration_ms, created_at,
+                    output_tokens, cache_read_tokens, cache_write_tokens,
+                    duration_ms, created_at,
                     length(input_text) AS input_chars, length(output_text) AS output_chars,
                     substr(output_text, 1, 160) AS output_preview,
                     CAST((julianday('now') - julianday(created_at)) * 86400 AS INTEGER)
@@ -173,7 +187,8 @@ class CallStore:
         with self.db.connect() as conn:
             return [dict(r) for r in conn.execute(
                 f"""SELECT model, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens,
-                    SUM(output_tokens) AS output_tokens
+                    SUM(output_tokens) AS output_tokens,
+                    SUM(COALESCE(cache_read_tokens, 0)) AS cache_read_tokens
                     FROM model_calls {where} GROUP BY model""", params)]
 
     def usage_by_task(self, task_ids: list[str]) -> list[dict]:

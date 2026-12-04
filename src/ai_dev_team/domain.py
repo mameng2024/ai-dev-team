@@ -102,3 +102,8 @@ class ExecutionResult(BaseModel):
     commit_sha: str | None = None
     input_tokens: int | None = None   # None = unmetered (executor reported no usage)
     output_tokens: int | None = None
+    # Of the input tokens, how many were prompt-cache reads / writes. Kept apart
+    # from the totals (input_tokens still includes them) so reports can show how
+    # much of the repeated context actually went through the cache (P1).
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
