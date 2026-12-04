@@ -363,7 +363,7 @@ function renderDetail(){
     box.append(panel);
   }
 
-  const req = el("textarea",{id:"req",placeholder:"例如：给 MiniTot 增加夜间模式，设置页可以切换，默认跟随系统"});
+  const req = el("textarea",{id:"req"});
   req.dataset.project = current;
   req.value = keepReq ?? (localStorage.getItem("aidt.req."+current) || "");
   req.oninput = () => localStorage.setItem("aidt.req."+current, req.value);
@@ -371,8 +371,7 @@ function renderDetail(){
   const integ = p.integration, acc = p.acceptance || {};
   stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 需求"), req,
     el("div",{class:"row",style:"margin-top:10px"},
-      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿")),
-    el("div",{class:"hint"},"规划会调用 Manager 和 Architect 模型，先生成一份可编辑的草稿；你批准后才写入看板并开始开发。")), "s1", !!planned));
+      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿"))), "s1", !!planned));
 
   // Only the primary action is always shown; the repair actions appear when
   // the state they fix actually exists (merge queue non-empty, tasks left
@@ -383,10 +382,9 @@ function renderDetail(){
   if(c.BLOCKED) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>{ if(confirm("把最新计划里阻塞的任务重新排队？旧计划的任务不受影响。")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务"));
   stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"② 开发", planned?"":lockBadge()),
     el("div",{class:"row"}, ...devBtns),
-    el("div",{class:"hint"}, (planned ? "OpenCode 在独立 worktree 写代码，测试、审核后合并到集成分支；main 不会被改动。" : "先完成第①步：写出需求并点击“规划并保存任务”，这里才会启用。")
-      + (ov.concurrency ? ` 有效并发 ${ov.concurrency.effective}（配置 ${ov.concurrency.configured}，Developer ${ov.concurrency.developers}${ov.concurrency.provider_limit!=null?`，提供商限制 ${ov.concurrency.provider_limit}`:""}）。` : "")
-      + (ov.process_probe === false ? " 系统进程探测不可用：中断的租约只会在到期后恢复。" : "")),
-    running ? el("div",{class:"hint"},"这个项目正在执行操作，结束或停止后才能开始新的。") : ""), "s2", false));
+    (ov.concurrency || ov.process_probe === false) ? el("div",{class:"hint"},
+      (ov.concurrency ? `有效并发 ${ov.concurrency.effective}（配置 ${ov.concurrency.configured}，Developer ${ov.concurrency.developers}${ov.concurrency.provider_limit!=null?`，提供商限制 ${ov.concurrency.provider_limit}`:""}）` : "")
+      + (ov.process_probe === false ? "系统进程探测不可用：中断的租约只会在到期后恢复。" : "")) : ""), "s2", false));
 
   const accCard = foldable(acceptanceCard(p, running, planned), "s3", acc.status==="APPROVED");
   accCard.id = "acceptCard";
@@ -404,7 +402,7 @@ function renderDetail(){
           onclick:()=>{ if(confirm(`把 ${integ.branch} 合并到 ${p.default_branch||"main"}？\n要求主仓库在 ${p.default_branch||"main"} 分支且没有未提交的改动；有冲突会自动取消。`)) start("merge_main",{project:p.id}); }},
           "合并到 "+(p.default_branch||"main")),
         el("button",{class:"btn",title:"查看相对 main 的全部改动",onclick:()=>showIntegrationDiff(p)},"查看 diff"))
-    ] : el("div",{class:"empty"}, planned ? (integ ? "集成分支没有未合并到 main 的提交。" : "还没有完成合并的任务。") : "先完成第①步：规划并保存任务，然后开始开发。")), "s4", planned && !(integ && integ.commits.length)));
+    ] : planned ? el("div",{class:"empty"}, integ ? "集成分支没有未合并到 main 的提交。" : "还没有完成合并的任务。") : ""), "s4", planned && !(integ && integ.commits.length)));
   box.append(stepsGrid);
   restoreOpenDetails(box, openDet);
 }
@@ -465,9 +463,8 @@ function acceptanceCard(p, running, planned){
     const since = acc.progress.since ? new Date(acc.progress.since.replace(" ","T")+"Z").toLocaleTimeString("zh-CN",{hour12:false}) : "";
     card.append(el("div",{class:"hint"},"正在进行："+(STEP[acc.progress.step]||"准备中")+(since?" · 开始于 "+since:"")));
   }
-  if(acc.status==="NO_PLAN"){ card.append(el("div",{class:"hint"}, planned ? "用“规划并保存任务”后，这里会列出完成标准和检查方式。" : "先完成第①步：规划并保存任务，这里才会显示验收标准。")); return card; }
+  if(acc.status==="NO_PLAN"){ return card; }
   if(acc.status==="IN_PROGRESS"){ card.append(el("div",{class:"hint"},`还有 ${acc.pending.length} 个任务没完成：${acc.pending.join(", ")}`)); return card; }
-  card.append(el("div",{class:"hint"},"先由程序在集成分支跑检查命令和全部测试，Manager 再逐条对照完成标准；没证据的不会算通过，看不出来的交给你。"));
   if(acc.checks?.length){
     const det=el("details",{class:"more","data-det-key":"acc-checks:"+p.id},el("summary",{},"将执行的验收检查（完整命令）"));
     for(const chk of acc.checks) det.append(el("div",{class:"mono",style:"padding:3px 0;white-space:pre-wrap"},
@@ -513,7 +510,7 @@ function acceptanceCard(p, running, planned){
       card.append(el("div",{class:"problems"}, m.follow_ups.map(f=>el("li",{},f.slice(0,300)))));
   }
   if(["AWAITING_HUMAN","GAPS","APPROVED","REJECTED"].includes(acc.status) && !acc.stale){
-    const note = el("textarea",{id:"accnote",placeholder:"打回时写清楚哪里不对，会变成下一轮规划的需求；通过时可留空"});
+    const note = el("textarea",{id:"accnote"});
     note.value = localStorage.getItem("aidt.accnote."+p.id) || "";
     note.oninput = () => localStorage.setItem("aidt.accnote."+p.id, note.value);
     card.append(el("label",{},"你的验收意见"), note,
@@ -1173,9 +1170,9 @@ function renderOverview(){
   }
   const p = ov.projects.find(x=>x.id===current);
   if(!ov.projects.length){
-    box.append(el("span",{class:"hint"},"还没有登记任何项目，点顶栏「＋ 添加」登记一个（只登记路径，不改仓库）。"));
+    box.append(el("span",{class:"hint"},"还没有登记任何项目，用卡片下方「＋ 添加」登记一个（只登记路径，不改仓库）。"));
   } else if(!p){
-    box.append(el("span",{class:"hint"},"未选择项目：请在顶栏切换。"));
+    box.append(el("span",{class:"hint"},"未选择项目：请在卡片下方切换。"));
   } else {
     const kinds = Object.entries(p.counts || {}).filter(([,v])=>v);
     const wrap = el("div",{class:"ov-counts"});
