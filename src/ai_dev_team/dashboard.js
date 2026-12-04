@@ -80,7 +80,9 @@ async function load(){
     if(q && !(`${t.id} ${t.title||""} ${t.assigned_worker||""} ${t.assigned_name||""}`).toLowerCase().includes(q)) return false;
     return true;
   }).sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
-  document.getElementById("runHint").textContent=d.run?"":"（本次启动还没有运行）";
+  document.getElementById("runHint").textContent=d.run
+    ? "· "+(d.run.id===((d.runs||[])[0]||{}).id?"最近一次运行":"历史运行")+" "+(d.run.label||d.run.kind||"")
+    : "（本次启动还没有运行）";
   if(!tasks.length) tb.append(el("tr",{},el("td",{colspan:7,class:"mute"},
     d.run?"没有匹配当前筛选的任务。":"本次启动还没有运行。点「项目与运行」开始一次规划或开发，计数会从 0 开始。")));
   for(const t of tasks){
@@ -94,7 +96,7 @@ async function load(){
     const row=el("tr",{class:"click"+(t.id===taskFilter?" sel":"")+(isBlk?" is-blocked":""),title:"点击查看详情与模型调用"},
       el("td",{},el("span",{class:"st "+t.status},CN[t.status]||t.status)),
       el("td",{},el("div",{class:"mono"},t.id),el("div",{},t.title),
-         t.branch_name?el("div",{class:"mono mute"},t.branch_name):"",
+         t.branch_name?el("div",{class:"mono mute branch",title:t.branch_name},t.branch_name):"",
          taskExtras(t),
          lastNote?longText("rework","最近返工："+lastNote,notes.join("\n"),"tbl:"+t.id+":rework"):"",
          t.last_error?longText("err",t.last_error.slice(0,80),t.last_error,"tbl:"+t.id+":err"):""),
@@ -196,7 +198,7 @@ function renderRuns(d){
     const list=el("div",{class:"runlist"});
     for(const x of runs){
       const row=el("div",{class:"runrow"+(x.id===r.id?" on":""),title:"查看这次运行"},
-        el("span",{class:"dot "+(x.status||"")}), el("span",{class:"mono mute"},runTime(x.started)),
+        el("span",{class:"dot "+(x.status||"")}), el("span",{class:"mute tnum"},runTime(x.started)),
         el("span",{},x.label||x.kind||""), el("span",{class:"mute"},RUNST[x.status]||x.status||""));
       row.onclick=()=>selectRun(x.id); list.append(row);
     }
@@ -219,6 +221,17 @@ function renderDeps(raw, taskMap){
     wrap.append(el("span",{class:"dep-chip"+cls, title: dep ? `${id} (${CN[st]||st})` : id}, icon+id));
   }
   return wrap;
+}
+function summarizeOutput(txt){
+  const t = (txt || "").trim();
+  if(t.startsWith("{")){ try { const o = JSON.parse(t); const bits = [];
+      if(o.verdict) bits.push("判定 " + o.verdict);
+      if(o.score != null) bits.push("分数 " + o.score);
+      if(Array.isArray(o.criteria)) bits.push(o.criteria.length + " 条标准");
+      if(o.summary) bits.push(String(o.summary));
+      if(bits.length) return bits.join(" · ").slice(0, 90);
+    } catch(e){ /* truncated preview: fall through to plain text */ } }
+  return t.replace(/\s+/g, " ").slice(0, 80);
 }
 async function postJSON(path, body){
   const r = await fetch(path, {method:"POST", headers:{"X-Token":TOKEN,
@@ -397,7 +410,7 @@ async function loadCalls(p){
       el("td",{},el("span",{class:"st "+c.status},CALLST[c.status]||c.status)),
       el("td",{},c.kind==="llm"?`${c.input_tokens} / ${c.output_tokens}`+(c.cost_usd!=null?` · $${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`:""):""),
       el("td",{class:"mute"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
-      el("td",{class:"mono mute"},(c.output_preview||"").replace(/\s+/g," ").slice(0,80)));
+      el("td",{class:"mute"},summarizeOutput(c.output_preview)));
     row.onclick=()=>openCall(c.id); tb.append(row);
   }
 }

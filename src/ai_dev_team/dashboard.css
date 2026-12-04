@@ -26,7 +26,7 @@ h2 { font-size: var(--text-md); margin: 18px 0 10px; }
 
 .history { margin-top: 8px; }
 .history summary { cursor: pointer; color: var(--mute); font-size: var(--text-sm); }
-.runlist { display: grid; gap: 4px; margin-top: 8px; }
+.runlist { display: grid; gap: 4px; margin-top: 8px; max-height: 176px; overflow-y: auto; }
 .runrow { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer; font-size: var(--text-sm); }
 .runrow:hover { background: var(--surface-2); }
 .runrow.on { background: var(--accent-soft); }
@@ -47,13 +47,13 @@ tr.jk-on { outline: 2px solid var(--accent); outline-offset: -2px; }
 .board-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; }
 .chip {
-  border-radius: 10px; padding: 7px 12px; background: var(--card); border: 1px solid var(--line);
-  min-width: 84px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+  border-radius: 10px; padding: 5px 10px; background: var(--card); border: 1px solid var(--line);
+  min-width: 72px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
   font: inherit; color: var(--ink);
 }
 .chip:hover { border-color: var(--line-strong); background: var(--surface-2); }
 .chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
-.chip b { display: block; font-size: var(--text-xl); font-variant-numeric: tabular-nums; }
+.chip b { display: block; font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
 .chip span { font-size: var(--text-sm); color: var(--mute); }
 .chip.on span { color: var(--accent-ink); }
 .task-search { width: 240px; max-width: 100%; height: 32px; font-size: var(--text-base); }
@@ -164,3 +164,6 @@ body.cards #cardView { display: grid; }
   #callBox { padding: 8px; }
   #callBox .pbody { padding: 8px; }
 }
+
+.branch { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
+.tnum { font-variant-numeric: tabular-nums; }
