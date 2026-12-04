@@ -71,7 +71,7 @@ class AgentConfig(BaseModel):
     model: str
     reasoning: Literal["low", "medium", "high"] = "medium"
     fallbacks: list[str] = Field(default_factory=list)
-    executor: Literal["opencode", "llm", "omp"] = "llm"
+    executor: Literal["opencode", "llm", "omp", "direct"] = "llm"
     independent: bool = False
 
     @field_validator("model")

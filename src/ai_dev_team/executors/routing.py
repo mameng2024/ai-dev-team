@@ -32,6 +32,12 @@ class RoutingExecutor:
                        workspace: Path | None = None) -> str:
         return build_prompt(task, rework_notes, workspace)
 
+    def call_kind_for(self, worker_id: str) -> str:
+        return getattr(self._for(worker_id), "CALL_KIND", "opencode")
+
+    def self_records_for(self, worker_id: str) -> bool:
+        return bool(getattr(self._for(worker_id), "SELF_RECORDS", False))
+
     async def execute(self, task: TaskSpec, workspace: Path, model: str, worker_id: str,
                       timeout: int | None = None, rework_notes: list[str] | None = None,
                       prompt: str | None = None) -> ExecutionResult:

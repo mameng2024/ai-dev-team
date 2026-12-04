@@ -334,9 +334,12 @@ function renderAgents(){
     if(a.role==="DEVELOPER"){
       const names=executorOptions();
       const sel=el("select",{onchange:e=>{a.executor=e.target.value; changed(); renderAgents();}},
-        names.map(n=>{const o=el("option",{value:n},n==="llm"?"内置（LiteLLM 直连）":n); if(n===(a.executor||"llm")) o.selected=true; return o;}));
+        names.map(n=>{const t=((EXECS||[]).find(e=>e.name===n)||{}).title;
+          const o=el("option",{value:n},n==="llm"?"内置（LiteLLM 直连）":(t||n)); if(n===(a.executor||"llm")) o.selected=true; return o;}));
       execRow=el("div",{class:"row"},el("label",{},"执行器"),sel,
-        el("span",{class:"hint"},a.executor==="opencode"?"通过 OpenCode CLI 在 worktree 里执行":"由程序直接调用模型 API"));
+        el("span",{class:"hint"},a.executor==="opencode"?"通过 OpenCode CLI 在 worktree 里执行"
+          :a.executor==="direct"?"一次调用交活、失败只回报错尾巴修复，适合规格明确的小任务"
+          :"由程序直接调用模型 API"));
     }
     box.append(el("div",{class:"card",id:"ag-card-"+id},
       el("div",{class:"title"},el("b",{},id),

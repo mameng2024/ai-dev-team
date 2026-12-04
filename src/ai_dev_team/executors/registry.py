@@ -11,6 +11,8 @@ import shutil
 _META: dict[str, dict] = {
     "opencode": {"title": "OpenCode", "internal": False},
     "omp": {"title": "omp (oh-my-pi)", "internal": False},
+    "direct": {"title": "直连（省额度）", "internal": False,
+               "detail": "内置执行器：一次调用交活，失败只回报错尾巴修复"},
     "dry-run": {"title": "Dry Run（仅测试）", "internal": True},
 }
 
@@ -37,7 +39,7 @@ def list_executors(opencode_bin: str = "opencode", omp_bin: str = "omp") -> list
         else:
             out.append({"name": name, "title": meta["title"],
                         "internal": meta["internal"], "planned": planned,
-                        "available": True, "detail": ""})
+                        "available": True, "detail": meta.get("detail", "")})
     return out
 
 
@@ -51,6 +53,14 @@ def create_executor(name: str, *args, **kwargs):
         from .omp import OmpExecutor
 
         return OmpExecutor(*args, **kwargs)
+    if name == "direct":
+        from .direct import DirectExecutor
+
+        allowed = {k: v for k, v in kwargs.items()
+                   if k in ("caller", "trace_sink", "start_sink", "usage_sink",
+                            "project_id", "max_repairs", "tester",
+                            "timeout_seconds")}
+        return DirectExecutor(*args, **allowed)
     if name == "dry-run":
         from . import DryRunExecutor
 

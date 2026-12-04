@@ -449,6 +449,15 @@ def run(project_id: str,
                 auto_approve=reg.omp.auto_approve, env=reg.key_env(),
                 model_map=reg.omp.model_map, caps=ocaps)
             versions.append(f"omp {ocaps.version}")
+        if "direct" in needed:
+            from .executors.direct import litellm_caller
+
+            routes["direct"] = create_executor(
+                "direct", caller=litellm_caller(reg),
+                trace_sink=repo.record_call, start_sink=repo.start_call,
+                usage_sink=repo.record_usage,
+                project_id=project_id)
+            versions.append("direct（内置直连）")
         if len(set(routes.values())) == 1:
             executor = next(iter(routes.values()))
         else:
