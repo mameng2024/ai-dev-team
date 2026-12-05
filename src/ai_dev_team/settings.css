@@ -20,7 +20,11 @@ main { max-width: 1360px; margin: 0 auto; padding: 16px 20px 72px;
 #checkbox, h2[id] { scroll-margin-top: 64px; }
 .nav-flash { animation: navflash 1.7s ease; border-radius: var(--r-lg, 10px); }
 @keyframes navflash { 0%, 55% { outline: 2px solid var(--accent); outline-offset: 3px; } 100% { outline: 2px solid transparent; outline-offset: 3px; } }
-h2 { font-size: var(--text-md); margin: 22px 0 10px; }
+/* Section titles align with the card text inside them (cards pad 14px),
+   not with the card's outer edge. */
+h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 14px; }
+.textbtn { border: 0; background: none; color: var(--accent); padding: 5px 6px; text-decoration: underline; }
+.textbtn:hover { border: 0; color: var(--accent-ink); }
 
 .card { margin-bottom: 12px; } /* visuals in ui.css */
 .compare-card { padding: 10px 14px; overflow-x: auto; }

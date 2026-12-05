@@ -13,6 +13,28 @@ main { max-width: 1240px; margin: 0 auto; padding: 16px 20px 56px; }
 h2 { font-size: var(--text-md); margin: 18px 0 10px; }
 
 .card { overflow-x: auto; } /* visuals in ui.css */
+/* Wide tables scroll inside their card instead of being cut by the window:
+   scroll shadows (background-attachment trick) hint that more columns exist
+   off-edge, in both themes, without any JS. */
+#tableView, .table-card {
+  background:
+    linear-gradient(to right, var(--card) 30%, transparent) 0 0,
+    linear-gradient(to left, var(--card) 30%, transparent) 100% 0,
+    radial-gradient(farthest-side at 0% 50%, rgba(0,0,0,.16), transparent) 0 0,
+    radial-gradient(farthest-side at 100% 50%, rgba(0,0,0,.16), transparent) 100% 0;
+  background-repeat: no-repeat;
+  background-color: var(--card);
+  background-size: 40px 100%, 40px 100%, 14px 100%, 14px 100%;
+  background-attachment: local, local, scroll, scroll;
+}
+/* Calls table keeps its time column pinned while scrolling sideways. */
+#pane-calls th:first-child, #pane-calls td:first-child {
+  position: sticky; left: 0; background: var(--card); z-index: 2;
+}
+/* In the app shell the status bar already owns project switching; the
+   board's own project select only exists for standalone use. */
+body.embed #project { display: none; }
+.run-switch { max-width: 320px; }
 .runbar { margin-bottom: 12px; }
 .run { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg, 10px); }
 .run.empty { color: var(--mute); }
@@ -55,10 +77,13 @@ tr.jk-on { outline: 2px solid var(--accent); outline-offset: -2px; }
   font: inherit; color: var(--ink);
 }
 .chip:hover { border-color: var(--line-strong); background: var(--surface-2); }
-.chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+/* Toggle-style controls share one segmented look app-wide (rail tabs,
+   .seg, records tabs): grey fill when on. Solid accent is reserved for the
+   one primary action per page, so these filter chips are grey too. */
+.chip.on { border-color: var(--line-strong); background: var(--surface-3); color: var(--ink); }
 .chip b { display: block; font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
 .chip span { font-size: var(--text-sm); color: var(--mute); }
-.chip.on span { color: var(--accent-ink); }
+.chip.on span { color: var(--mute); }
 .task-search { width: 240px; max-width: 100%; height: 32px; font-size: var(--text-base); }
 
 table { width: 100%; border-collapse: collapse; font-size: var(--text-base); }
@@ -128,7 +153,7 @@ table.attempts th, table.attempts td { text-align: left; padding: 3px 8px 3px 0;
 .run-details { margin-top: 18px; }
 .details-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .details-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
-.details-tabs .btn.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.details-tabs .btn.on { background: var(--surface-3); border-color: var(--line); color: var(--ink); font-weight: 600; }
 .filter-pill { display: inline-flex; align-items: center; gap: 6px; background: var(--accent-soft); color: var(--accent-ink); border-radius: 99px; padding: 2px 10px; font-size: var(--text-sm); font-weight: 500; }
 .dtab-pane[hidden] { display: none; }
 
@@ -142,7 +167,7 @@ table.attempts th, table.attempts td { text-align: left; padding: 3px 8px 3px 0;
 #callBox pre { flex: 1; overflow: auto; margin: 6px 0 0; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: var(--text-sm)/1.45 var(--font-mono, ui-monospace, Menlo, monospace); white-space: pre-wrap; word-break: break-word; color: var(--ink); }
 
 .viewtoggle { display: flex; gap: 4px; }
-.viewtoggle .btn.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.viewtoggle .btn.on { background: var(--surface-3); border-color: var(--line); color: var(--ink); font-weight: 600; }
 #cardView { display: none; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-bottom: 12px; }
 .taskcard { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
 .taskcard.is-blocked { border-left: 3px solid var(--err); }

@@ -141,11 +141,12 @@ async function load(){
       pl=Object.entries(o).map(pair=>pair[0]+"="+(typeof pair[1]==="object"?JSON.stringify(pair[1]):pair[1])).join(" "); }catch(err){}
     ev.append(el("tr",{},el("td",{class:"mute",style:"white-space:nowrap"},ago(e.created_at)),
       el("td",{},el("b",{},e.event_type)," ",el("span",{class:"mono"},e.task_id||""),el("div",{class:"mute mono"},pl.slice(0,200))))); }
+  if(!d.events.length) ev.append(el("tr",{},el("td",{class:"mute"},"暂无事件：任务被创建、状态变化时，会按时间记在这里。")));
   const us=document.getElementById("usage"); us.innerHTML="";
   for(const u of d.usage) us.append(el("tr",{},el("td",{class:"mono"},u.model_id+(u.status!=="OK"?" ("+u.status+")":"")),
     el("td",{},String(u.calls)),el("td",{},String(u.input_tokens||0)),el("td",{},String(u.output_tokens||0)),
     el("td",{},(u.cache_read_tokens>0&&u.input_tokens>0)?Math.round(u.cache_read_tokens/u.input_tokens*100)+"%":"—")));
-  if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:5,class:"mute"},"暂无调用")));
+  if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:5,class:"mute"},"暂无用量：还没有被计量的模型调用。运行一次规划或开发后，这里会按模型汇总调用次数与令牌。")));
   renderTaskDrawer(taskMap.get(taskFilter), taskMap);
   await loadCalls(p);
   document.getElementById("stamp").textContent=((sseOpen||IN_IFRAME)?"实时同步 · ":"每 5 秒刷新 · ")+new Date().toLocaleTimeString("zh-CN",{hour12:false});
@@ -182,7 +183,7 @@ function renderLive(d, box){
 function runStatusClass(s){ return s==="running"?"RUNNING":s==="succeeded"?"COMPLETED":"BLOCKED"; }
 function selectRun(id){ const u=new URL(location.href); u.searchParams.set("run",id); history.replaceState(null,"",u); taskFilter=""; load(); }
 function renderRuns(d){
-  const box=document.getElementById("runbar"); const wasOpen=document.querySelector(".history")?.open;
+  const box=document.getElementById("runbar");
   box.innerHTML=""; const runs=d.runs||[];
   if(!d.run){ box.append(el("div",{class:"run empty"},(d.tasks||[]).length
     ? "本次启动暂无新运行 · 以下为历史任务"
@@ -190,25 +191,24 @@ function renderRuns(d){
   const r=d.run; const live=["ASSIGNED","RUNNING","TESTING","REVIEWING","REWORK","MERGE_QUEUED"];
   const running=(d.tasks||[]).filter(t=>live.includes(t.status)).length;
   const failed=(d.tasks||[]).filter(t=>t.status==="FAILED").length;
-  box.append(el("div",{class:"run"},
+  const bar=el("div",{class:"run"},
     el("span",{class:"dot "+(r.status||"")}),
     el("div",{},el("b",{},r.id===runs[0].id?"最近一次运行":"历史运行"),
       el("span",{class:"when"}," · "+(r.label||r.kind)+" · "+runTime(r.started))),
     el("span",{class:"st "+runStatusClass(r.status)},RUNST[r.status]||r.status||""),
     running?el("span",{class:"mute"},"进行中 "+running):"",
-    failed?el("span",{class:"mute"},"失败 "+failed):""));
+    failed?el("span",{class:"mute"},"失败 "+failed):"");
   if(runs.length>1){
-    const det=el("details",{class:"history"},el("summary",{},"运行记录（"+runs.length+" 次，点击切换）"));
-    det.open=!!wasOpen || r.id!==runs[0].id;
-    const list=el("div",{class:"runlist"});
-    for(const x of runs){
-      const row=el("div",{class:"runrow"+(x.id===r.id?" on":""),title:"查看这次运行"},
-        el("span",{class:"dot "+(x.status||"")}), el("span",{class:"mute tnum"},runTime(x.started)),
-        el("span",{},x.label||x.kind||""), el("span",{class:"mute"},RUNST[x.status]||x.status||""));
-      row.onclick=()=>selectRun(x.id); list.append(row);
-    }
-    det.append(list); box.append(det);
+    // Run switching is a plain select on the same bar as 最近一次运行 —
+    // the old "运行记录（N 次，点击切换）" details line was too easy to miss.
+    const sel=el("select",{class:"run-switch",title:"切换到另一次运行",
+      onchange:e=>selectRun(e.target.value)},
+      runs.map(x=>{ const o=el("option",{value:x.id},
+        `${runTime(x.started)} · ${x.label||x.kind||""} · ${RUNST[x.status]||x.status||""}`);
+        if(x.id===r.id) o.selected=true; return o; }));
+    bar.append(el("span",{class:"spacer"}), el("span",{class:"mute"},"运行记录"), sel);
   }
+  box.append(bar);
   renderLive(d, box);
 }
 let taskFilter="";
@@ -396,17 +396,12 @@ const ROLE={manager:AIDT.label("role","manager"),architect:AIDT.label("role","ar
 const KIND={llm:"",opencode:"OpenCode",direct:"直连"};
 const CALLST=AIDT.words.call;
 function secs(ms){ return ms==null?"":ms<1000?`${ms} ms`:`${(ms/1000).toFixed(1)} 秒`; }
-async function loadCalls(p){
-  const qs=new URLSearchParams(); if(p) qs.set("project",p); if(taskFilter) qs.set("task",taskFilter);
-  const r=await fetch("/api/calls?"+qs,{headers:{"X-Token":TOKEN}}); if(!r.ok) return;
-  const {calls}=await r.json(); const tb=document.getElementById("calls"); tb.innerHTML="";
-  const f=document.getElementById("callFilter"); f.innerHTML="";
-  if(taskFilter){ const b=el("button",{class:"btn"},"显示全部"); b.onclick=()=>{taskFilter=""; load();};
-    f.append(el("span",{class:"filter-pill"},`只看任务 ${taskFilter}`, b)); }
-  else f.append(el("span",{class:"filter-pill",title:"包含所有运行、所有角色的模型调用"},
-    "全部历史 · 用量日志（所有角色）"));
+let callsCache=[], callsLimit=30, callsKey="";
+function renderCalls(){
+  const tb=document.getElementById("calls"); tb.innerHTML="";
+  const calls=callsCache;
   if(!calls.length) tb.append(el("tr",{},el("td",{colspan:8,class:"mute"},"暂无记录。规划、开发、审核、验收时每次调用模型都会记在这里。")));
-  for(const c of calls){
+  for(const c of calls.slice(0, callsLimit)){
     const row=el("tr",{class:"click",title:"点击查看完整输入和输出"},
       el("td",{class:"mute",style:"white-space:nowrap"},ago(c.created_at)),
       el("td",{},(ROLE[c.role]||c.role)+(KIND[c.kind]?` · ${KIND[c.kind]}`:"")),
@@ -423,6 +418,27 @@ async function loadCalls(p){
       el("td",{class:"mute outprev"},summarizeOutput(c.output_preview)));
     row.onclick=()=>openCall(c.id); tb.append(row);
   }
+  if(calls.length > callsLimit){
+    // The log can hold hundreds of rows (API cap 500): render a page at a
+    // time so the task table above is not drowned by the usage log.
+    const more=el("button",{class:"btn btn-sm",onclick:()=>{ callsLimit += 30; renderCalls(); }},
+      `加载更多（还有 ${calls.length - callsLimit} 条）`);
+    tb.append(el("tr",{},el("td",{colspan:8,style:"text-align:center"},more)));
+  }
+}
+async function loadCalls(p){
+  const qs=new URLSearchParams(); if(p) qs.set("project",p); if(taskFilter) qs.set("task",taskFilter);
+  const r=await fetch("/api/calls?"+qs,{headers:{"X-Token":TOKEN}}); if(!r.ok) return;
+  const {calls}=await r.json();
+  const key=(p||"")+"|"+taskFilter;
+  if(key!==callsKey){ callsKey=key; callsLimit=30; }
+  callsCache=calls||[];
+  const f=document.getElementById("callFilter"); f.innerHTML="";
+  if(taskFilter){ const b=el("button",{class:"btn"},"显示全部"); b.onclick=()=>{taskFilter=""; load();};
+    f.append(el("span",{class:"filter-pill"},`只看任务 ${taskFilter}`, b)); }
+  else f.append(el("span",{class:"filter-pill",title:"包含所有运行、所有角色的模型调用"},
+    "全部历史 · 用量日志（所有角色）"));
+  renderCalls();
 }
 let openText={in:"",out:""};
 let lastFocus=null;

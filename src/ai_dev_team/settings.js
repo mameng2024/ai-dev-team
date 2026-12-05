@@ -6,6 +6,7 @@ function isPageVisible(){
   return document.visibilityState === "visible" && (!window.frameElement || window.frameElement.offsetParent !== null);
 }
 let S = null, cfg = null, dirty = false;
+const fbOpen = new Set();  // agent ids whose (empty) fallback editor was opened
 
 async function api(path, body) {
   const opt = body === undefined ? {headers:{"X-Token":TOKEN}}
@@ -384,6 +385,13 @@ function renderAgents(){
     const fb=el("textarea",{placeholder:a.role==="REVIEWER"?"建议留空：Reviewer 不静默降级":"每行一个，按顺序尝试",
       oninput:e=>{a.fallbacks=e.target.value.split("\n").map(s=>s.trim()).filter(Boolean); changed();}});
     fb.value=(a.fallbacks||[]).join("\n");
+    // An empty fallback box used to eat half of every agent card: it stays
+    // folded behind an add button until it has content (or is opened once).
+    const fbRow=(a.fallbacks||[]).length || fbOpen.has(id)
+      ? el("div",{class:"row"},el("label",{},"备用模型"),fb)
+      : el("div",{class:"row"},el("label",{},"备用模型"),
+          el("button",{class:"btn-sm",onclick:()=>{ fbOpen.add(id); renderAgents();
+            setTimeout(()=>document.querySelector("#ag-card-"+CSS.escape(id)+" textarea")?.focus(),0); }},"＋ 添加备用模型"));
     let execRow=null;
     if(a.role==="DEVELOPER"){
       const names=executorOptions();
@@ -409,8 +417,8 @@ function renderAgents(){
       ...(execRow?[execRow]:[]),
       el("div",{class:"row"},el("label",{},"主模型（优先）"),model,
         el("button",{onclick:()=>testModel(a.model,a.reasoning,out)},"测试"),
-        el("button",{title:"选择能力最强的免费 OpenRouter 模型",onclick:()=>applyRecommended(a,out)},"推荐")),
-      el("div",{class:"row"},el("label",{},"备用模型"),fb),
+        el("button",{class:"textbtn",title:"选择能力最强的免费 OpenRouter 模型",onclick:()=>applyRecommended(a,out)},"推荐")),
+      fbRow,
       el("div",{class:"row"},el("button",{onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out);}},"依次测试全部"),out)
     ));
   }

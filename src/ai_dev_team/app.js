@@ -1411,7 +1411,7 @@ function renderEdges(d){
       marker.append(mk("path",{d:"M0,0 L10,5 L0,10 z", fill:color})); defs.append(marker);
       const line = mk("path",{d:geo.d, class:"edge"+(active?" on":""), "marker-end":`url(#${mid})`, "data-edge":rk});
       line.style.stroke = color;
-      const title = mk("title",{}); title.textContent = `${e.label}${e.last_at?" · 上次 "+new Date(e.last_at).toLocaleTimeString():""}`; line.append(title);
+      const title = mk("title",{}); title.textContent = `${e.label}${e.last_at?" · 上次 "+fmtMDHM(new Date(e.last_at * 1000).toISOString()):""}`; line.append(title);
       g.append(line);
       if(labelled) continue;
       if(geo.hideNarrow && flow.offsetWidth < 320) continue;
@@ -1428,12 +1428,11 @@ function renderEdges(d){
   for(const {geo, e, rk, line} of pendingLabels){
     const txt = mk("text",{"text-anchor":geo.anchor, class:"elabel"+(e.active?" on":"")});
     if(e.active) txt.style.fill = EDGE_COLOR[rk]||"#2f5bea";
+    // Label text is just the handoff name now: the old "+ relAgo date"
+    // suffix made labels wider than the inter-card gap, so even with the
+    // backing plate they landed on card text. The time lives in the line's
+    // <title> tooltip instead.
     txt.textContent = e.label;
-    if(!e.active && e.last_at){  // keep the last handoff time visible after the glow fades
-      const ts = mk("tspan",{class:"etime", dx:"4"});
-      ts.textContent = relAgo(e.last_at);
-      txt.append(ts);
-    }
     const grp = mk("g",{class:"elabel-g"});
     grp.append(txt);
     g.append(grp);
