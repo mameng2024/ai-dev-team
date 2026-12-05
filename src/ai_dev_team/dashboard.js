@@ -1,6 +1,9 @@
 const TOKEN = new URLSearchParams(location.search).get("token");
 const IN_IFRAME = !!new URLSearchParams(location.search).get("embed") && window.parent !== window;
 if (new URLSearchParams(location.search).get("embed")) document.body.classList.add("embed");
+document.getElementById("navRun").href = "/?token=" + encodeURIComponent(TOKEN);
+document.getElementById("navBoard").href = "/dashboard?token=" + encodeURIComponent(TOKEN);
+document.getElementById("navIssues").href = "/?token=" + encodeURIComponent(TOKEN) + "&view=issues";
 document.getElementById("navSettings").href = "/settings?token=" + encodeURIComponent(TOKEN);
 function isPageVisible(){
   return document.visibilityState === "visible" && (!window.frameElement || window.frameElement.offsetParent !== null);

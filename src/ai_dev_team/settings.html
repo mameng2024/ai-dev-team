@@ -12,6 +12,8 @@
 <body>
 <header>
   <h1>AI Dev Team · 模型设置</h1>
+  <nav class="pagenav" aria-label="页面导航"><a id="navRun" href="#">项目与运行</a><a id="navBoard" href="#">看板</a><a id="navIssues" href="#">问题</a><a id="navSettings" class="on" href="#" aria-current="page">模型设置</a></nav>
+  <span class="spacer"></span>
   <select class="theme-select" id="themeMode" data-theme-select aria-label="显示模式">
     <option value="system">跟随系统</option>
     <option value="light">浅色</option>
@@ -27,7 +29,6 @@
     <option value="compact">紧凑密度</option>
   </select>
   <span id="saveStateTop" class="hint" role="status"></span>
-  <a id="navBoard" href="#" style="color:var(--mute);text-decoration:none">看板 →</a>
 </header>
 <main>
   <nav id="sideNav" aria-label="设置分区">

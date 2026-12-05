@@ -153,6 +153,20 @@ body {
   flex: 1;
 }
 
+/* Standalone-page top navigation (dashboard / settings opened on their
+   own): one segmented group, same items and position on both pages, with
+   the in-app seg/tabs selected language — grey fill when on. */
+.pagenav {
+  display: inline-flex; flex: none;
+  border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+}
+.pagenav a {
+  padding: 5px 12px; color: var(--mute); text-decoration: none;
+  font-size: var(--text-base); white-space: nowrap;
+}
+.pagenav a:hover { color: var(--ink); background: var(--surface-2); }
+.pagenav a.on { background: var(--surface-3); color: var(--ink); font-weight: 600; }
+
 .row {
   display: flex;
   align-items: center;

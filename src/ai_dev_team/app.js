@@ -20,6 +20,10 @@ async function api(path, body){
 
 // ---------- tabs
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+// Deep link: /?view=board|issues|settings opens that view directly — the
+// standalone dashboard/settings pages point their 问题 item here.
+const initialView = new URLSearchParams(location.search).get("view");
+if (["board", "issues", "settings"].includes(initialView)) showTab(initialView);
 function showTab(tab){
   document.title = ({run:"项目与运行", board:"看板", issues:"问题", settings:"模型设置"}[tab] || "") + " · AI Dev Team";
   document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on", x.dataset.tab===tab));

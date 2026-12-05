@@ -4,8 +4,6 @@ header {
   padding: 10px 20px; display: flex; align-items: center; gap: 14px;
 }
 header h1 { font-size: var(--text-lg); margin: 0; }
-nav a { color: var(--mute); text-decoration: none; margin-right: 12px; font-size: var(--text-base); }
-nav a.on { color: var(--ink); font-weight: 600; }
 .spacer { flex: 1; }
 .mute { color: var(--mute); font-size: var(--text-sm); }
 
