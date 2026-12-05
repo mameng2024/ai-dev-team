@@ -239,11 +239,87 @@ async function testModel(model, reasoning, out){
   catch(e){ out.className="result err"; out.textContent="✕ "+e.message; }
 }
 
-// One click: the strongest free OpenRouter model that suits this role's output needs.
+// ---- non-OpenRouter providers: live model lists from the provider itself ----
+// The server fetches <api_base>/models (same request the provider probe
+// makes); results are cached per page visit, failures only briefly, so a
+// key pasted a moment later is retried instead of serving a stale error.
+let PROV_MODELS={}, PROV_LOADING={};
+function loadProviderModels(prov){
+  const hit=PROV_MODELS[prov];
+  if(hit && (hit.status==="ok" || Date.now()-hit.at<20000)) return Promise.resolve(hit);
+  if(!PROV_LOADING[prov])
+    PROV_LOADING[prov]=api("/api/provider-models?provider="+encodeURIComponent(prov))
+      .then(r=>{ PROV_MODELS[prov]={status:r.status||"error", models:r.models||[],
+                                    detail:r.detail||"", at:Date.now()}; })
+      .catch(e=>{ PROV_MODELS[prov]={status:"error", models:[], detail:e.message, at:Date.now()}; })
+      .then(()=>{ delete PROV_LOADING[prov]; return PROV_MODELS[prov]; });
+  return PROV_LOADING[prov];
+}
+const PROV_STATUS_CN={no_key:"还没有设置这个厂商的 API Key", unreachable:"连不上这个厂商的接口",
+  auth:"这个厂商拒绝了请求（Key 可能不对或没有权限）", unknown_provider:"配置里没有这个厂商",
+  error:"读取模型列表失败"};
+function provFailText(res){
+  return (PROV_STATUS_CN[res.status]||"读取模型列表失败") + (res.detail?`（${res.detail}）`:"");
+}
+// Config ids are "<provider>/<id the provider knows>", minus the provider's
+// model_prefix: the prefix is prepended again at call time, so an online id
+// that already carries it (a router's "cbai/..." ids) must not double it.
+function onlineModelId(prov, rawId){
+  const pfx=(cfg.providers[prov]||{}).model_prefix||"";
+  const rest=pfx && rawId.startsWith(pfx) ? rawId.slice(pfx.length) : rawId;
+  return prov+"/"+rest;
+}
+const NON_CHAT_MODEL=/embedding|rerank|image|tts|whisper|audio|moderation|video/;
+function flagshipScore(id){
+  const base=id.split("/").pop().toLowerCase();
+  let s=0;
+  for(const [word,pts] of [["ultra",40],["max",35],["pro",30],["flagship",30],
+                            ["plus",25],["turbo",15],["mini",-20],["lite",-15],
+                            ["small",-15],["nano",-25]])
+    if(new RegExp(`(^|[^a-z0-9])${word}([^a-z0-9]|$)`).test(base)) s+=pts;
+  let ver=0;
+  for(const m of base.matchAll(/\d+(?:\.\d+)?/g)) ver=Math.max(ver, parseFloat(m[0]));
+  return s+Math.min(ver,10)*3;
+}
+// Best chat model from one provider's live list: models other roles already
+// use on this provider first (they are known to work here), then flagships.
+function pickProviderRecommendation(prov, models, used){
+  const ids=models.map(m=>onlineModelId(prov, m.id)).filter(id=>!NON_CHAT_MODEL.test(id));
+  if(!ids.length) return null;
+  ids.sort((x,y)=>((used.has(y)?1:0)-(used.has(x)?1:0)) || (flagshipScore(y)-flagshipScore(x)));
+  return ids[0];
+}
+
+// One click: the strongest model that suits this role's output needs —
+// OpenRouter picks from its free catalog; other providers pick from their
+// own live model list, staying on the same provider.
 async function applyRecommended(a, out){
   const role=(a.role||"").toUpperCase();
-  if(!isOpenRouter((a.model||"").split("/")[0]||a.provider)){
-    toast("推荐模型来自 OpenRouter；当前厂商没有在线列表，请直接输入 ID"); return;
+  const prov=(a.model||"").split("/")[0]||a.provider;
+  if(!isOpenRouter(prov)){
+    out.className="result"; out.textContent=`正在读取 ${prov} 的在线模型列表…`;
+    const res=await loadProviderModels(prov);
+    if(res.status!=="ok"){
+      out.className="result err";
+      out.textContent=`✕ ${prov} 的在线列表暂时拉不到：${provFailText(res)}，请直接输入 ID`;
+      return;
+    }
+    const used=new Set();
+    for(const other of Object.values(cfg.agents||{})) if(other!==a && other.model) used.add(other.model);
+    Object.values(cfg.developer_routing||{}).forEach(m=>{ if(m) used.add(m); });
+    const hit=pickProviderRecommendation(prov, res.models, used);
+    if(!hit){
+      out.className="result err";
+      out.textContent=`✕ ${prov} 的在线列表里没有可用的对话模型，请直接输入 ID`;
+      return;
+    }
+    a.model=hit; a.provider=prov; changed();
+    // Toast before renderAll: the toast is the visible confirmation, and it
+    // must survive even if a later re-render trips over something unrelated.
+    toast(`已套用推荐模型 ${hit}（来自 ${prov} 在线列表）`);
+    renderAll();
+    out.className="result ok"; out.textContent=`✓ 已套用推荐模型 ${hit}（来自 ${prov} 在线列表）`;
+    return;
   }
   out.className="result"; out.textContent="正在挑选推荐模型…";
   const all=await loadCatalog();
@@ -311,25 +387,54 @@ function attachPicker(input, roleFn, provFn, set, onProv){
     const pick=v=>{ input.value=v; set(v); closePicker(); };
     box.innerHTML="";
     if(!isOpenRouter(prov)){
-      box.append(el("div",{class:"sec"},"该厂商没有在线模型列表，可直接输入 ID；下面是配置里已用过的"));
       // Providers that share one service (same base + key env, e.g. the 9Router
       // namespaces) are shown as groups; picking a sibling's model switches the
-      // agent's provider to that sibling.
+      // agent's provider to that sibling. Each group leads with the provider's
+      // live /models list; config models the live list does not know stay
+      // reachable in a "配置里已用过" group below it, and a failed fetch
+      // explains itself instead of leaving a blank box.
       const sibs=providerSiblings(prov);
       const ordered=[prov, ...sibs.filter(s=>s!==prov)];
-      let any=false;
+      const rowFor=(s,m,meta)=>el("div",{class:"pi"+(m===input.value?" cur":""),"data-val":m,
+        onmousedown:e=>{e.preventDefault(); pick(m); if(s!==prov && onProv) onProv(s);}},
+        el("span",{class:"id"},m), meta?el("div",{class:"meta"},meta):"");
+      const matchQ=m=>!q || m.toLowerCase().includes(q);
+      let pending=false;
       for (const s of ordered) {
-        const mine=allModels().filter(m=>m.startsWith(s+"/"));
-        if(!mine.length) continue;
-        any=true;
+        const res=PROV_MODELS[s];
         const pfx=(cfg.providers[s]||{}).model_prefix;
         if(ordered.length>1 || pfx)
           box.append(el("div",{class:"sec"},s+(pfx?` · 命名空间 ${String(pfx).replace(/\/$/,"")}`:"")));
-        mine.forEach(m=>box.append(el("div",{class:"pi","data-val":m,
-          onmousedown:e=>{e.preventDefault(); pick(m); if(s!==prov && onProv) onProv(s);}},
-          el("span",{class:"id"},m))));
+        const usedHere=allModels().filter(m=>m.startsWith(s+"/"));
+        if(!res){
+          pending=true;
+          box.append(el("div",{class:"sec"},`正在读取 ${s} 的在线模型列表…`));
+          usedHere.filter(matchQ).forEach(m=>box.append(rowFor(s,m)));
+          continue;
+        }
+        if(res.status==="ok"){
+          const onlineSet=new Set(res.models.map(m=>onlineModelId(s,m.id)));
+          const online=res.models.map(m=>({full:onlineModelId(s,m.id), name:m.name||""}))
+            .filter(o=>matchQ(o.full) || (o.name && o.name.toLowerCase().includes(q)));
+          online.forEach(o=>box.append(rowFor(s,o.full,o.name)));
+          const leftover=usedHere.filter(m=>!onlineSet.has(m) && matchQ(m));
+          if(leftover.length){
+            box.append(el("div",{class:"sec"},"配置里已用过（不在在线列表）"));
+            leftover.forEach(m=>box.append(rowFor(s,m)));
+          }
+          if(!online.length && !leftover.length)
+            box.append(el("div",{class:"pi meta"},"没有匹配的模型；可以直接输入 ID"));
+        } else {
+          box.append(el("div",{class:"sec err"},`${s} 的在线列表拉不到：${provFailText(res)}`));
+          const shown=usedHere.filter(matchQ);
+          if(shown.length) box.append(el("div",{class:"sec"},"配置里已用过"));
+          shown.forEach(m=>box.append(rowFor(s,m)));
+          if(!shown.length) box.append(el("div",{class:"pi meta"},"可以直接输入 ID"));
+        }
       }
-      if(!any) allModels().forEach(m=>box.append(el("div",{class:"pi","data-val":m,onmousedown:e=>{e.preventDefault(); pick(m);}},el("span",{class:"id"},m))));
+      if(pending)
+        Promise.all(ordered.map(s=>loadProviderModels(s)))
+          .then(()=>{ if(openPicker===box) show(); });
       positionPicker(box, input);
       return;
     }
@@ -417,7 +522,7 @@ function renderAgents(){
       ...(execRow?[execRow]:[]),
       el("div",{class:"row"},el("label",{},"主模型（优先）"),model,
         el("button",{onclick:()=>testModel(a.model,a.reasoning,out)},"测试"),
-        el("button",{class:"textbtn",title:"选择能力最强的免费 OpenRouter 模型",onclick:()=>applyRecommended(a,out)},"推荐")),
+        el("button",{class:"textbtn",title:"从当前厂商里挑一个能力最强的模型",onclick:()=>applyRecommended(a,out)},"推荐")),
       fbRow,
       el("div",{class:"row"},el("button",{onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out);}},"依次测试全部"),out)
     ));

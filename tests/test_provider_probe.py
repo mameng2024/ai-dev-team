@@ -174,6 +174,120 @@ def test_opencode_config_status_and_write(_keys, tmp_path, monkeypatch):
     assert not list((tmp_path / ".config" / "opencode").glob("*.bak-*"))
 
 
+class _FakeResp:
+    def __init__(self, payload):
+        self._body = payload if isinstance(payload, bytes) \
+            else json.dumps(payload).encode()
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _FakeOpener:
+    def __init__(self, payload):
+        self.payload = payload
+        self.calls = 0
+
+    def open(self, req, timeout=None):
+        self.calls += 1
+        return _FakeResp(self.payload)
+
+
+@pytest.fixture()
+def fake_models_http(monkeypatch):
+    """Mock urllib's opener so provider_models tests never touch the network."""
+    import urllib.request
+
+    from ai_dev_team import config_service
+
+    config_service._probe_cache.clear()
+    holder = {}
+
+    def install(payload):
+        config_service._probe_cache.clear()  # a new payload means a new upstream
+        opener = _FakeOpener(payload)
+        monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: opener)
+        holder["opener"] = opener
+        return opener
+
+    yield install
+    config_service._probe_cache.clear()
+
+
+def _mcfg(base: str = "https://api.example.com/v1", env: str = "MODELS_TEST_KEY") -> dict:
+    return {"providers": {"agnes": {"api_key_env": env, "api_base": base}},
+            "agents": {}}
+
+
+def test_provider_models_ok_lists_ids_and_names(fake_models_http, monkeypatch):
+    from ai_dev_team.config_service import provider_models
+
+    monkeypatch.setenv("MODELS_TEST_KEY", "secret")
+    fake_models_http({"data": [{"id": "agnes-3.0-flash", "name": "Agnes 3.0 Flash"},
+                               {"id": "agnes-2.5-flash"},
+                               {"id": "agnes-3.0-flash", "name": "dup"},
+                               {"id": "text-embedding-3"}]})
+    out = provider_models(_mcfg(), "agnes")
+    assert out["status"] == "ok"
+    assert out["models"] == [{"id": "agnes-3.0-flash", "name": "Agnes 3.0 Flash"},
+                             {"id": "agnes-2.5-flash"},
+                             {"id": "text-embedding-3"}]
+
+
+def test_provider_models_no_key(fake_models_http, monkeypatch):
+    from ai_dev_team.config_service import provider_models
+
+    monkeypatch.delenv("MODELS_TEST_KEY", raising=False)
+    fake_models_http({"data": [{"id": "x"}]})
+    out = provider_models(_mcfg(), "agnes")
+    assert out["status"] == "no_key"
+    assert out["models"] == []
+
+
+def test_provider_models_without_data_field(fake_models_http, monkeypatch):
+    from ai_dev_team.config_service import provider_models
+
+    monkeypatch.setenv("MODELS_TEST_KEY", "secret")
+    fake_models_http({"object": "list", "models": [{"id": "x"}]})
+    out = provider_models(_mcfg(), "agnes")
+    assert out["status"] == "ok"
+    assert out["models"] == []
+
+    fake_models_http(b"<html>not json</html>")
+    out = provider_models(_mcfg(), "agnes")
+    assert out["status"] != "ok"
+    assert out["models"] == []
+
+
+def test_provider_models_dedupes_and_caps(fake_models_http, monkeypatch):
+    from ai_dev_team.config_service import provider_models
+
+    monkeypatch.setenv("MODELS_TEST_KEY", "secret")
+    fake_models_http({"data": [{"id": f"m-{i % 700}"} for i in range(1400)]})
+    out = provider_models(_mcfg(), "agnes")
+    ids = [m["id"] for m in out["models"]]
+    assert len(ids) == 500
+    assert len(set(ids)) == 500
+    assert ids[:3] == ["m-0", "m-1", "m-2"]
+
+
+def test_provider_models_shares_probe_cache(fake_models_http, monkeypatch):
+    from ai_dev_team.config_service import probe_provider, provider_models
+
+    monkeypatch.setenv("MODELS_TEST_KEY", "secret")
+    opener = fake_models_http({"data": [{"id": "a"}, {"id": "b"}]})
+    assert provider_models(_mcfg(), "agnes")["status"] == "ok"
+    out = probe_provider(_mcfg(), "agnes")
+    assert out["status"] == "ok" and out["models"] == 2
+    assert opener.calls == 1  # one upstream /models request served both
+
+
 def test_registry_listing_and_factory():
     entries = {e["name"]: e for e in list_executors("definitely-not-a-real-binary-xyz")}
     assert entries["opencode"]["available"] is False

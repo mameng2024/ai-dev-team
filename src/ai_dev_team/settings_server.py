@@ -196,6 +196,11 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
 
                 name = (q.get("provider") or [""])[0]
                 return self._send(200, probe_provider(load_raw(config_path), name))
+            if route == "/api/provider-models":
+                from .config_service import load_raw, provider_models
+
+                name = (q.get("provider") or [""])[0]
+                return self._send(200, provider_models(load_raw(config_path), name))
             if route == "/api/executors":
                 from .config import Settings
                 from .executors.registry import list_executors

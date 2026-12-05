@@ -375,7 +375,7 @@ def write_opencode_provider(data: dict, provider_name: str) -> dict:
 
 # --- Provider liveness probe (local routers such as 9Router) -----------------
 
-_probe_cache: dict[str, tuple[float, dict]] = {}
+_probe_cache: dict[str, tuple[float, dict, list | None]] = {}
 _PROBE_TTL_S = 20.0
 
 
@@ -402,11 +402,15 @@ def console_url_for(provider: dict) -> str | None:
     return base
 
 
-def probe_provider(data: dict, name: str, timeout_s: float = 2.5) -> dict:
-    """Liveness of one provider's /models endpoint.
+def _fetch_models(data: dict, name: str, timeout_s: float):
+    """One GET <api_base>/models for a provider, shared by the probe and the
+    model-list endpoint.
 
-    Returns {"status": ok|unreachable|auth|no_key|error|unknown_provider, ...}.
-    Cached for a few seconds so page polling cannot hammer a sick local service.
+    Returns (result, raw): result is the probe-style status dict (without the
+    model count); raw is the payload's `data` list when the request succeeded
+    with one, else None. Key resolution, the no_proxy opener and the cache
+    key/TTL are exactly the ones the liveness probe has always used, so the
+    two callers share one upstream request.
     """
     import urllib.error
     import urllib.request
@@ -414,22 +418,23 @@ def probe_provider(data: dict, name: str, timeout_s: float = 2.5) -> dict:
     providers = data.get("providers") or {}
     p = providers.get(name)
     if p is None:
-        return {"provider": name, "status": "unknown_provider"}
+        return {"provider": name, "status": "unknown_provider"}, None
     base = (p.get("api_base") or "").rstrip("/")
     result: dict = {"provider": name, "local": is_local_base(base),
                     "console_url": console_url_for(p)}
     if not base:
-        return {**result, "status": "error", "detail": "provider has no api_base"}
+        return {**result, "status": "error",
+                "detail": "provider has no api_base"}, None
     from .secrets import get_secret
 
     key = get_secret(p.get("api_key_env") or "")
     if not key:
-        return {**result, "status": "no_key"}
+        return {**result, "status": "no_key"}, None
     cache_key = f"{name}|{base}|{p.get('api_key_env')}"
     now = time.monotonic()
     hit = _probe_cache.get(cache_key)
     if hit is not None and now - hit[0] < _PROBE_TTL_S:
-        return hit[1]
+        return hit[1], hit[2]
     req = urllib.request.Request(
         base + "/models", headers={"Authorization": f"Bearer {key}",
                                    "User-Agent": "ai-dev-team"})
@@ -437,17 +442,63 @@ def probe_provider(data: dict, name: str, timeout_s: float = 2.5) -> dict:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     else:
         opener = urllib.request.build_opener()
+    raw = None
     try:
         with opener.open(req, timeout=timeout_s) as r:
             payload = json.loads(r.read().decode("utf-8"))
         models = payload.get("data") if isinstance(payload, dict) else None
-        result = {**result, "status": "ok",
-                  "models": len(models) if isinstance(models, list) else None}
+        raw = models if isinstance(models, list) else None
+        result = {**result, "status": "ok"}
     except urllib.error.HTTPError as exc:
         result = {**result, "status": "auth" if exc.code in (401, 403) else "error",
                   "detail": f"HTTP {exc.code}"}
     except Exception as exc:  # noqa: BLE001 - unreachable/timeout/DNS: all "not up"
         result = {**result, "status": "unreachable",
                   "detail": f"{type(exc).__name__}: {str(exc)[:160]}"}
-    _probe_cache[cache_key] = (now, result)
+    _probe_cache[cache_key] = (now, result, raw)
+    return result, raw
+
+
+def probe_provider(data: dict, name: str, timeout_s: float = 2.5) -> dict:
+    """Liveness of one provider's /models endpoint.
+
+    Returns {"status": ok|unreachable|auth|no_key|error|unknown_provider, ...}.
+    Cached for a few seconds so page polling cannot hammer a sick local service.
+    """
+    result, raw = _fetch_models(data, name, timeout_s)
+    if result.get("status") == "ok":
+        return {**result, "models": len(raw) if raw is not None else None}
     return result
+
+
+_MODELS_LIMIT = 500
+
+
+def provider_models(data: dict, name: str, timeout_s: float = 5.0) -> dict:
+    """One provider's live model list: {provider, status, models: [{id, name?}]}.
+
+    Same request, key resolution and cache as probe_provider — only the
+    payload differs (the probe keeps just the count). Ids keep server order,
+    are deduplicated, and are capped so a runaway catalog cannot flood the UI.
+    """
+    result, raw = _fetch_models(data, name, timeout_s)
+    models: list[dict] = []
+    if result.get("status") == "ok" and raw:
+        seen: set[str] = set()
+        for entry in raw:
+            if isinstance(entry, dict):
+                mid, label = entry.get("id"), entry.get("name")
+            elif isinstance(entry, str):
+                mid, label = entry, None
+            else:
+                continue
+            if not mid or str(mid) in seen:
+                continue
+            seen.add(str(mid))
+            row = {"id": str(mid)}
+            if label and str(label) != row["id"]:
+                row["name"] = str(label)
+            models.append(row)
+            if len(models) >= _MODELS_LIMIT:
+                break
+    return {**result, "models": models}
