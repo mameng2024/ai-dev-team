@@ -53,16 +53,6 @@ function showTab(tab){
   if(tab==="run"){ refresh(); pollFlow(); }
 }
 
-// The embedded board / settings frames ask the shell to switch views
-// when their page nav is clicked — the reverse direction of the aidt-*
-// messages the shell sends into the frames (aidt-change / aidt-nav /
-// aidt-project / aidt-task above and below).
-window.addEventListener("message", e=>{
-  if(e.origin!==location.origin || !e.data) return;
-  if(e.data.type==="aidt-goto" && ["run","board","issues","settings"].includes(e.data.view))
-    showTab(e.data.view);
-});
-
 // ---------- command palette (Cmd/Ctrl+K)
 function gotoSetting(hash){
   const f=$("settingsFrame"), q="token="+encodeURIComponent(TOKEN)+"&embed=1";
