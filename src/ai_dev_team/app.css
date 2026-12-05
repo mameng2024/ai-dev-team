@@ -313,6 +313,11 @@ textarea { min-height: 96px; resize: vertical; }
 .err-list-full { max-height: none; overflow: visible; }
 /* Run-view error summary: counts + newest entry + jump to the issues page. */
 .err-summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--text-sm); }
+/* The error card's two actions (全部标为已处理 in the header, 去问题页处理 in
+   the summary row) are a pair: same btn-sm size rule, and a shared min-width
+   (em-based, so it tracks the font-size preference) so the pair also matches
+   in width despite the different label lengths. */
+#errCard h3 .btn, .err-summary .btn { min-width: 9em; }
 .err-summary .err-latest { color: var(--mute); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; }
 /* Aggregate headline chip follows the group's level, like the rows inside:
    a WARNING group must not wear the red error chip. */

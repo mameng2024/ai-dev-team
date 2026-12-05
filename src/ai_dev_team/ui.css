@@ -208,7 +208,13 @@ button.btn:disabled {
   cursor: not-allowed;
 }
 
-.btn-sm {
+/* The .btn.btn-sm / button.btn-sm variants are load-bearing: plain .btn-sm
+   (0,1,0) loses to the button.btn half of the .btn rule above (0,1,1), so a
+   <button class="btn btn-sm"> used to render at full .btn size while other
+   btn-sm elements rendered small. Same size rule, enough specificity. */
+.btn-sm,
+.btn.btn-sm,
+button.btn-sm {
   height: 24px;
   padding: 3px 9px;
   font-size: var(--text-sm);

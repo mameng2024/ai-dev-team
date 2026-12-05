@@ -336,11 +336,7 @@ async function refresh(){
   lastOvAt = Date.now();
   try { ov = await api("/api/overview"); ovLoaded = true; markNet(true); } catch(e){ markNet(false); return; }
   await refreshOcMissing();
-  const ready = $("ready");
   const nProb = (ov.problems || []).length + ocMissing;
-  if(nProb){ ready.className="pill warn"; ready.textContent=`还差 ${nProb} 项设置`; }
-  else { ready.className="pill"; ready.textContent="已就绪"; }
-  ready.onclick = () => showTab("settings");
   // The settings nav item carries a red dot while anything is missing, so
   // the signal survives the rail being collapsed to an icon bar.
   const sd = $("setDot"); if(sd) sd.hidden = !nProb;

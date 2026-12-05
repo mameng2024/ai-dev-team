@@ -109,6 +109,9 @@ details.adv .card { margin-top: 10px; border: none; background: transparent; pad
 table { width: 100%; border-collapse: collapse; }
 td, th { text-align: left; padding: 6px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); }
+/* Check lines carry their own status symbol (✕ / ! / ✓, coloured by the
+   .err/.warn/.ok classes); the default list bullet would double the mark. */
+#checks { list-style: none; padding-left: 0; }
 #checks li { margin: 2px 0; }
 
 .row-flash td { background: var(--warn-soft); transition: background .3s; }
