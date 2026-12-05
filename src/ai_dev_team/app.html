@@ -11,18 +11,18 @@
 </head>
 <body>
 <div class="shell">
-<aside class="rail">
+<aside class="rail" id="rail">
   <div class="rail-brand">AI Dev Team</div>
   <nav class="tabs rail-nav" aria-label="主导航">
-    <button data-tab="run" class="on">项目与运行</button>
-    <button data-tab="board">看板</button>
-    <button data-tab="issues">问题<span class="rail-badge" id="issBadge" hidden></span></button>
-    <button data-tab="settings">模型设置</button>
+    <button data-tab="run" class="on" title="项目与运行"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/></svg></span><span class="lbl">项目与运行</span></button>
+    <button data-tab="board" title="看板"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></svg></span><span class="lbl">看板</span></button>
+    <button data-tab="issues" title="问题"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V13M12 16.6h.01"/></svg></span><span class="lbl">问题</span><span class="rail-badge" id="issBadge" hidden></span></button>
+    <button data-tab="settings" title="模型设置"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></span><span class="lbl">模型设置</span><span class="rail-dot" id="setDot" hidden></span></button>
   </nav>
-  <button class="btn cmdk-hint" id="cmdkBtn" title="全局搜索与命令">搜索 <kbd>⌘K</kbd></button>
+  <button class="btn cmdk-hint" id="cmdkBtn" title="全局搜索与命令"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></span><span class="lbl">搜索</span><kbd>⌘K</kbd></button>
   <div class="rail-flex"></div>
   <details class="disp-menu" id="dispMenu">
-    <summary>显示</summary>
+    <summary><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="lbl">显示</span></summary>
     <div class="disp-panel">
       <label class="theme-pick"><span>主题</span>
         <select id="themeMode" data-theme-select aria-label="显示模式">
@@ -47,7 +47,8 @@
     </div>
   </details>
   <span class="pill" id="ready">检查中…</span>
-  <button class="btn" id="quit" title="退出应用（关闭本地服务与窗口）">退出</button>
+  <button class="btn" id="quit" title="退出应用（关闭本地服务与窗口）"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.3 6.5a8 8 0 1 0 11.4 0"/></svg></span><span class="lbl">退出</span></button>
+  <button class="btn rail-toggle" id="railToggle" title="折叠 / 展开侧栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg></button>
 </aside>
 <div class="main-col">
 <div class="conn-banner" id="connBanner" role="status" hidden>与本地服务连接中断，正在重连…</div>
@@ -163,7 +164,8 @@
       <div><span class="kk"><kbd>⌘K</kbd><kbd>Ctrl K</kbd></span><span>全局搜索与命令</span></div>
       <div><span class="kk"><kbd>1</kbd></span><span>项目与运行</span></div>
       <div><span class="kk"><kbd>2</kbd></span><span>看板</span></div>
-      <div><span class="kk"><kbd>3</kbd></span><span>模型设置</span></div>
+      <div><span class="kk"><kbd>3</kbd></span><span>问题</span></div>
+      <div><span class="kk"><kbd>4</kbd></span><span>模型设置</span></div>
       <div><span class="kk"><kbd>?</kbd></span><span>打开这份说明</span></div>
       <div><span class="kk"><kbd>Esc</kbd></span><span>关闭面板</span></div>
     </div>

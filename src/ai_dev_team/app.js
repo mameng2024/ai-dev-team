@@ -21,6 +21,7 @@ async function api(path, body){
 // ---------- tabs
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
 function showTab(tab){
+  document.title = ({run:"项目与运行", board:"看板", issues:"问题", settings:"模型设置"}[tab] || "") + " · AI Dev Team";
   document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on", x.dataset.tab===tab));
   $("runView").classList.toggle("on", tab==="run");
   $("issuesView").classList.toggle("on", tab==="issues");
@@ -312,7 +313,8 @@ document.addEventListener("keydown",e=>{
   if(e.metaKey||e.ctrlKey||e.altKey) return;
   if(e.key==="1") showTab("run");
   else if(e.key==="2") showTab("board");
-  else if(e.key==="3") showTab("settings");
+  else if(e.key==="3") showTab("issues");
+  else if(e.key==="4") showTab("settings");
   else if(e.key==="?") $("keysHelp").hidden = !$("keysHelp").hidden;
 });
 
@@ -339,6 +341,9 @@ async function refresh(){
   if(nProb){ ready.className="pill warn"; ready.textContent=`还差 ${nProb} 项设置`; }
   else { ready.className="pill"; ready.textContent="已就绪"; }
   ready.onclick = () => showTab("settings");
+  // The settings nav item carries a red dot while anything is missing, so
+  // the signal survives the rail being collapsed to an icon bar.
+  const sd = $("setDot"); if(sd) sd.hidden = !nProb;
   if(!ov.projects.find(p=>p.id===current)) current = ov.projects[0]?.id || "";
   renderAll();
   loadDraft();
@@ -1631,6 +1636,23 @@ if(dispMenu){
   document.addEventListener("click", e=>{ if(dispMenu.open && !dispMenu.contains(e.target)) dispMenu.open = false; });
   dispMenu.querySelectorAll("select").forEach(s=>s.addEventListener("change", ()=>{ dispMenu.open = false; }));
 }
+// ---------- rail collapse: icon bar under ~1100px, manual choice wins
+const railEl = $("rail");
+function applyRail(){
+  if(!railEl) return;
+  const manual = localStorage.getItem("aidt.rail");
+  const mini = manual ? manual === "mini" : window.innerWidth < 1100;
+  railEl.classList.toggle("mini", mini);
+  const tg = $("railToggle");
+  if(tg){ tg.classList.toggle("flip", mini); tg.title = mini ? "展开侧栏" : "折叠侧栏"; }
+}
+if($("railToggle")) $("railToggle").onclick = () => {
+  const mini = !railEl.classList.contains("mini");
+  localStorage.setItem("aidt.rail", mini ? "mini" : "full");
+  applyRail();
+};
+window.addEventListener("resize", applyRail);
+applyRail();
 if($("copyLog")) $("copyLog").onclick = async () => {
   const id = openJobId || jobId, buf = id ? jobBuf.get(id) : null;
   const txt = buf ? buf.lines.join("\n") : "";

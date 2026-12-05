@@ -126,6 +126,12 @@ th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); white-spac
 
 select { font: inherit; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; background: var(--card); max-width: 180px; }
 body.embed header h1, body.embed nav, body.embed .theme-select { display: none; }
+/* Embedded in the app shell, the header is the page's head row: page title,
+   live-sync stamp and the table/cards toggle on one line. Standalone it
+   keeps the full app header instead. */
+.embed-title { display: none; }
+body.embed .embed-title { display: block; font-size: var(--text-lg); font-weight: 700; }
+body.embed header { padding: 8px 16px; }
 tr.click { cursor: pointer; }
 
 .OK { background: var(--surface-3); color: var(--mute); }
