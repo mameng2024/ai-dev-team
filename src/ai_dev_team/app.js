@@ -25,17 +25,13 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => showTab
 const initialView = new URLSearchParams(location.search).get("view");
 if (["board", "issues", "settings"].includes(initialView)) showTab(initialView);
 
-// ---------- frameless window controls (desktop shell only)
-// The main window is created frameless (see desktop.py); the traffic-light
-// strip in the rail stays hidden in a plain browser and is revealed once
-// the pywebview bridge reports ready.
+// ---------- desktop shell marker (macOS)
+// The macOS window keeps its native traffic lights; desktop.py fuses
+// them over the rail's reserved top strip (.rail-topspace in app.css).
+// The strip renders only inside that shell, so mark the body once the
+// pywebview bridge reports ready — a plain browser never gets the class.
 window.addEventListener("pywebviewready", () => {
-  const ctl = $("winCtl"), api = window.pywebview?.api;
-  if (!ctl || !api?.win_close) return;
-  ctl.hidden = false;
-  $("wcClose").onclick = () => api.win_close();
-  $("wcMin").onclick = () => api.win_minimize();
-  $("wcZoom").onclick = () => api.win_zoom();
+  if (window.pywebview?.platform === "cocoa") document.body.classList.add("mac-app");
 });
 function showTab(tab){
   document.title = ({run:"项目与运行", board:"看板", issues:"问题", settings:"模型设置"}[tab] || "") + " · AI Dev Team";

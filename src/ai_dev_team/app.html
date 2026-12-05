@@ -12,14 +12,7 @@
 <body>
 <div class="shell">
 <aside class="rail" id="rail">
-  <div class="win-ctl" id="winCtl" hidden>
-    <span class="wc-group">
-      <button class="wc wc-close" id="wcClose" type="button" title="关闭" aria-label="关闭窗口"></button>
-      <button class="wc wc-min" id="wcMin" type="button" title="最小化" aria-label="最小化窗口"></button>
-      <button class="wc wc-zoom" id="wcZoom" type="button" title="缩放" aria-label="缩放窗口"></button>
-    </span>
-    <span class="wc-drag pywebview-drag-region"></span>
-  </div>
+  <div class="rail-topspace pywebview-drag-region" aria-hidden="true"></div>
   <div class="rail-brand pywebview-drag-region">AI Dev Team</div>
   <nav class="tabs rail-nav" aria-label="主导航">
     <button data-tab="run" class="on" title="项目与运行"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/></svg></span><span class="lbl">项目与运行</span></button>
@@ -59,7 +52,7 @@
 </aside>
 <div class="main-col">
 <div class="conn-banner" id="connBanner" role="status" hidden>与本地服务连接中断，正在重连…</div>
-<div class="statusbar" id="statusBar">
+<div class="statusbar pywebview-drag-region" id="statusBar">
   <span class="sb-item">项目 <button type="button" class="sb-proj-btn" id="sbProjBtn">—</button></span>
   <span class="sb-item"><span class="dot" id="sbDot"></span><span id="sbState">空闲</span></span>
   <span class="sb-item" id="sbRun">运行中 0</span>

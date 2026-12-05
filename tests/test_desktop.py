@@ -95,3 +95,44 @@ def test_job_runner_works_through_desktop_entry(tmp_path, monkeypatch):
         time.sleep(0.1)
     view = job.view()
     assert job.proc.returncode == 0, view
+
+
+def test_titlebar_fusion_never_raises_without_native_window():
+    """Fusion is best-effort: no NSWindow handle (older pywebview) or no
+    AppKit (non-macOS) must leave a standard window, never break startup."""
+    class _Bare:
+        pass
+
+    class _NoNative:
+        native = None
+
+    desktop._fuse_macos_titlebar(_Bare())
+    desktop._fuse_macos_titlebar(_NoNative())
+
+
+def test_window_controls_are_native_not_drawn_by_the_page():
+    """v10.10: the self-drawn traffic lights are gone for good — the page
+    must not carry window controls or a JS bridge for them again."""
+    from importlib.resources import files
+
+    html = (files("ai_dev_team") / "app.html").read_text(encoding="utf-8")
+    js = (files("ai_dev_team") / "app.js").read_text(encoding="utf-8")
+    for gone in ("winCtl", "wcClose", "wcMin", "wcZoom",
+                 "win_close", "win_minimize", "win_zoom"):
+        assert gone not in html + js
+    assert not hasattr(desktop, "_WindowApi")
+
+
+def test_top_strip_reserves_room_and_whole_top_edge_drags():
+    """The rail reserves a clearance strip for the native traffic lights
+    (shown only in the macOS shell) and the whole window top edge — rail
+    strip, brand and the content column's status bar — is a drag region."""
+    from importlib.resources import files
+
+    html = (files("ai_dev_team") / "app.html").read_text(encoding="utf-8")
+    css = (files("ai_dev_team") / "app.css").read_text(encoding="utf-8")
+    js = (files("ai_dev_team") / "app.js").read_text(encoding="utf-8")
+    assert 'class="rail-topspace pywebview-drag-region"' in html
+    assert 'class="statusbar pywebview-drag-region"' in html
+    assert "body.mac-app .rail-topspace" in css
+    assert 'classList.add("mac-app")' in js

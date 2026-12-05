@@ -137,67 +137,66 @@ def _close_window() -> None:
             print(f"close window failed: {exc}", file=sys.stderr)
 
 
-class _WindowApi:
-    """JS bridge behind the frameless window's own controls.
+def _fuse_macos_titlebar(window) -> None:
+    """Fuse the native macOS title bar into the page (质感 1, hiddenInset style).
 
-    app.js shows the traffic-light strip in the rail only inside pywebview
-    and calls these methods. The window is looked up at call time, so one
-    instance can be handed to create_window before the window exists.
+    Runs on the GUI thread just before the window is shown (pywebview's
+    before_show is a locking event, and window.native — the NSWindow — is
+    already assigned by then). The window keeps its native traffic lights
+    with their system hover glyphs and behaviour; the title bar becomes
+    transparent, the title text hides, and the content view grows to the
+    full window frame, so the buttons visually land on the clearance
+    strip the rail reserves at its top (app.css .rail-topspace, revealed
+    by app.js only inside this shell). Dragging keeps using the page's
+    pywebview-drag-region areas, which pywebview injects for titled
+    windows too.
+
+    No new dependency: pywebview's macOS backend itself hard-requires
+    pyobjc-framework-Cocoa, so AppKit is always importable where this
+    runs. Best-effort throughout: an older pywebview without
+    window.native, or any AppKit failure, leaves a standard titled
+    window — native buttons included, just unfused.
     """
+    try:
+        import AppKit
 
-    def __init__(self) -> None:
-        self._zoomed = False
-
-    @staticmethod
-    def _window():
-        import webview
-
-        windows = getattr(webview, "windows", None)
-        return windows[0] if windows else None
-
-    def win_close(self) -> None:
-        window = self._window()
-        if window is not None:
-            window.destroy()
-
-    def win_minimize(self) -> None:
-        window = self._window()
-        if window is not None:
-            window.minimize()
-
-    def win_zoom(self) -> None:
-        window = self._window()
-        if window is None:
+        native = getattr(window, "native", None)
+        if native is None:
             return
-        if hasattr(window, "maximize") and hasattr(window, "restore"):
-            if self._zoomed:
-                window.restore()
-            else:
-                window.maximize()
-            self._zoomed = not self._zoomed
-        else:  # very old pywebview: fullscreen is the only zoom available
-            window.toggle_fullscreen()
+        try:
+            full_size = AppKit.NSWindowStyleMaskFullSizeContentView
+        except AttributeError:  # very old pyobjc naming
+            full_size = 1 << 15
+        try:
+            title_hidden = AppKit.NSWindowTitleHidden
+        except AttributeError:
+            title_hidden = 1
+        native.setStyleMask_(native.styleMask() | full_size)
+        native.setTitlebarAppearsTransparent_(True)
+        native.setTitleVisibility_(title_hidden)
+    except Exception as exc:  # noqa: BLE001 - fusion must never block startup
+        print(f"titlebar fusion skipped: {exc}", file=sys.stderr)
 
 
 def _open_window(url: str) -> bool:
     """Show the page in a native window; False when no webview backend works.
 
-    The window is frameless (质感 1): no native title bar, the page's rail
-    carries the traffic-light controls and the drag region instead (see
-    app.html #winCtl and _WindowApi above). Dragging relies on the
-    pywebview-drag-region CSS class, so easy_drag stays off — the app is
-    full of text and controls that must not start a drag. If the fusion
-    ever misbehaves on a platform, this call is the single place to give
-    the native title bar back (drop frameless/js_api/easy_drag).
+    The window is a normal titled window. On macOS its title bar is fused
+    into the page just before it is shown (see _fuse_macos_titlebar), so
+    the traffic lights stay the system's own — the page never draws window
+    controls itself. Dragging relies on the pywebview-drag-region CSS
+    class (rail top strip, brand, status bar), so easy_drag stays off —
+    the app is full of text and controls that must not start a drag.
     """
     try:
         import webview  # pywebview
     except ImportError:
         return False
     try:
-        webview.create_window(APP_NAME, url, width=1280, height=860,
-                              min_size=(900, 600), frameless=True,
-                              easy_drag=False, js_api=_WindowApi())
+        window = webview.create_window(APP_NAME, url, width=1280, height=860,
+                                       min_size=(900, 600))
+        if platform.system() == "Darwin":
+            window.events.before_show += _fuse_macos_titlebar
         webview.start()
         return True
     except Exception as exc:  # noqa: BLE001 - no GUI backend on this machine
