@@ -76,7 +76,8 @@
   <h2 id="sec-prices">模型价格</h2>
   <div class="card">
     <div id="prices"></div>
-    <div class="hint">按模型名包含的字符串匹配（取最长匹配），单位是美元 / 每百万令牌。这里填的是你的覆盖价；没填的模型用内置价格表（DeepSeek、GPT、Claude、Gemini、Qwen、GLM 等官方价，含 free 的按 0 计）。调用记录与流转图头部的金额都是按这张表折算的<b>估算值</b>，走免费额度时实际不花钱；没有价格的模型只显示令牌数。</div>
+    <div class="hint">按模型名包含的字符串匹配（取最长匹配），单位是美元 / 每百万令牌；没填的模型用内置价格表。</div>
+    <details class="hint"><summary style="cursor:pointer">计价说明</summary>这里填的是你的覆盖价；内置价格表含 DeepSeek、GPT、Claude、Gemini、Qwen、GLM 等官方价，free 的按 0 计。调用记录与状态栏的金额都是按这张表折算的<b>估算值</b>，走免费额度时实际不花钱；没有价格的模型只显示令牌数，未计量的调用不计入金额。</details>
   </div>
 
   <div class="settings-pair">
@@ -89,7 +90,7 @@
       <div class="card">
         <div class="row">
           <label>保留最近 <input type="number" id="keepDays" value="30" min="0" style="width:80px"> 天</label>
-          <button id="prune">清理历史</button>
+          <button id="prune" class="danger">清理历史</button>
           <span class="hint" id="pruneHint">0 表示不清理。删除更早的事件、模型用量和模型调用正文（含大段正文文件）。</span>
         </div>
       </div>

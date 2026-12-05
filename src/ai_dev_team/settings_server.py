@@ -12,6 +12,7 @@ import os
 import secrets as pysecrets
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
@@ -764,6 +765,38 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
 _AUTO_ACCEPTANCE_KINDS = {"run", "merge", "review"}
 
 
+def _start_acceptance_if_needed(jobs, project_id, db_path) -> bool:
+    """Start the Manager acceptance job iff the project sits in
+    NEEDS_MANAGER_CHECK. Shared by the job-completion trigger and the
+    startup sweep; best effort, never raises."""
+    try:
+        if not project_id or db_path is None or not Path(db_path).exists():
+            return False
+        from .acceptance import state as acceptance_state
+        from .db import Database
+        from .repository import TaskRepository
+        from .worktrees import GitError, WorktreeManager
+
+        repo = TaskRepository(Database(Path(db_path)))
+        proj = repo.get_project(project_id)
+        if proj is None:
+            return False
+        wt = None
+        try:
+            wt = WorktreeManager(Path(proj["repo_path"]), proj["id"],
+                                 proj["default_branch"])
+        except (GitError, OSError):
+            wt = None
+        if acceptance_state(repo, project_id, wt).get("status") != "NEEDS_MANAGER_CHECK":
+            return False
+        jobs.start("acceptance", {"project": project_id})
+        return True
+    except Exception:  # noqa: BLE001 - the trigger must never break job completion
+        log.warning("auto acceptance trigger failed for project %s",
+                    project_id, exc_info=True)
+        return False
+
+
 def _maybe_start_acceptance(jobs, job, db_path) -> bool:
     """Auto-start the Manager acceptance after a job that can complete a plan.
 
@@ -775,33 +808,29 @@ def _maybe_start_acceptance(jobs, job, db_path) -> bool:
     any failure is logged and swallowed — the manual button stays as fallback.
     Returns True when an acceptance job was started.
     """
+    if (job.kind not in _AUTO_ACCEPTANCE_KINDS or job.status != "succeeded"
+            or not job.project):
+        return False
+    return _start_acceptance_if_needed(jobs, job.project, db_path)
+
+
+def _sweep_pending_acceptance(jobs, db_path) -> None:
+    """Startup sweep: a plan whose last job finished just before the app was
+    closed sits in NEEDS_MANAGER_CHECK forever, because the auto-start hook
+    only fires on job completion. The UI copy promises the check "将自动
+    进行" — this sweep (run once, shortly after startup) makes that true
+    across restarts too. Best effort; the manual button stays as fallback."""
     try:
-        if (job.kind not in _AUTO_ACCEPTANCE_KINDS or job.status != "succeeded"
-                or not job.project or db_path is None or not Path(db_path).exists()):
-            return False
-        from .acceptance import state as acceptance_state
+        if db_path is None or not Path(db_path).exists():
+            return
         from .db import Database
         from .repository import TaskRepository
-        from .worktrees import GitError, WorktreeManager
 
         repo = TaskRepository(Database(Path(db_path)))
-        proj = repo.get_project(job.project)
-        if proj is None:
-            return False
-        wt = None
-        try:
-            wt = WorktreeManager(Path(proj["repo_path"]), proj["id"],
-                                 proj["default_branch"])
-        except (GitError, OSError):
-            wt = None
-        if acceptance_state(repo, job.project, wt).get("status") != "NEEDS_MANAGER_CHECK":
-            return False
-        jobs.start("acceptance", {"project": job.project})
-        return True
-    except Exception:  # noqa: BLE001 - the trigger must never break job completion
-        log.warning("auto acceptance trigger failed for project %s",
-                    getattr(job, "project", None), exc_info=True)
-        return False
+        for p in repo.dashboard().get("projects", []):
+            _start_acceptance_if_needed(jobs, p["id"], db_path)
+    except Exception:  # noqa: BLE001 - a sweep problem must not block startup
+        log.warning("pending acceptance sweep failed", exc_info=True)
 
 
 def start_server(config_path: Path, port: int = 8765, db_path: Path | None = None,
@@ -849,6 +878,11 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
 
     jobs = JobManager(db_path=db_path, on_finish=_job_finished,
                       on_job_done=_auto_acceptance)
+    # Restart recovery for the acceptance promise (see _sweep_pending_acceptance):
+    # deferred a moment so server startup is never slowed by git work.
+    threading.Thread(target=lambda: (time.sleep(1.5),
+                                     _sweep_pending_acceptance(jobs, db_path)),
+                     daemon=True).start()
     handler = make_handler(config_path, token, db_path, jobs, on_shutdown=on_shutdown, hub=hub)
     server = None
     for candidate in [port, *range(port + 1, port + 11)] if port else [0]:

@@ -14,8 +14,10 @@ function ago(ts){ if(!ts) return ""; const d=new Date(ts.replace(" ","T")+"Z"); 
   if(s<60) return `${Math.max(0,s|0)} 秒前`;
   if(s<3600) return `${s/60|0} 分钟前`;
   if(s<86400) return `${s/3600|0} 小时前`;
-  const mm=String(d.getMonth()+1).padStart(2,"0"), dd=String(d.getDate()).padStart(2,"0");
-  return d.getFullYear()===new Date().getFullYear()?`${mm}/${dd}`:`${d.getFullYear()}/${mm}/${dd}`; }
+  // Older than a day: the one absolute format used app-wide, M/D HH:MM —
+  // a bare date made same-day ordering impossible to reconstruct.
+  const p=n=>String(n).padStart(2,"0");
+  return `${d.getMonth()+1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`; }
 function longText(cls, short, full, detKey){
   return full.length <= 120 ? el("div",{class:cls},short)
     : el("details",detKey?{"data-det-key":detKey}:{}, el("summary",{class:cls},short+" …（展开）"),
@@ -402,7 +404,7 @@ async function loadCalls(p){
   if(taskFilter){ const b=el("button",{class:"btn"},"显示全部"); b.onclick=()=>{taskFilter=""; load();};
     f.append(el("span",{class:"filter-pill"},`只看任务 ${taskFilter}`, b)); }
   else f.append(el("span",{class:"filter-pill",title:"包含所有运行、所有角色的模型调用"},
-    "全部历史（所有角色）"));
+    "全部历史 · 用量日志（所有角色）"));
   if(!calls.length) tb.append(el("tr",{},el("td",{colspan:8,class:"mute"},"暂无记录。规划、开发、审核、验收时每次调用模型都会记在这里。")));
   for(const c of calls){
     const row=el("tr",{class:"click",title:"点击查看完整输入和输出"},
@@ -411,7 +413,12 @@ async function loadCalls(p){
       el("td",{class:"mono mute"},c.model||""),
       el("td",{class:"mono"},c.task_id||"（规划/验收）"),
       el("td",{},el("span",{class:"st "+c.status},CALLST[c.status]||c.status)),
-      el("td",{},c.input_tokens!=null?`${c.input_tokens} / ${c.output_tokens}`+((c.cache_read_tokens>0&&c.input_tokens>0)?`（缓存 ${Math.round(c.cache_read_tokens/c.input_tokens*100)}%）`:"")+(c.cost_usd!=null?` · $${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`:""):"未计量"),
+      // 0 / 0 means the executor never reported usage (the store keeps 0 for
+      // unmetered), not that the call was free: show a dash, and keep the
+      // $0.0000 estimate off the row so totals are not read as complete.
+      el("td",{},(c.input_tokens||0)===0 && (c.output_tokens||0)===0
+        ? el("span",{title:"未计量：执行器没有上报这次调用的用量，金额估算不含这类调用"},"—")
+        : `${c.input_tokens} / ${c.output_tokens}`+((c.cache_read_tokens>0&&c.input_tokens>0)?`（缓存 ${Math.round(c.cache_read_tokens/c.input_tokens*100)}%）`:"")+(c.cost_usd!=null?` · $${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`:"")),
       el("td",{class:"mute"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
       el("td",{class:"mute outprev"},summarizeOutput(c.output_preview)));
     row.onclick=()=>openCall(c.id); tb.append(row);

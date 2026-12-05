@@ -47,8 +47,12 @@ textarea { width: 100%; font-family: var(--font-mono, ui-monospace, Menlo, monos
 
 button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 5px 11px; cursor: pointer; white-space: nowrap; }
 button:hover { border-color: var(--line-strong); }
-button.danger { color: var(--mute); }
-button.danger:hover { color: var(--err); border-color: var(--err); }
+/* Destructive actions read as destructive at rest, not only on hover
+   (the confirm() dialog stays as the second line of defence). */
+button.danger { color: var(--err); border-color: var(--err); }
+button.danger:hover { color: var(--err); border-color: var(--err); background: var(--err-soft); }
+.check-acts { margin-left: 8px; }
+.router-idle summary { cursor: pointer; color: var(--mute); font-size: var(--text-sm); }
 button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 button:disabled { opacity: .5; cursor: default; }
 

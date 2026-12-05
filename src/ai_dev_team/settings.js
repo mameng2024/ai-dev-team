@@ -97,7 +97,26 @@ function renderChecks(errors, warnings){
   const ul=document.getElementById("checks"); ul.innerHTML="";
   const seen=new Set(); let shown=0;
   const add=(cls, text)=>{ if(!text || seen.has(text)) return; seen.add(text); shown++;
-    ul.append(el("li",{class:cls}, (cls === "err" ? "✕ " : "! ") + text)); };
+    const li=el("li",{class:cls}, (cls === "err" ? "✕ " : "! ") + text);
+    // A check that names its own fix should carry the fix: the OpenCode
+    // provider warning used to send the user hunting for the one-click
+    // write button in the executor section below.
+    if(/opencode\.json/.test(text)){
+      const acts=el("span",{class:"btn-group check-acts"});
+      const m=text.match(/provider（(.+?)）/);
+      const row=m ? (EXECFG?.needed || []).find(n=>n.provider===m[1] && !n.present) : null;
+      if(row){
+        acts.append(el("button",{class:"btn-sm",onclick:async()=>{
+          try{ EXECFG=await api("/api/opencode-config",{config:cfg, provider:row.provider});
+            toast("✓ 已写入 opencode.json"); renderExecutors(); validateSoon(); }
+          catch(e){ toast("✕ "+e.message); } }},"一键写入 opencode.json"));
+      }
+      acts.append(el("button",{class:"btn-sm",onclick:()=>{
+        document.getElementById("sec-executors")?.scrollIntoView({behavior:"smooth",block:"start"});
+      }},"去执行器区"));
+      li.append(acts);
+    }
+    ul.append(li); };
   errors.forEach(e=>add("err", e));
   warnings.forEach(w=>add(isBlockingCheck(w) ? "err" : "warn", w));
   extraChecks.forEach(x=>{ const t = typeof x === "string" ? x : x.text;
@@ -134,8 +153,17 @@ async function renderRouterCards(){
     const first=g.names[0];
     const k=(S.keys||{})[first]||{};
     const hasKey=k.source==="env"||k.source==="file";
-    const usedBy=Object.entries(cfg.agents||{})
-      .filter(([,a])=>g.names.includes(a.provider)).map(([id])=>id);
+    // "Used" means actually referenced: an agent's provider, a model id or
+    // fallback carrying the provider's prefix, or a complexity-route model.
+    // A router nobody references is an option, not an outage (see below).
+    const usedBy=[];
+    const refsName=(s)=>g.names.some(n=>String(s||"").startsWith(n+"/"));
+    for (const [id,a] of Object.entries(cfg.agents||{})) {
+      if(g.names.includes(a.provider) || refsName(a.model)
+         || (a.fallbacks||[]).some(refsName)) usedBy.push(id);
+    }
+    for (const [k,m] of Object.entries(cfg.developer_routing||{}))
+      if(refsName(m)) usedBy.push("复杂度路由 "+k);
     const card=el("div",{class:"card"});
     const status=el("span",{class:"hint"},"检测中…");
     const dot=el("span",{class:"sdot"});
@@ -170,25 +198,39 @@ async function renderRouterCards(){
         if(consoleBtn && r.console_url){ consoleBtn.href=r.console_url; consoleBtn.style.display=""; }
       } catch(e){ dot.className="sdot err"; status.textContent="检测失败："+e.message; }
     };
+    const lower=[
+      el("div",{class:"row"},el("span",{class:"hint"},"服务地址"),el("span",{class:"mono"},g.base),
+        el("span",{class:"hint"},"Key（"+g.keyEnv+"）"),hasKey?el("span",{class:"ok"},"✓ 已设置"):el("span",{class:"warn"},"✕ 未设置，在下方厂商表里填写")),
+      el("div",{class:"row"},status),
+      steps];
     card.append(
       el("div",{class:"title"},dot,el("b",{},g.names.join(" / ")),el("span",{class:"hint"},"本地路由服务"),
         el("span",{style:"flex:1"}),
         el("a",{href:"#",target:"_blank",rel:"noopener","data-console":"",style:"text-decoration:none;display:none"},
           el("button",{class:"btn-sm",type:"button"},"打开控制台")),
-        el("button",{class:"btn-sm",onclick:probe},"重新检测")),
-      el("div",{class:"row"},el("span",{class:"hint"},"服务地址"),el("span",{class:"mono"},g.base),
-        el("span",{class:"hint"},"Key（"+g.keyEnv+"）"),hasKey?el("span",{class:"ok"},"✓ 已设置"):el("span",{class:"warn"},"✕ 未设置，在下方厂商表里填写")),
-      el("div",{class:"row"},status),
-      steps);
+        el("button",{class:"btn-sm",onclick:probe},"重新检测")));
+    if(usedBy.length){
+      card.append(...lower);
+      probe();
+    } else {
+      // Unreferenced router: neutral "not enabled", folded away, and never
+      // probed on load — an unused local service being down is not an error
+      // and must not paint the top of the settings page red.
+      dot.className="sdot";
+      status.textContent="未启用：没有任何角色或路由在使用这个服务";
+      status.className="hint";
+      const det=el("details",{class:"router-idle"},
+        el("summary",{},"未启用（没有角色或路由在使用，点开查看）"), ...lower);
+      card.append(det);
+    }
     wrap.append(card);
-    probe();
   }
 }
 
 async function testModel(model, reasoning, out){
   out.className="result"; out.textContent="测试中… "+model;
   try { const r=await api("/api/test",{config:cfg, model, reasoning});
-    if(r.ok){ out.className="result ok"; out.textContent=`✓ ${model}  ${r.latency_ms} ms  in ${r.input_tokens} / out ${r.output_tokens} tokens`; }
+    if(r.ok){ out.className="result ok"; out.textContent=`✓ ${model}  ${r.latency_ms} ms  入 ${r.input_tokens} / 出 ${r.output_tokens} 令牌`; }
     else { out.className="result err";
       const CAUSE=AIDT.words.testCause;
       out.textContent=`✕ ${model} · ${CAUSE[r.cause]||"调用失败"}`
@@ -225,7 +267,7 @@ function suits(m, role){ return role==="DEVELOPER" ? m.tools : m.json; }
 function fmtCtx(n){ return n>=1e6 ? (n/1e6).toFixed(n%1e6?1:0)+"M" : Math.round(n/1000)+"K"; }
 function fmtPrice(m){ if(m.price_in==null) return "";
   const f=x=>"$"+(x<1?x.toFixed(2):x.toFixed(x<10?2:1));
-  return (m.free ? (m.twin?"付费版 ":"") : "") + f(m.price_in)+" / "+f(m.price_out)+" 每百万 tokens"; }
+  return (m.free ? (m.twin?"付费版 ":"") : "") + f(m.price_in)+" / "+f(m.price_out)+" 每百万令牌"; }
 let openPicker=null;
 function closePicker(){ if(openPicker){ openPicker.remove(); openPicker=null; } }
 document.addEventListener("mousedown", e=>{ if(openPicker && !openPicker.contains(e.target) && !openPicker._input.contains(e.target)) closePicker(); });
@@ -353,8 +395,10 @@ function renderAgents(){
           :a.executor==="direct"?"一次调用交活、失败只回报错尾巴修复，适合规格明确的小任务"
           :"由程序直接调用模型 API"));
     }
+    const cnRole=((AIDT.words.role||{})[a.role.toLowerCase()]||"").split(" ")[0];
     box.append(el("div",{class:"card",id:"ag-card-"+id},
-      el("div",{class:"title"},el("b",{},id),
+      el("div",{class:"title"},el("b",{},a.name || cnRole || id),
+        (a.name || cnRole) && (a.name || cnRole) !== id ? el("span",{class:"hint mono"},id) : "",
         el("input",{class:"namein",value:a.name||"",placeholder:"显示名（可选）",
           oninput:e=>{a.name=e.target.value; changed();}}),
         el("span",{class:"badge "+a.role},a.role),
@@ -421,6 +465,7 @@ async function loadExecInfra(){
   try { const r=await api("/api/executors"); EXECS=r.executors||[]; } catch(e){ EXECS=EXECS||[]; }
   try { EXECFG=await api("/api/opencode-config"); } catch(e){ EXECFG=null; }
   renderExecutors(); renderAgents();
+  if(S) renderChecks(S.errors || [], S.warnings || []);  // checks can now offer the opencode.json one-click fix
 }
 function renderExecutors(){
   const box=document.getElementById("opencode"); if(!box) return; box.innerHTML="";
@@ -619,6 +664,12 @@ function renderDefaults(){
 function renderPrices(){
   const box=document.getElementById("prices"); if(!box) return; box.innerHTML="";
   cfg.prices = cfg.prices || {};
+  if(!Object.keys(cfg.prices).length){
+    box.append(el("div",{class:"hint"},"未自定义价格：所有模型都按内置价格表估算。在这里添加一行即可覆盖某个模型的单价。"));
+    box.append(el("div",{class:"row"},
+      el("button",{class:"btn-sm",onclick:()=>{ cfg.prices["新模型"]={input:0,output:0}; changed(); renderPrices(); }},"+ 添加一行")));
+    return;
+  }
   const table=el("table",{},
     el("thead",{},el("tr",{},el("th",{},"模型名包含"),el("th",{},"输入 $/1M"),el("th",{},"输出 $/1M"),el("th",{}))));
   const tb=el("tbody",{});

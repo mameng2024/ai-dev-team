@@ -116,12 +116,13 @@ function renderIssues(){
       localStorage.setItem("aidt.project", pid); renderAll(true); syncBoardProject(); } showTab("run"); };
   const inScope = pid => issueScope === "all" || pid === current;
   const head = el("div",{class:"row issues-head"},
+    el("h2",{class:"page-title"},"问题"),
+    el("span",{style:"flex:1"}),
     el("div",{class:"seg"},
       el("button",{class: issueScope === "current" ? "on" : "",
         onclick:()=>{ issueScope = "current"; localStorage.setItem("aidt.issueScope","current"); renderIssues(); }},"当前项目"),
       el("button",{class: issueScope === "all" ? "on" : "",
-        onclick:()=>{ issueScope = "all"; localStorage.setItem("aidt.issueScope","all"); renderIssues(); }},"全部项目")),
-    el("span",{class:"hint"},"验收只在这里处理；运行页③只留入口。"));
+        onclick:()=>{ issueScope = "all"; localStorage.setItem("aidt.issueScope","all"); renderIssues(); }},"全部项目")));
   box.append(head);
   // ---- approval queue ----
   const pendP = (ov.projects || []).filter(p => { const a = p.acceptance || {};
@@ -135,20 +136,22 @@ function renderIssues(){
     sec1.append(el("div",{class:"row"}, el("span",{},(ov.projects.find(p=>p.id===current)||{}).name || current),
       el("span",{class:"hint"},"计划草稿待你批准"),
       el("span",{style:"flex:1"}),
-      el("button",{class:"btn btn-sm",onclick:()=>{ showTab("run");
+      el("button",{class:"btn btn-sm primary",onclick:()=>{ showTab("run");
         setTimeout(()=>document.querySelector(".draft-card")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); }},"去批准")));
   }
   for(const p of queue){
     const a = p.acceptance || {};
     const detail = el("div",{class:"queue-detail", hidden:""});
     const item = el("div",{class:"queue-item"});
+    const actLabel = a.status === "NEEDS_MANAGER_CHECK" ? "查看并启动验收"
+      : a.status === "GAPS" ? "查看验收缺口" : "查看验收";
     item.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
       el("span",{class:"hint"}, a.status === "GAPS" ? "验收发现缺口"
-        : a.status === "NEEDS_MANAGER_CHECK" ? "等你启动 Manager 验收" : "等你人工验收"),
+        : a.status === "NEEDS_MANAGER_CHECK" ? "Manager 验收待进行" : "等你人工验收"),
       el("span",{style:"flex:1"}),
-      el("button",{class:"btn btn-sm",onclick:async e=>{
+      el("button",{class:"btn btn-sm primary",onclick:async e=>{
         const open = detail.hidden;
-        detail.hidden = !open; e.target.textContent = open ? "收起" : "查看验收";
+        detail.hidden = !open; e.target.textContent = open ? "收起" : actLabel;
         if(open && !detail.dataset.built){
           detail.dataset.built = "1";
           detail.append(el("div",{class:"hint"},"正在读取任务数据…"));
@@ -172,7 +175,7 @@ function renderIssues(){
             detail.append(el("div",{class:"empty"},"读不到该项目的任务数据。"));
             detail.append(acceptanceCard(p, busy(), true));
           }
-        }}},"查看验收")));
+        }}}, actLabel)));
     item.append(detail);
     sec1.append(item);
   }
@@ -182,7 +185,8 @@ function renderIssues(){
   // ---- blocked / failed ----
   const blockedP = (ov.projects || []).filter(p => { const c = p.counts || {};
     return (c.BLOCKED || 0) + (c.FAILED || 0) > 0; }).filter(p => inScope(p.id));
-  const sec2 = el("div",{class:"card"}, el("h3",{},`阻塞 / 失败（${blockedP.length} 个项目）`));
+  const sec2 = el("div",{class:"card"+(blockedP.length ? "" : " card-slim")},
+    el("h3",{},`阻塞 / 失败（${blockedP.length} 个项目）`));
   if(blockedP.length) for(const p of blockedP){ const c = p.counts || {};
     sec2.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
       el("span",{class:"hint"}, `阻塞 ${c.BLOCKED || 0} · 失败 ${c.FAILED || 0}`),
@@ -213,7 +217,7 @@ function renderIssues(){
             el("button",{class:"btn btn-sm",onclick:()=>openTaskOnBoard(t.id)},"在看板查看")));
       });
     } }
-  else sec2.append(el("div",{class:"empty"},"没有阻塞或失败的任务。"));
+  else sec2.append(el("span",{class:"hint"},"没有阻塞或失败的任务。"));
   box.append(sec2);
   // ---- errors, scoped ----
   const projKeys = new Set();
@@ -221,11 +225,11 @@ function renderIssues(){
   const curName = (ov.projects.find(p=>p.id===current) || {}).name;
   const rows = lastErrRows.filter(r => issueScope === "all" || !r.proj
     || r.proj === current || r.proj === curName || !projKeys.has(r.proj));
-  const sec3 = el("div",{class:"card"}, el("h3",{},"最近错误 ", el("span",{class:"hint"},"本次启动以来")));
-  if(rows.length){ const list = el("div",{class:"col err-list"});
+  const sec3 = el("div",{class:"card"}, el("h3",{},"最近错误与警告"));
+  if(rows.length){ const list = el("div",{class:"col err-list err-list-full"});
     renderErrGroups(rows, list, {openFirst: false});
     sec3.append(list); }
-  else sec3.append(el("div",{class:"empty"},"本次启动以来没有错误。"));
+  else sec3.append(el("div",{class:"empty"},"目前没有错误或警告记录，有新的会显示在这里。"));
   box.append(sec3);
 }
 document.addEventListener("keydown", e => {
@@ -374,7 +378,7 @@ function applyReplay(){
     else if(it.event_type === "TASK_CREATED" && it.task_id)
       states[it.task_id] = {title: it.task_title || it.task_id, to: "PENDING"};
   }
-  $("replayTime").textContent = chrono[v] ? ("回放到 " + (chrono[v].created_at || "").slice(5, 16)) : "";
+  $("replayTime").textContent = chrono[v] ? ("回放到 " + fmtMDHM(chrono[v].created_at || "")) : "";
   const strip = $("replayStates"); strip.innerHTML = "";
   const entries = Object.entries(states);
   if(!entries.length) strip.append(el("span",{class:"hint"},"这个时刻还没有任务状态变化"));
@@ -424,7 +428,7 @@ async function loadTimeline(){
     for(const it of r.items){
       const row = el("div",{class:"tl-row"+(it.task_id?" click":"")},
         el("span",{class:"tl-dot"}),
-        el("span",{class:"tl-time"}, (it.created_at||"").slice(5,16)),
+        el("span",{class:"tl-time"}, fmtMDHM(it.created_at || "")),
         el("span",{class:"tl-text"}, timelineText(it)));
       if(it.task_id) row.onclick = () => openTaskOnBoard(it.task_id);
       box.append(row);
@@ -574,7 +578,9 @@ function renderDetail(){
   req.oninput = () => localStorage.setItem("aidt.req."+current, req.value);
   const stepsGrid = el("div",{class:"steps-grid"});
   const integ = p.integration, acc = p.acceptance || {};
-  const s1Card = foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 需求"), req,
+  const reqSum = (req.value || "").trim().split("\n")[0].slice(0, 80);
+  const s1Card = foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 需求"),
+    el("div",{class:"fold-sum"}, reqSum ? "需求：" + reqSum : "还没写需求，展开填写。"), req,
     el("div",{class:"row",style:"margin-top:10px"},
       el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿")),
     allDone ? el("div",{class:"hint",style:"margin-top:6px"},"上一计划的任务已全部完成，可以写新需求了。") : ""), "s1", !!draftState || (planned && !allDone));
@@ -872,7 +878,9 @@ function renderFlowAcc(){
   box.innerHTML = "";
   if(!p || !acc) return;
   if(acc.status === "NEEDS_MANAGER_CHECK"){
-    const card = el("div",{class:"card"}, el("h3",{},"③ 整体验收"));
+    // Pinned status card, not the step itself: no step number here, so the
+    // page does not read ① → ③ (the numbered sequence lives in the steps).
+    const card = el("div",{class:"card"}, el("h3",{},"整体验收"));
     card.append(el("div",{class:"mini"}, el("span",{},ACC[acc.status] || acc.status),
       acc.stale ? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收") : ""));
     if(acc.progress?.running){
@@ -888,7 +896,7 @@ function renderFlowAcc(){
   }
   if(!((acc.status === "AWAITING_HUMAN" || acc.status === "GAPS") && !acc.stale)) return;
   const running = busy();
-  const card = el("div",{class:"card"}, el("h3",{},"③ 整体验收"),
+  const card = el("div",{class:"card"}, el("h3",{},"整体验收"),
     el("div",{class:"mini"}, el("span",{},ACC[acc.status] || acc.status)));
   const m = acc.manager?.payload;
   if(m)
@@ -982,11 +990,13 @@ function renderErrGroups(rows, box, {openFirst = true} = {}){
   groups.slice(0,20).forEach(([fp, rs], i)=>{
     if(rs.length === 1){ box.append(errRow(rs[0])); return; }
     const first = rs[0];
-    const det=el("details",{class:"err-group err-agg","data-det-key":"errfp:"+fp},
+    // The normalized label is only the grouping key; the headline shows the
+    // newest occurrence's original text so no "#路径" internals leak into UI.
+    const det=el("details",{class:"err-group err-agg"+(first.warn ? " warn" : ""),"data-det-key":"errfp:"+fp},
       el("summary",{},
         el("span",{class:"err-code"}, first.code),
         first.proj ? el("span",{class:"err-proj"}, first.proj) : "",
-        el("span",{class:"err-msg"}, errNormLabel(first.label)),
+        el("span",{class:"err-msg"}, first.label),
         el("span",{class:"err-count"}, "×"+rs.length),
         el("span",{class:"hint"}, "最近 " + (first.ts ? relAgo(first.ts) : "未知时间")
           + (first.run ? " · 运行 " + first.run : ""))));
@@ -1024,13 +1034,20 @@ async function loadErrors(){
   lastErrRows = rows;
   $("errCard").hidden = !rows.length || !!errDismissed;
   $("errDismiss").onclick = () => { localStorage.setItem("aidt.errDismissed", lastErrSig); $("errCard").hidden = true; };
+  // Run view keeps only a one-line summary; the full grouped list lives on
+  // the issues page (renderIssues, fed by lastErrRows) so the same list is
+  // not rendered twice and the first screen stays free for starting work.
   const box=$("errList");
-  const openErr = saveOpenDetails(box);
   box.innerHTML="";
-  // Aggregate groups start folded here too (one ×N row per class, click to
-  // expand) — same as the issues page, so the card reads as merged at a glance.
-  renderErrGroups(rows, box, {openFirst: false});
-  restoreOpenDetails(box, openErr);
+  const nErr = rows.filter(r => !r.warn).length, nWarn = rows.length - nErr;
+  const parts = [];
+  if(nErr) parts.push(`${nErr} 个错误`);
+  if(nWarn) parts.push(`${nWarn} 条警告`);
+  box.append(el("div",{class:"err-summary"},
+    el("span",{}, parts.join(" · ")),
+    rows[0] ? el("span",{class:"err-latest",title:rows[0].label}, "最近一条：" + rows[0].label) : "",
+    el("span",{style:"flex:1"}),
+    el("button",{class:"btn btn-sm primary",onclick:()=>showTab("issues")},"去问题页处理")));
 }
 function dayLabel(ts){
   const d=new Date(ts*1000), now=new Date();
@@ -1107,13 +1124,21 @@ const EDGE_COLOR = {"manager>architect":"#8e44ef","architect>developer":"#2f5bea
 let flowData = null;
 function flowSecs(s){ return s==null ? "" : s<60 ? `${s} 秒` : `${Math.floor(s/60)} 分 ${s%60} 秒`; }
 function fmtUsd(v){ if(v==null) return ""; return "$"+(v>=1 ? v.toFixed(2) : v>=0.01 ? v.toFixed(3) : v.toFixed(4)); }
+// The one absolute date format used app-wide: M/D HH:MM (relative wording
+// covers the last 24 h; anything older renders through this helper).
+function fmtMDHM(iso){
+  const d = new Date(iso);
+  if(isNaN(d)) return "";
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 function relAgo(iso){
   if(!iso) return "";
   const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
   if(s < 45) return "刚刚";
   if(s < 3600) return `${Math.max(1, Math.floor(s/60))} 分钟前`;
   if(s < 86400) return `${Math.floor(s/3600)} 小时前`;
-  return new Date(iso).toLocaleDateString("zh-CN",{month:"numeric", day:"numeric"});
+  return fmtMDHM(iso);
 }
 // Flow cards show the short model name — the part after the last "/"
 // (agnes/agnes-3.0-flash -> agnes-3.0-flash). The full string stays one
@@ -1201,8 +1226,11 @@ function renderAgents(d){
       const eff = (d.effort || {})[r] || "";
       if(ex.textContent !== eff){ ex.textContent = eff; ex.title = eff; } }
     const t = box.querySelector(".task");
+    // Idle cards used to say 空闲 (state line) and 当前没有任务 (task line) —
+    // the same fact twice. The task line now only appears when it adds
+    // information: working, or waiting on the user.
     t.textContent = info.thinking ? (info.activity || info.task_title || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中")))
-      : waiting ? (r === "manager" ? "计划草稿待你批准" : "整体验收待你处理") : "当前没有任务";
+      : waiting ? (r === "manager" ? "计划草稿待你批准" : "整体验收待你处理") : "";
     t.title = t.textContent;
     paintLastDone(box, info);
     bindMetaActions(box, info);
@@ -1260,7 +1288,7 @@ function renderDevelopers(d){
       const exText = parts.join(" · ");
       if(ex.textContent !== exText){ ex.textContent = exText; ex.title = exText; } }
     const t = box.querySelector(".task");
-    const tText = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "当前没有任务";
+    const tText = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "";
     if(t.textContent !== tText){ t.textContent = tText; t.title = tText; }
     paintLastDone(box, dev);
     bindMetaActions(box, dev);
@@ -1503,7 +1531,9 @@ function callRow(c){
       el("span",{class:"md mono"},c.model||c.kind||""),
       el("span",{class:stCls},c.status||""),
       el("span",{class:"tm"},dur),
-      el("span",{class:"tm"},`in ${c.input_tokens||0} / out ${c.output_tokens||0}`),
+      (c.input_tokens||0) === 0 && (c.output_tokens||0) === 0
+        ? el("span",{class:"tm",title:"执行器没有上报这次调用的用量"},"未计量")
+        : el("span",{class:"tm"},`入 ${c.input_tokens||0} / 出 ${c.output_tokens||0}`),
       c.cost_usd!=null ? el("span",{class:"tm"},fmtUsd(c.cost_usd)) : ""),
     c.output_preview ? el("div",{class:"pv"},c.output_preview) : "");
   let open=false, det=null;
@@ -1660,8 +1690,18 @@ function updateStatusBar(){
     for(const d of flowData.developers||[]) if(d.thinking) n++; }
   const counts = (proj && proj.counts) || {};
   const blocked = ((counts.BLOCKED||0) + (counts.FAILED||0)) > 0;
+  // One status sentence for the whole app (run page card, issues queue and
+  // this bar must not contradict each other): blocked > running > waiting
+  // on the user (human decision, then the automatic Manager check) > idle.
+  const anyHuman = (ov.projects||[]).some(p=>{ const a=p.acceptance||{};
+    return (a.status==="AWAITING_HUMAN" || a.status==="GAPS") && !a.stale; });
+  const anyMgr = (ov.projects||[]).some(p=>(p.acceptance||{}).status==="NEEDS_MANAGER_CHECK");
   $("sbDot").className = "dot" + (blocked ? " sb-err" : n ? " sb-run" : "");
-  $("sbState").textContent = blocked ? "有阻塞" : n ? "执行中" : "空闲";
+  $("sbState").textContent = blocked ? "有阻塞" : n ? "执行中"
+    : anyHuman ? "等你验收" : anyMgr ? "待 Manager 验收" : "空闲";
+  // "运行中 0" next to "空闲" said the same thing twice; only show a count
+  // when something is actually running.
+  $("sbRun").hidden = n === 0;
   $("sbRun").textContent = `运行中 ${n}`;
   const slot = $("sbPending"); slot.innerHTML = "";
   const pending = (ov.projects||[]).filter(p=>{ const a=p.acceptance||{};
@@ -1688,6 +1728,7 @@ function updateStatusBar(){
   const cst = flowData && flowData.cost;
   $("sbCost").textContent = cst && cst.calls
     ? `估算 ${fmtUsd(cst.usd)} · 令牌 ${((cst.input_tokens||0)+(cst.output_tokens||0)).toLocaleString("en-US")}` : "";
+  $("sbCost").title = "按价格表（设置 → 模型价格）折算的估算值；未计量的调用（执行器未上报用量，如部分 OpenCode 调用）不计入";
 }
 function renderFlowOverview(){
   updateTopStat();
@@ -1739,9 +1780,11 @@ function renderOverview(){
   } else {
     const kinds = Object.entries(p.counts || {}).filter(([,v])=>v);
     const wrap = el("div",{class:"ov-counts"});
+    wrap.title = "当前项目全部任务按状态的计数（与看板是同一批任务）";
     if(!kinds.length) wrap.append(el("span",{class:"none"},"还没有任务（先完成第①步：规划并保存任务）"));
+    else wrap.append(el("span",{class:"fm-label"},"任务"));
     for(const [k,v] of kinds)
-      wrap.append(el("span",{class:["BLOCKED","FAILED"].includes(k)?"c-err":""}, (STATUS[k]||k) + " " + v));
+      wrap.append(el("span",{class:["BLOCKED","FAILED"].includes(k)?"c-err":"",title:`状态：${STATUS[k]||k}`}, (STATUS[k]||k) + " " + v));
     box.append(wrap);
     if(p.repo_ok === false) box.append(el("span",{class:"fm-err"},"仓库路径不存在"));
   }
