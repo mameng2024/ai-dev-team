@@ -370,9 +370,12 @@ textarea { min-height: 96px; resize: vertical; }
 .flowedge-note i { display: inline-block; width: 16px; border-top: 3px dashed var(--accent); margin-right: 5px; }
 
 #flowCard { border-color: var(--line-strong); box-shadow: var(--shadow-md); }
-/* The four-column pipeline layout is the only layout: it stays put at every
-   window size instead of reflowing into a 2x2 grid whose edges cross. */
-.flow { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 48px; row-gap: 16px; padding: 26px 2px 68px; align-items: start; }
+/* The four-column pipeline layout is the only layout: it never reflows into
+   a 2x2 grid whose edges cross. Below its min-width the wrapper scrolls
+   horizontally instead of squeezing the columns (card text truncated and
+   edge labels landed on top of cards when the four lanes were hard-fit). */
+.flowwrap { overflow-x: auto; }
+.flow { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 48px; row-gap: 16px; padding: 26px 2px 68px; align-items: start; min-width: 1016px; }
 .flow .agent { min-height: 96px; }
 #ag-manager { order: 1; }
 #ag-architect { order: 2; }
@@ -457,6 +460,7 @@ textarea { min-height: 96px; resize: vertical; }
 
 @media (max-width: 1100px) {
   #runView.on { display: flex; flex-direction: column; overflow: auto; padding: 12px; }
+  .issues-wrap { padding: 12px; }
   .coldrag { display: none; }
   .left, .mid, .right { width: 100%; min-width: 0; flex: none; overflow: visible; }
   .logblock pre { max-height: 400px; }
@@ -487,4 +491,6 @@ textarea { min-height: 96px; resize: vertical; }
   font-size: var(--text-xs); font-weight: 700; padding: 0 6px; line-height: 16px; }
 .main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 #issuesView.on { display: block; overflow-y: auto; }
-.issues-wrap { max-width: 860px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+/* Full width like the run view (was capped at 860px and centred, which made
+   the issues page look pinched on wide windows). Padding matches #runView. */
+.issues-wrap { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }

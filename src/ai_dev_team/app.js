@@ -223,7 +223,7 @@ function renderIssues(){
     || r.proj === current || r.proj === curName || !projKeys.has(r.proj));
   const sec3 = el("div",{class:"card"}, el("h3",{},"最近错误 ", el("span",{class:"hint"},"本次启动以来")));
   if(rows.length){ const list = el("div",{class:"col err-list"});
-    for(const r of rows.slice(0, 20)) list.append(errRow(r));
+    renderErrGroups(rows, list, {openFirst: false});
     sec3.append(list); }
   else sec3.append(el("div",{class:"empty"},"本次启动以来没有错误。"));
   box.append(sec3);
@@ -960,6 +960,42 @@ function errNormLabel(label){
 function errFingerprint(r){
   return (r.ns || "") + "|" + r.code + "|" + errNormLabel(r.label);
 }
+// Group rows by fingerprint: the same error repeating only takes one entry,
+// however often it occurred. Returns [[fingerprint, rows], ...] in first-seen
+// order (callers feed newest-first rows, so group order is newest-first too).
+function groupErrRows(rows){
+  const groups=[]; const byFp=new Map();
+  for(const r of rows){
+    const fp = errFingerprint(r);
+    if(!byFp.has(fp)){ const g=[]; byFp.set(fp,g); groups.push([fp,g]); }
+    byFp.get(fp).push(r);
+  }
+  return groups;
+}
+// Render grouped error rows into box: singletons as plain rows, repeats as
+// one aggregate row (normalized label + ×N + most recent occurrence) whose
+// details list every occurrence verbatim. The cap counts groups, not rows.
+// Shared by the run view's error card (loadErrors) and the issues page's
+// scoped error section (renderIssues) so both aggregate identically.
+function renderErrGroups(rows, box, {openFirst = true} = {}){
+  const groups = groupErrRows(rows);
+  groups.slice(0,20).forEach(([fp, rs], i)=>{
+    if(rs.length === 1){ box.append(errRow(rs[0])); return; }
+    const first = rs[0];
+    const det=el("details",{class:"err-group err-agg","data-det-key":"errfp:"+fp},
+      el("summary",{},
+        el("span",{class:"err-code"}, first.code),
+        first.proj ? el("span",{class:"err-proj"}, first.proj) : "",
+        el("span",{class:"err-msg"}, errNormLabel(first.label)),
+        el("span",{class:"err-count"}, "×"+rs.length),
+        el("span",{class:"hint"}, "最近 " + (first.ts ? relAgo(first.ts) : "未知时间")
+          + (first.run ? " · 运行 " + first.run : ""))));
+    if(openFirst && i === 0) det.open = true;  // newest group starts expanded
+    rs.forEach(r=>det.append(errRow(r)));
+    box.append(det);
+  });
+  return groups;
+}
 async function loadErrors(){
   let d; try { d = await api("/api/errors"); } catch(e){ return; }
   const rows=[...(d.failed_jobs||[]).map(j=>({
@@ -982,12 +1018,7 @@ async function loadErrors(){
       detail:e.run_id?"运行 "+e.run_id:""}))];
   // Group by fingerprint first: the same error repeating only takes one row,
   // however often it occurred. The display cap counts groups, not rows.
-  const groups=[]; const byFp=new Map();
-  for(const r of rows){
-    const fp = errFingerprint(r);
-    if(!byFp.has(fp)){ const g=[]; byFp.set(fp,g); groups.push([fp,g]); }
-    byFp.get(fp).push(r);
-  }
+  const groups = groupErrRows(rows);
   lastErrSig = groups.map(([fp, rs]) => fp + "×" + rs.length).join("|");
   const errDismissed = lastErrSig && localStorage.getItem("aidt.errDismissed") === lastErrSig;
   lastErrRows = rows;
@@ -996,21 +1027,7 @@ async function loadErrors(){
   const box=$("errList");
   const openErr = saveOpenDetails(box);
   box.innerHTML="";
-  groups.slice(0,20).forEach(([fp, rs], i)=>{
-    if(rs.length === 1){ box.append(errRow(rs[0])); return; }
-    const first = rs[0];
-    const det=el("details",{class:"err-group err-agg","data-det-key":"errfp:"+fp},
-      el("summary",{},
-        el("span",{class:"err-code"}, first.code),
-        first.proj ? el("span",{class:"err-proj"}, first.proj) : "",
-        el("span",{class:"err-msg"}, errNormLabel(first.label)),
-        el("span",{class:"err-count"}, "×"+rs.length),
-        el("span",{class:"hint"}, "最近 " + (first.ts ? relAgo(first.ts) : "未知时间")
-          + (first.run ? " · 运行 " + first.run : ""))));
-    if(i === 0) det.open = true;  // newest group starts expanded, like the old newest-run group
-    rs.forEach(r=>det.append(errRow(r)));
-    box.append(det);
-  });
+  renderErrGroups(rows, box, {openFirst: true});
   restoreOpenDetails(box, openErr);
 }
 function dayLabel(ts){
@@ -1172,9 +1189,13 @@ function renderAgents(d){
     const st = box.querySelector(".state");
     if(st.textContent !== state){ st.textContent = state; st.title = state; }
     const m = box.querySelector(".model");
-    if(m){ const eff = (d.effort || {})[r];
-      const mTxt = shortModel(info.model || "") + (eff ? " · " + eff : "");
+    if(m){ const mTxt = shortModel(info.model || "");
       if(m.textContent !== mTxt){ m.textContent = mTxt; m.title = info.model || ""; } }
+    const ex = box.querySelector(".exec");
+    if(ex){  // reasoning effort gets its own line, same as Developer cards:
+             // sharing the model line truncated both ("agnes-2.5-flash · med…")
+      const eff = (d.effort || {})[r] || "";
+      if(ex.textContent !== eff){ ex.textContent = eff; ex.title = eff; } }
     const t = box.querySelector(".task");
     t.textContent = info.thinking ? (info.activity || info.task_title || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中")))
       : waiting ? (r === "manager" ? "计划草稿待你批准" : "整体验收待你处理") : "当前没有任务";
