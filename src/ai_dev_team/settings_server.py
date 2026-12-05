@@ -708,13 +708,13 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                         return self._send(400, {"error": "天数不能为负"})
                     calls = repo.prune_calls(days)
                     history = repo.prune_history(days)
-                    # Attempt evidence rides along on the manual cleanup, but
-                    # on its own clock: it is pruned by
-                    # defaults.attempt_retention_days (7/30), never by the
-                    # history `days` above. This is in addition to the
-                    # startup/daily sweep; the sweep logs its own failures
-                    # and never fails this request.
-                    attempts = _sweep_attempt_retention(config_path, db_path)
+                    # Attempt evidence rides along on this same cleanup, on
+                    # this same clock: tasks closed more than `days` ago
+                    # lose their attempt branches/worktrees (database rows
+                    # stay). days <= 0 disables the whole cleanup, attempts
+                    # included. Best effort — it logs its own failures and
+                    # never fails this request.
+                    attempts = _prune_attempt_evidence(repo, days)
                     return self._send(200, {"days": days, "calls": calls,
                                             **history,
                                             "attempts_pruned": len(attempts)})
@@ -847,55 +847,30 @@ def _sweep_pending_acceptance(jobs, db_path) -> None:
         log.warning("pending acceptance sweep failed", exc_info=True)
 
 
-def _attempt_retention_days(config_path) -> int:
-    """The configured attempt-evidence retention (7 or 30 days).
-
-    Read from the config file on every sweep so a settings change takes
-    effect at the next sweep without a restart. A broken config falls back
-    to the 7-day default rather than blocking the sweep.
-    """
-    try:
-        from .config import ModelRegistry
-
-        return ModelRegistry.load(config_path).defaults.attempt_retention_days
-    except Exception:  # noqa: BLE001 - config problems must not block the sweep
-        return 7
-
-
-def _sweep_attempt_retention(config_path, db_path) -> list[str]:
-    """One retention pass over all projects: delete the attempt branches and
-    worktrees of tasks closed longer than the configured retention period.
+def _prune_attempt_evidence(repo, days: int) -> list[str]:
+    """The attempt-evidence half of the history cleanup, over all projects:
+    delete the attempt branches and worktrees of tasks closed more than
+    ``days`` ago — the same ``days`` the caller prunes history rows with.
     Database records are kept. Best effort throughout — any failure is
-    logged and neither startup nor the 24 h loop is affected."""
+    logged and never reaches the caller (a cleanup problem must not fail
+    the history cleanup or block startup)."""
     pruned: list[str] = []
     try:
-        if db_path is None or not Path(db_path).exists():
+        if days <= 0:
             return pruned
-        from .db import Database
-        from .repository import TaskRepository
         from .retention import prune_expired_attempts
         from .worktrees import GitError, WorktreeManager
 
-        days = _attempt_retention_days(config_path)
-        repo = TaskRepository(Database(Path(db_path)))
         for p in repo.dashboard().get("projects", []):
             try:
                 wt = WorktreeManager(Path(p["repo_path"]), p["id"],
                                      p["default_branch"])
             except (GitError, OSError):
                 continue  # project repo gone or not a git checkout: skip it
-            pruned.extend(prune_expired_attempts(repo, wt, retention_days=days))
-    except Exception:  # a sweep problem must not block startup
-        log.warning("attempt retention sweep failed", exc_info=True)
+            pruned.extend(prune_expired_attempts(repo, wt, days=days))
+    except Exception:  # a sweep problem must not block the history cleanup
+        log.warning("attempt evidence cleanup failed", exc_info=True)
     return pruned
-
-
-def _attempt_retention_loop(config_path, db_path) -> None:
-    """Run the retention sweep once shortly after startup, then every 24 h."""
-    time.sleep(2.5)
-    while True:
-        _sweep_attempt_retention(config_path, db_path)
-        time.sleep(24 * 3600)
 
 
 def start_server(config_path: Path, port: int = 8765, db_path: Path | None = None,
@@ -923,6 +898,10 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
                 history_days = retention_days
             repo.prune_calls(retention_days)
             repo.prune_history(history_days)
+            # Attempt evidence rides along on the startup history cleanup,
+            # on the history clock: tasks closed more than history_days ago
+            # lose their attempt branches/worktrees (database rows stay).
+            _prune_attempt_evidence(repo, history_days)
             repo.stale_running_calls()
         except Exception as exc:  # noqa: BLE001 - a recovery problem must not block the page
             print(f"lease recovery skipped: {exc}", file=sys.stderr)
@@ -948,9 +927,6 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
     threading.Thread(target=lambda: (time.sleep(1.5),
                                      _sweep_pending_acceptance(jobs, db_path)),
                      daemon=True).start()
-    # Attempt-evidence retention: one pass shortly after startup, then daily.
-    threading.Thread(target=_attempt_retention_loop,
-                     args=(config_path, db_path), daemon=True).start()
     handler = make_handler(config_path, token, db_path, jobs, on_shutdown=on_shutdown, hub=hub)
     server = None
     for candidate in [port, *range(port + 1, port + 11)] if port else [0]:

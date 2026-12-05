@@ -93,17 +93,6 @@ class Defaults(BaseModel):
     transient_retries: int = Field(default=5, ge=0, le=10)
     retry_backoff_s: float = Field(default=5.0, ge=0)
     retry_budget_s: float = Field(default=60.0, ge=0)
-    # Attempt evidence (per-attempt branch + worktree) is kept after a task
-    # closes so a merge can still be inspected or undone — but not forever:
-    # once a task has been closed longer than this, the sweep deletes the
-    # branch and worktree (database records stay). Only 7 or 30 days; there
-    # is deliberately no "keep forever" option.
-    attempt_retention_days: int = 7
-
-    @field_validator("attempt_retention_days", mode="before")
-    @classmethod
-    def _snap_attempt_retention_days(cls, v):
-        return v if v in (7, 30) else 7
 
 
 class OpenCodeConfig(BaseModel):

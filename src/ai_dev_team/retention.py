@@ -1,21 +1,20 @@
-"""Attempt-evidence retention sweep.
+"""Attempt-evidence cleanup, riding along on the history cleanup.
 
 Attempts are evidence: each one keeps its branch and worktree after its task
 closes, so a merge can still be inspected or undone (the post-merge
-regression flow depends on it). But evidence is not kept forever — once a
-task has been closed for longer than ``defaults.attempt_retention_days``
-(7 or 30 days; there is no "keep forever" option), this sweep deletes the
-attempt branches and worktrees. Database rows (tasks, task_attempts, runs)
-are never touched: the history stays, only the git refs and checkout
-directories go.
+regression flow depends on it). But evidence is not kept forever — it is
+pruned by the same 「保留最近 N 天」 history cleanup that deletes old events,
+model-usage rows and call bodies: whenever that cleanup runs (the settings
+page's 「清理历史」 button, and the startup retention pass), it is handed the
+cleanup's own ``days`` value, and tasks closed longer ago than that lose
+their attempt branches and worktrees. Database rows (tasks, task_attempts,
+runs) are never touched: the history stays, only the git refs and checkout
+directories go. ``days <= 0`` disables the history cleanup, and the attempt
+cleanup is disabled with it.
 
 The selection half is a pure function over plain records so it can be unit
 tested without a database or a git repository; the execution half applies
 the selection through WorktreeManager, one task at a time, best effort.
-The sweep runs once after startup and then daily, and also rides along on
-the settings page's manual 「清理历史」 action — always judged by
-``attempt_retention_days`` itself, never by that action's history-days
-input, which governs database rows only.
 """
 from __future__ import annotations
 
@@ -70,10 +69,11 @@ def parse_db_timestamp(value) -> datetime | None:
 
 
 def select_tasks_to_prune(records: list[AttemptEvidence], *, now: datetime,
-                          retention_days: int) -> list[str]:
-    """Task ids whose attempt evidence is past its retention period.
+                          days: int) -> list[str]:
+    """Task ids whose attempt evidence the history cleanup should delete.
 
-    A task qualifies only when *all* of these hold:
+    ``days`` is the history cleanup's own 「保留最近 N 天」 value. A task
+    qualifies only when *all* of these hold:
 
     - the task itself is in a terminal status (COMPLETED / CANCELLED) —
       live tasks are never touched;
@@ -83,10 +83,9 @@ def select_tasks_to_prune(records: list[AttemptEvidence], *, now: datetime,
       the post-merge undo window is measured from when the task closed
       (its last attempt's ``finished_at``; the tasks table has no dedicated
       closed-at column), not from some early failed try;
-    - that closing time is strictly more than ``retention_days`` before
-      ``now``.
+    - that closing time is strictly more than ``days`` before ``now``.
     """
-    cutoff = now - timedelta(days=retention_days)
+    cutoff = now - timedelta(days=days)
     by_task: dict[str, list[AttemptEvidence]] = {}
     for rec in records:
         by_task.setdefault(rec.task_id, []).append(rec)
@@ -119,18 +118,21 @@ def collect_attempt_evidence(repo, project_id: str) -> list[AttemptEvidence]:
         finished_at=parse_db_timestamp(r["finished_at"])) for r in rows]
 
 
-def prune_expired_attempts(repo, wt: WorktreeManager, *, retention_days: int,
+def prune_expired_attempts(repo, wt: WorktreeManager, *, days: int,
                            now: datetime | None = None) -> list[str]:
-    """Delete the expired attempt evidence of one project.
+    """Delete the attempt evidence of one project that the history cleanup
+    (``days`` = its 「保留最近 N 天」 value) has aged out.
 
+    ``days <= 0`` disables the history cleanup, so it disables this too.
     Returns the task ids whose evidence was pruned. Per-task best effort: a
     failure on one task is logged and never stops the sweep (and a sweep
     failure must never undo or block real work).
     """
+    if days <= 0:
+        return []
     now = now or datetime.now(UTC)
     records = collect_attempt_evidence(repo, wt.project)
-    selected = select_tasks_to_prune(records, now=now,
-                                     retention_days=retention_days)
+    selected = select_tasks_to_prune(records, now=now, days=days)
     by_task: dict[str, list[AttemptEvidence]] = {}
     for rec in records:
         by_task.setdefault(rec.task_id, []).append(rec)
@@ -151,11 +153,11 @@ def prune_expired_attempts(repo, wt: WorktreeManager, *, retention_days: int,
                 wt.remove_task(task_id, delete_branch=True, force_branch=True)
                 removed = True
             if removed:
-                log.info("attempt retention: pruned evidence of closed task %s "
-                         "(project %s, retention %d d)",
-                         task_id, wt.project, retention_days)
+                log.info("history cleanup: pruned attempt evidence of closed "
+                         "task %s (project %s, keep %d d)",
+                         task_id, wt.project, days)
             pruned.append(task_id)
         except Exception:  # one bad task must not stop the sweep
-            log.warning("attempt retention: pruning task %s failed",
+            log.warning("history cleanup: pruning attempts of task %s failed",
                         task_id, exc_info=True)
     return pruned

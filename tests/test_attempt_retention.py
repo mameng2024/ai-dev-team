@@ -1,16 +1,14 @@
-"""Attempt-evidence retention: pure selection, worktree removal, sweep.
+"""Attempt-evidence cleanup: pure selection, worktree removal, sweep.
 
 Attempts keep their branch + worktree after a task closes (evidence for
-inspection and the post-merge undo), but only for the configured retention
-period (defaults.attempt_retention_days: 7 or 30). Past it, the sweep
-deletes the git evidence and keeps the database rows.
+inspection and the post-merge undo), but only until the history cleanup
+ages them out: the cleanup's own 「保留最近 N 天」 days value decides, and
+the git evidence goes while the database rows stay. days <= 0 disables
+the history cleanup, attempts included.
 """
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import yaml
-
-from ai_dev_team.config import Defaults
 from ai_dev_team.domain import TaskSpec
 from ai_dev_team.retention import (
     AttemptEvidence,
@@ -18,7 +16,7 @@ from ai_dev_team.retention import (
     prune_expired_attempts,
     select_tasks_to_prune,
 )
-from ai_dev_team.settings_server import _attempt_retention_days
+from ai_dev_team.settings_server import _prune_attempt_evidence
 from ai_dev_team.worktrees import WorktreeManager, git
 
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
@@ -35,36 +33,36 @@ def rec(task_id, task_status, attempt_status, finished_days_ago, attempt_id=None
 
 def test_terminal_and_expired_is_selected():
     records = [rec("t1", "COMPLETED", "SUCCEEDED", 8)]
-    assert select_tasks_to_prune(records, now=NOW, retention_days=7) == ["t1"]
+    assert select_tasks_to_prune(records, now=NOW, days=7) == ["t1"]
 
 
 def test_terminal_but_within_retention_is_kept():
     records = [rec("t1", "COMPLETED", "SUCCEEDED", 6)]
-    assert select_tasks_to_prune(records, now=NOW, retention_days=7) == []
+    assert select_tasks_to_prune(records, now=NOW, days=7) == []
 
 
 def test_exactly_at_boundary_is_not_yet_expired():
     records = [rec("t1", "COMPLETED", "SUCCEEDED", 7)]
-    assert select_tasks_to_prune(records, now=NOW, retention_days=7) == []
+    assert select_tasks_to_prune(records, now=NOW, days=7) == []
 
 
-def test_retention_30_keeps_what_7_prunes():
+def test_cleanup_days_decide_what_is_pruned():
     records = [rec("t1", "COMPLETED", "SUCCEEDED", 8)]
-    assert select_tasks_to_prune(records, now=NOW, retention_days=30) == []
-    assert select_tasks_to_prune(records, now=NOW, retention_days=7) == ["t1"]
+    assert select_tasks_to_prune(records, now=NOW, days=30) == []
+    assert select_tasks_to_prune(records, now=NOW, days=7) == ["t1"]
 
 
 def test_active_task_is_never_selected():
     records = [rec("t1", "RUNNING", "SUCCEEDED", 40),
                rec("t2", "MERGED", "SUCCEEDED", 40),
                rec("t3", "PENDING", "FAILED", 40)]
-    assert select_tasks_to_prune(records, now=NOW, retention_days=7) == []
+    assert select_tasks_to_prune(records, now=NOW, days=7) == []
 
 
 def test_task_with_a_live_attempt_keeps_all_evidence():
     records = [rec("t1", "COMPLETED", "SUCCEEDED", 40, attempt_id="t1-a1"),
                rec("t1", "COMPLETED", "RUNNING", None, attempt_id="t1-a2")]
-    assert select_tasks_to_prune(records, now=NOW, retention_days=7) == []
+    assert select_tasks_to_prune(records, now=NOW, days=7) == []
 
 
 def test_recent_latest_attempt_keeps_older_attempts_too():
@@ -72,18 +70,18 @@ def test_recent_latest_attempt_keeps_older_attempts_too():
     # attempt), not from an early failed try.
     records = [rec("t1", "COMPLETED", "FAILED", 40, attempt_id="t1-a1"),
                rec("t1", "COMPLETED", "SUCCEEDED", 2, attempt_id="t1-a2")]
-    assert select_tasks_to_prune(records, now=NOW, retention_days=7) == []
+    assert select_tasks_to_prune(records, now=NOW, days=7) == []
 
 
 def test_unknown_finish_time_is_kept():
     records = [rec("t1", "COMPLETED", "SUCCEEDED", None)]
-    assert select_tasks_to_prune(records, now=NOW, retention_days=7) == []
+    assert select_tasks_to_prune(records, now=NOW, days=7) == []
 
 
 def test_cancelled_task_and_failed_attempt_count_as_closed():
     records = [rec("t1", "CANCELLED", "ABANDONED", 10),
                rec("t2", "COMPLETED", "FAILED", 9)]
-    assert select_tasks_to_prune(records, now=NOW, retention_days=7) == ["t1", "t2"]
+    assert select_tasks_to_prune(records, now=NOW, days=7) == ["t1", "t2"]
 
 
 def test_parse_db_timestamp():
@@ -92,25 +90,6 @@ def test_parse_db_timestamp():
     assert parse_db_timestamp(None) is None
     assert parse_db_timestamp("") is None
     assert parse_db_timestamp("not a date") is None
-
-
-# ---------------------------------------------------------------- config
-
-def test_retention_setting_defaults_to_7_and_only_accepts_7_or_30():
-    assert Defaults().attempt_retention_days == 7
-    assert Defaults(attempt_retention_days=30).attempt_retention_days == 30
-    assert Defaults(attempt_retention_days=0).attempt_retention_days == 7
-    assert Defaults(attempt_retention_days=14).attempt_retention_days == 7
-
-
-def test_retention_days_read_from_config_file(config_path, tmp_path):
-    assert _attempt_retention_days(config_path) == 7  # fixture has no key yet
-    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    data["defaults"]["attempt_retention_days"] = 30
-    out = tmp_path / "agents30.yaml"
-    out.write_text(yaml.safe_dump(data), encoding="utf-8")
-    assert _attempt_retention_days(out) == 30
-    assert _attempt_retention_days(tmp_path / "missing.yaml") == 7
 
 
 # ------------------------------------------------------------- execution
@@ -178,7 +157,7 @@ def test_sweep_prunes_expired_task_and_keeps_db_rows(repo, tmp_path):
     path, branch = _closed_task_with_attempt(
         repo, wt, "old-task", "old-a1", "2026-10-01 00:00:00")
 
-    pruned = prune_expired_attempts(repo, wt, retention_days=7, now=NOW)
+    pruned = prune_expired_attempts(repo, wt, days=7, now=NOW)
 
     assert pruned == ["old-task"]
     assert not path.exists()
@@ -198,8 +177,54 @@ def test_sweep_keeps_recent_task_evidence(repo, tmp_path):
     path, branch = _closed_task_with_attempt(
         repo, wt, "new-task", "new-a1", "2026-12-04 00:00:00")
 
-    pruned = prune_expired_attempts(repo, wt, retention_days=7, now=NOW)
+    pruned = prune_expired_attempts(repo, wt, days=7, now=NOW)
 
     assert pruned == []
     assert path.exists()
     assert wt.branch_exists(branch)
+
+
+def test_sweep_with_zero_days_prunes_nothing(repo, tmp_path):
+    # days <= 0 disables the history cleanup — attempt evidence included,
+    # however old the closed task is.
+    origin, _base = _origin(tmp_path)
+    wt = WorktreeManager(origin, "p1")
+    path, branch = _closed_task_with_attempt(
+        repo, wt, "old-task", "old-a1", "2026-10-01 00:00:00")
+
+    assert prune_expired_attempts(repo, wt, days=0, now=NOW) == []
+    assert prune_expired_attempts(repo, wt, days=-3, now=NOW) == []
+    assert path.exists()
+    assert wt.branch_exists(branch)
+
+
+def test_history_cleanup_prunes_attempts_with_the_same_days(repo, tmp_path):
+    # _prune_attempt_evidence is the exact call /api/prune and the startup
+    # retention pass make with the history cleanup's days value: one clock
+    # for history rows and attempt evidence alike.
+    origin, _base = _origin(tmp_path)
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE projects SET repo_path=? WHERE id='p1'",
+                     (str(origin),))
+    wt = WorktreeManager(origin, "p1")
+    real_now = datetime.now(UTC)
+    old_fin = (real_now - timedelta(days=65)).strftime("%Y-%m-%d %H:%M:%S")
+    new_fin = (real_now - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    old_path, old_branch = _closed_task_with_attempt(
+        repo, wt, "old-task", "old-a1", old_fin)
+    new_path, new_branch = _closed_task_with_attempt(
+        repo, wt, "new-task", "new-a1", new_fin)
+
+    # days=0: the whole cleanup is disabled, attempts untouched.
+    assert _prune_attempt_evidence(repo, 0) == []
+    assert old_path.exists() and wt.branch_exists(old_branch)
+
+    assert _prune_attempt_evidence(repo, 7) == ["old-task"]
+    assert not old_path.exists()
+    assert not wt.branch_exists(old_branch)
+    # The recent task keeps its evidence; integration and DB rows stay.
+    assert new_path.exists() and wt.branch_exists(new_branch)
+    assert wt.branch_exists(wt.integration_branch)
+    with repo.db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) c FROM task_attempts "
+                            "WHERE id='old-a1'").fetchone()["c"] == 1
