@@ -136,3 +136,10 @@ def test_top_strip_reserves_room_and_whole_top_edge_drags():
     assert 'class="statusbar pywebview-drag-region"' in html
     assert "body.mac-app .rail-topspace" in css
     assert 'classList.add("mac-app")' in js
+    # v10.12: the content column reserves the same clearance, or the
+    # fused title bar covers the status bar. Both strips share one
+    # variable so their heights cannot drift apart.
+    assert 'class="main-topspace pywebview-drag-region"' in html
+    assert "body.mac-app .main-topspace" in css
+    assert "--titlebar-h: 38px" in css
+    assert css.count("height: var(--titlebar-h)") == 2

@@ -550,9 +550,15 @@ textarea { min-height: 96px; resize: vertical; }
    a plain browser or another platform has no buttons to make room for.
    The strip and the brand are part of the window's drag region, as is
    the status bar across the top of the content column, so the whole top
-   edge of the window drags. */
+   edge of the window drags. The content column needs the same clearance
+   (.main-topspace, same height): without it the status bar starts at
+   the very top of the full-size content view and the title bar covers
+   it (v10.12). Both strips share --titlebar-h so they cannot drift. */
+:root { --titlebar-h: 38px; }
 .rail-topspace { display: none; }
-body.mac-app .rail-topspace { display: block; height: 38px; flex: none; }
+body.mac-app .rail-topspace { display: block; height: var(--titlebar-h); flex: none; }
+.main-topspace { display: none; }
+body.mac-app .main-topspace { display: block; height: var(--titlebar-h); flex: none; }
 .rail-nav { flex-direction: column; align-items: stretch; }
 .rail-nav button { text-align: left; display: flex; align-items: center; gap: 8px; padding: 7px 10px; }
 .rail-flex { flex: 1; }
