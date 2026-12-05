@@ -231,7 +231,7 @@ function renderIssues(){
             el("button",{class:"btn btn-sm",onclick:()=>openTaskOnBoard(t.id)},"在看板查看")));
       });
     } }
-  else sec2.append(el("span",{class:"hint"},"没有阻塞或失败的任务。"));
+  else sec2.append(el("span",{class:"hint"},"没有阻塞或失败的项目。"));
   box.append(sec2);
   // ---- errors, scoped ----
   const projKeys = new Set();
@@ -1238,7 +1238,8 @@ function renderAgents(d){
     if(ex){  // reasoning effort gets its own line, same as Developer cards:
              // sharing the model line truncated both ("agnes-2.5-flash · med…")
       const eff = (d.effort || {})[r] || "";
-      if(ex.textContent !== eff){ ex.textContent = eff; ex.title = eff; } }
+      const effTxt = eff ? "推理强度 " + eff : "";
+      if(ex.textContent !== effTxt){ ex.textContent = effTxt; ex.title = effTxt; } }
     const t = box.querySelector(".task");
     // Idle cards used to say 空闲 (state line) and 当前没有任务 (task line) —
     // the same fact twice. The task line now only appears when it adds
@@ -1297,8 +1298,8 @@ function renderDevelopers(d){
     if(ex){  // executor + reasoning get their own line: sharing the model line
              // truncated both ("cbai/deepseek… · opencod…") at card width
       const parts = [];
-      if(dev.executor && dev.executor !== "llm") parts.push(dev.executor);
-      if(dev.reasoning) parts.push(dev.reasoning);
+      if(dev.executor && dev.executor !== "llm") parts.push("执行器 " + dev.executor);
+      if(dev.reasoning) parts.push("推理强度 " + dev.reasoning);
       const exText = parts.join(" · ");
       if(ex.textContent !== exText){ ex.textContent = exText; ex.title = exText; } }
     const t = box.querySelector(".task");
