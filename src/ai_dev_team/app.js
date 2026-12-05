@@ -148,7 +148,7 @@ function renderIssues(){
       el("span",{style:"flex:1"}),
       el("button",{class:"btn btn-sm",onclick:async e=>{
         const open = detail.hidden;
-        detail.hidden = !open; e.target.textContent = open ? "收起" : "展开";
+        detail.hidden = !open; e.target.textContent = open ? "收起" : "查看验收";
         if(open && !detail.dataset.built){
           detail.dataset.built = "1";
           detail.append(el("div",{class:"hint"},"正在读取任务数据…"));
@@ -172,7 +172,7 @@ function renderIssues(){
             detail.append(el("div",{class:"empty"},"读不到该项目的任务数据。"));
             detail.append(acceptanceCard(p, busy(), true));
           }
-        }}},"展开")));
+        }}},"查看验收")));
     item.append(detail);
     sec1.append(item);
   }
@@ -577,7 +577,7 @@ function renderDetail(){
   const s1Card = foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 需求"), req,
     el("div",{class:"row",style:"margin-top:10px"},
       el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿")),
-    allDone ? el("div",{class:"hint",style:"margin-top:6px"},"上一计划的任务已全部完成，可以写新需求了。") : ""), "s1", !!planned);
+    allDone ? el("div",{class:"hint",style:"margin-top:6px"},"上一计划的任务已全部完成，可以写新需求了。") : ""), "s1", !!draftState || (planned && !allDone));
   $("step1").replaceChildren(s1Card);
 
   // Only the primary action is always shown; the repair actions appear when
@@ -945,23 +945,50 @@ function errRow(r){
     r.detail ? el("details",{"data-det-key":"err:"+r.label},
       el("summary",{},"查看详情"), el("pre",{},r.detail)) : "");
 }
+// Fingerprint for grouping repeated errors: namespace + code + the label with
+// volatile parts (paths, hex ids, numbers) stripped, so the same failure
+// recurring across runs/tasks collapses into one row. failed_jobs and log
+// errors live in different code namespaces and never merge with each other.
+function errNormLabel(label){
+  return (label || "")
+    .replace(/[\w.@-]*(?:[\\/][\w.@-]+)+/g, "#路径")
+    .replace(/\b[0-9a-fA-F]{8,}\b/g, "#")
+    .replace(/\b\d+\b/g, "#")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function errFingerprint(r){
+  return (r.ns || "") + "|" + r.code + "|" + errNormLabel(r.label);
+}
 async function loadErrors(){
   let d; try { d = await api("/api/errors"); } catch(e){ return; }
   const rows=[...(d.failed_jobs||[]).map(j=>({
+      ns: "job",
       run: j.id || "",
+      ts: j.finished ? new Date(j.finished * 1000).toISOString() : "",
       code: j.error?.code || "JOB_FAIL",
       warn: false,
       proj: j.project || "",
       label:`${j.label} 失败（退出码 ${j.exit_code}）`,
       detail:(j.error?.hint?j.error.hint+"\n\n":"")+(j.tail||[]).join("\n")})),
     ...(d.errors||[]).map(e=>({
+      ns: "log",
       run: e.run_id || "",
+      ts: e.ts || "",
       code: e.level || "ERROR",
       warn: e.level === "WARN" || e.level === "WARNING",
       proj: e.logger || "",
       label: e.message,
       detail:e.run_id?"运行 "+e.run_id:""}))];
-  lastErrSig = [...new Set(rows.map(r => r.run || ""))].join("|");
+  // Group by fingerprint first: the same error repeating only takes one row,
+  // however often it occurred. The display cap counts groups, not rows.
+  const groups=[]; const byFp=new Map();
+  for(const r of rows){
+    const fp = errFingerprint(r);
+    if(!byFp.has(fp)){ const g=[]; byFp.set(fp,g); groups.push([fp,g]); }
+    byFp.get(fp).push(r);
+  }
+  lastErrSig = groups.map(([fp, rs]) => fp + "×" + rs.length).join("|");
   const errDismissed = lastErrSig && localStorage.getItem("aidt.errDismissed") === lastErrSig;
   lastErrRows = rows;
   $("errCard").hidden = !rows.length || !!errDismissed;
@@ -969,26 +996,20 @@ async function loadErrors(){
   const box=$("errList");
   const openErr = saveOpenDetails(box);
   box.innerHTML="";
-  // Group by run: the newest run stays expanded, older runs collapse into a
-  // <details> so the card shows what just failed without burying history.
-  const groups=[]; const byRun=new Map();
-  for(const r of rows.slice(0,20)){
-    if(!byRun.has(r.run)){ const g=[]; byRun.set(r.run,g); groups.push([r.run,g]); }
-    byRun.get(r.run).push(r);
-  }
-  groups.forEach(([run, rs], i)=>{
-    const head=[el("span",{class:"err-run-dot"}),
-      el("span",{class:"mono"}, run ? "运行 "+run : "未关联运行"),
-      el("span",{},` · ${rs.length} 条`)];
-    if(i===0){
-      box.append(el("div",{class:"err-run-head"}, ...head));
-      rs.forEach(r=>box.append(errRow(r)));
-    } else {
-      const det=el("details",{class:"err-group","data-det-key":"errgrp:"+(run||"none")},
-        el("summary",{}, ...head));
-      rs.forEach(r=>det.append(errRow(r)));
-      box.append(det);
-    }
+  groups.slice(0,20).forEach(([fp, rs], i)=>{
+    if(rs.length === 1){ box.append(errRow(rs[0])); return; }
+    const first = rs[0];
+    const det=el("details",{class:"err-group err-agg","data-det-key":"errfp:"+fp},
+      el("summary",{},
+        el("span",{class:"err-code"}, first.code),
+        first.proj ? el("span",{class:"err-proj"}, first.proj) : "",
+        el("span",{class:"err-msg"}, errNormLabel(first.label)),
+        el("span",{class:"err-count"}, "×"+rs.length),
+        el("span",{class:"hint"}, "最近 " + (first.ts ? relAgo(first.ts) : "未知时间")
+          + (first.run ? " · 运行 " + first.run : ""))));
+    if(i === 0) det.open = true;  // newest group starts expanded, like the old newest-run group
+    rs.forEach(r=>det.append(errRow(r)));
+    box.append(det);
   });
   restoreOpenDetails(box, openErr);
 }
@@ -1181,7 +1202,8 @@ function renderDevelopers(d){
       const box = el("div",{class:"agent dev", id:"ag-"+dev.id});
       box.append(el("div",{class:"body"},
         el("div",{class:"name"}), el("div",{class:"state"}),
-        el("div",{class:"meta mono model"}), el("div",{class:"meta task"}),
+        el("div",{class:"meta mono model"}), el("div",{class:"meta exec"}),
+        el("div",{class:"meta task"}),
         el("div",{class:"meta lastdone"}), el("div",{class:"meta costline"})));
       return box;
     }));
@@ -1202,9 +1224,17 @@ function renderDevelopers(d){
     const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}` : "空闲";
     if(st.textContent !== state){ st.textContent = state; st.title = state; }
     const m = box.querySelector(".model");
-    const mText = shortModel(dev.model || "") + (dev.executor && dev.executor !== "llm" ? " · " + dev.executor : "") + (dev.reasoning ? " · " + dev.reasoning : "");
+    const mText = shortModel(dev.model || "");
     if(m.textContent !== mText){ m.textContent = mText;
       m.title = (dev.model || "") + (dev.provider ? " · " + dev.provider : ""); }
+    const ex = box.querySelector(".exec");
+    if(ex){  // executor + reasoning get their own line: sharing the model line
+             // truncated both ("cbai/deepseek… · opencod…") at card width
+      const parts = [];
+      if(dev.executor && dev.executor !== "llm") parts.push(dev.executor);
+      if(dev.reasoning) parts.push(dev.reasoning);
+      const exText = parts.join(" · ");
+      if(ex.textContent !== exText){ ex.textContent = exText; ex.title = exText; } }
     const t = box.querySelector(".task");
     const tText = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "当前没有任务";
     if(t.textContent !== tText){ t.textContent = tText; t.title = tText; }
@@ -1274,6 +1304,7 @@ function renderEdges(d){
   const mk = (tag, attrs) => { const e=document.createElementNS(NS, tag); for(const [k,v] of Object.entries(attrs)) e.setAttribute(k,v); return e; };
   const devs = (d.developers && d.developers.length) ? d.developers : [{id:"developer", thinking:false}];
   const elId = role => role === "developer" ? null : "ag-"+role;
+  const pendingLabels = [];  // drawn after all lines so labels sit on top
   for(const e of d.edges){
     const rk = e.from+">"+e.to;
     const kind = rk === "reviewer>developer" ? "back" : rk === "reviewer>manager" ? "return" : "fwd";
@@ -1299,15 +1330,35 @@ function renderEdges(d){
       if(labelled) continue;
       if(geo.hideNarrow && flow.offsetWidth < 320) continue;
       labelled = true;
-      const txt = mk("text",{x:geo.lx, y:geo.ly, "text-anchor":geo.anchor, class:"elabel"+(e.active?" on":"")});
-      if(e.active) txt.style.fill = EDGE_COLOR[rk]||"#2f5bea";
-      txt.textContent = e.label;
-      if(!e.active && e.last_at){  // keep the last handoff time visible after the glow fades
-        const ts = mk("tspan",{class:"etime", dx:"4"});
-        ts.textContent = relAgo(e.last_at);
-        txt.append(ts);
-      }
-      g.append(txt);
+      pendingLabels.push({geo, e, rk});
+    }
+  }
+  for(const {geo, e, rk} of pendingLabels){
+    const txt = mk("text",{x:geo.lx, y:geo.ly, "text-anchor":geo.anchor, class:"elabel"+(e.active?" on":"")});
+    if(e.active) txt.style.fill = EDGE_COLOR[rk]||"#2f5bea";
+    txt.textContent = e.label;
+    if(!e.active && e.last_at){  // keep the last handoff time visible after the glow fades
+      const ts = mk("tspan",{class:"etime", dx:"4"});
+      ts.textContent = relAgo(e.last_at);
+      txt.append(ts);
+    }
+    const grp = mk("g",{class:"elabel-g"});
+    grp.append(txt);
+    g.append(grp);
+    // Backdrop sized to the rendered text: the label usually sits in the gap
+    // between cards but is wider than the gap, so without a backing plate it
+    // reads as cut by the neighbouring card edges.
+    let w = 0;
+    try { w = txt.getComputedTextLength(); } catch(err){}
+    if(w > 0){
+      const padX = 4, h = 15;
+      const x = geo.anchor === "start" ? geo.lx - padX
+              : geo.anchor === "end" ? geo.lx - w - padX
+              : geo.lx - w / 2 - padX;
+      const rect = mk("rect",{x, y: geo.ly - h + 3.5, width: w + padX * 2, height: h, rx: 4, class:"elabel-bg"});
+      rect.style.fill = "var(--card)";
+      rect.style.stroke = "var(--line)";
+      grp.insertBefore(rect, txt);
     }
   }
 }

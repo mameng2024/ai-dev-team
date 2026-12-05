@@ -82,7 +82,7 @@ async function load(){
   }).sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
   document.getElementById("runHint").textContent=d.run
     ? "· "+(d.run.id===((d.runs||[])[0]||{}).id?"最近一次运行":"历史运行")+" "+(d.run.label||d.run.kind||"")
-    : "（本次启动还没有运行）";
+    : allTasks.length ? "（本次启动暂无新运行，以下为历史任务）" : "（本次启动还没有运行）";
   if(!tasks.length) tb.append(el("tr",{},el("td",{colspan:7,class:"mute"},
     d.run?"没有匹配当前筛选的任务。":"本次启动还没有运行。点「项目与运行」开始一次规划或开发，计数会从 0 开始。")));
   for(const t of tasks){
@@ -182,7 +182,9 @@ function selectRun(id){ const u=new URL(location.href); u.searchParams.set("run"
 function renderRuns(d){
   const box=document.getElementById("runbar"); const wasOpen=document.querySelector(".history")?.open;
   box.innerHTML=""; const runs=d.runs||[];
-  if(!d.run){ box.append(el("div",{class:"run empty"},"本次启动还没有运行 · 所有计数从 0 开始")); return; }
+  if(!d.run){ box.append(el("div",{class:"run empty"},(d.tasks||[]).length
+    ? "本次启动暂无新运行 · 以下为历史任务"
+    : "本次启动还没有运行 · 所有计数从 0 开始")); return; }
   const r=d.run; const live=["ASSIGNED","RUNNING","TESTING","REVIEWING","REWORK","MERGE_QUEUED"];
   const running=(d.tasks||[]).filter(t=>live.includes(t.status)).length;
   const failed=(d.tasks||[]).filter(t=>t.status==="FAILED").length;

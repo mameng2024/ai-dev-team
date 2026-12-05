@@ -85,12 +85,24 @@ function validateSoon(){ clearTimeout(vt); vt=setTimeout(async()=>{
     else await autoSave(); }
   catch(e){ renderChecks([e.message],[]); } },800); }
 let extraChecks=[];
+// Some findings the validator files as warnings actually block work outright
+// (a used provider has no key, the OpenCode provider entry is missing so
+// Developer calls fail, a local router is down so its roles cannot run).
+// They render at error severity here — display only; the save flow still
+// treats them as warnings so the config stays editable while they are fixed.
+function isBlockingCheck(msg){
+  return /还没有设置|将无法运行|调用会失败/.test(msg || "");
+}
 function renderChecks(errors, warnings){
   const ul=document.getElementById("checks"); ul.innerHTML="";
-  errors.forEach(e=>ul.append(el("li",{class:"err"},"✕ "+e)));
-  warnings.forEach(w=>ul.append(el("li",{class:"warn"},"! "+w)));
-  extraChecks.forEach(w=>ul.append(el("li",{class:"warn"},"! "+w)));
-  if(!errors.length && !warnings.length && !extraChecks.length) ul.append(el("li",{class:"ok"},"✓ 配置有效"));
+  const seen=new Set(); let shown=0;
+  const add=(cls, text)=>{ if(!text || seen.has(text)) return; seen.add(text); shown++;
+    ul.append(el("li",{class:cls}, (cls === "err" ? "✕ " : "! ") + text)); };
+  errors.forEach(e=>add("err", e));
+  warnings.forEach(w=>add(isBlockingCheck(w) ? "err" : "warn", w));
+  extraChecks.forEach(x=>{ const t = typeof x === "string" ? x : x.text;
+    const c = typeof x === "string" ? "warn" : (x.cls || "warn"); add(c, t); });
+  if(!shown) ul.append(el("li",{class:"ok"},"✓ 配置有效"));
 }
 
 // ---- local router services (9Router etc.): status card + probe ----
@@ -152,7 +164,7 @@ async function renderRouterCards(){
         step(r.status==="ok" && (r.models==null || r.models>0),"在服务控制台里添加模型");
         if(r.status!=="ok" && usedBy.length){
           const msg=`本地路由 ${g.names.join(" / ")} 未连接，使用它的角色将无法运行：${usedBy.join("、")}`;
-          if(!extraChecks.includes(msg)){ extraChecks.push(msg); renderChecks(S.errors||[], S.warnings||[]); }
+          if(!extraChecks.some(x=>x.text===msg)){ extraChecks.push({text:msg, cls:"err"}); renderChecks(S.errors||[], S.warnings||[]); }
         }
         const consoleBtn=card.querySelector("[data-console]");
         if(consoleBtn && r.console_url){ consoleBtn.href=r.console_url; consoleBtn.style.display=""; }
