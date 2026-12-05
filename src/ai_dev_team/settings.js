@@ -825,7 +825,9 @@ async function loadAbout(){
       el("span",{class:"hint"},"报问题时把诊断信息一并发来，定位最快。")));
   } catch(e){ box.innerHTML=""; box.append(el("div",{class:"hint"},"版本信息读取失败")); }
 }
-async function load(){ S=await api("/api/state"); cfg=structuredClone(S.config); setDirty(false); renderAll(); refreshBackups(); loadExecInfra(); loadAbout(); }
+async function load(){ S=await api("/api/state"); cfg=structuredClone(S.config); setDirty(false); renderAll(); refreshBackups(); loadExecInfra(); loadAbout();
+  const ar=document.getElementById("attemptRetentionDays");
+  if(ar) ar.value=String(cfg.defaults && cfg.defaults.attempt_retention_days===30?30:7); }
 
 // No JS prompt dialog: older pywebview builds on macOS ignore it, so the button did nothing.
 const KNOWN_PROVIDERS={openrouter:{api_key_env:"OPENROUTER_API_KEY",api_base:"https://openrouter.ai/api/v1"},
@@ -848,6 +850,11 @@ function highlightProvider(name){
 }
 document.getElementById("addProvider").onclick=addProvider;
 document.getElementById("newProvider").addEventListener("keydown",e=>{ if(e.key==="Enter") addProvider(); });
+document.getElementById("attemptRetentionDays").addEventListener("change",e=>{
+  cfg.defaults=cfg.defaults||{};
+  cfg.defaults.attempt_retention_days=Number(e.target.value)===30?30:7;
+  changed();
+});
 document.getElementById("prune").onclick=async()=>{
   const days=Number(document.getElementById("keepDays").value||30);
   if(!confirm(`删除 ${days} 天前的历史数据？此操作不可撤销。`)) return;
@@ -855,7 +862,8 @@ document.getElementById("prune").onclick=async()=>{
   out.textContent="清理中…";
   try{
     const r=await api("/api/prune",{days});
-    out.textContent=`已删除：事件 ${r.events} 条、用量 ${r.model_usage} 条、调用记录 ${r.calls} 条。`;
+    out.textContent=`已删除：事件 ${r.events} 条、用量 ${r.model_usage} 条、调用记录 ${r.calls} 条`+
+      (r.attempts_pruned?`、到期 attempt 留痕 ${r.attempts_pruned} 个任务`:"")+"。";
     toast("历史数据已清理");
   }catch(e){ out.textContent="清理失败："+e.message; toast("✕ "+e.message); }
 };

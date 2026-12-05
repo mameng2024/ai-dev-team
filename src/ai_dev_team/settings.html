@@ -93,6 +93,15 @@
           <button id="prune" class="danger">清理历史</button>
           <span class="hint" id="pruneHint">0 表示不清理。删除更早的事件、模型用量和模型调用正文（含大段正文文件）。</span>
         </div>
+        <div class="row">
+          <label>attempt 留痕保留
+            <select id="attemptRetentionDays">
+              <option value="7">7 天</option>
+              <option value="30">30 天</option>
+            </select>
+          </label>
+          <span class="hint">任务关闭超过保留期后，自动删除该任务 attempt 的分支与 worktree；数据库中的任务与 attempt 记录保留不变。</span>
+        </div>
       </div>
     </div>
   </div>

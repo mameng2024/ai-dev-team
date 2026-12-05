@@ -708,7 +708,16 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                         return self._send(400, {"error": "天数不能为负"})
                     calls = repo.prune_calls(days)
                     history = repo.prune_history(days)
-                    return self._send(200, {"days": days, "calls": calls, **history})
+                    # Attempt evidence rides along on the manual cleanup, but
+                    # on its own clock: it is pruned by
+                    # defaults.attempt_retention_days (7/30), never by the
+                    # history `days` above. This is in addition to the
+                    # startup/daily sweep; the sweep logs its own failures
+                    # and never fails this request.
+                    attempts = _sweep_attempt_retention(config_path, db_path)
+                    return self._send(200, {"days": days, "calls": calls,
+                                            **history,
+                                            "attempts_pruned": len(attempts)})
                 if route == "/api/shutdown":
                     if jobs.running() and not body.get("force"):
                         return self._send(409, {"error": "还有操作在进行",
@@ -838,6 +847,57 @@ def _sweep_pending_acceptance(jobs, db_path) -> None:
         log.warning("pending acceptance sweep failed", exc_info=True)
 
 
+def _attempt_retention_days(config_path) -> int:
+    """The configured attempt-evidence retention (7 or 30 days).
+
+    Read from the config file on every sweep so a settings change takes
+    effect at the next sweep without a restart. A broken config falls back
+    to the 7-day default rather than blocking the sweep.
+    """
+    try:
+        from .config import ModelRegistry
+
+        return ModelRegistry.load(config_path).defaults.attempt_retention_days
+    except Exception:  # noqa: BLE001 - config problems must not block the sweep
+        return 7
+
+
+def _sweep_attempt_retention(config_path, db_path) -> list[str]:
+    """One retention pass over all projects: delete the attempt branches and
+    worktrees of tasks closed longer than the configured retention period.
+    Database records are kept. Best effort throughout — any failure is
+    logged and neither startup nor the 24 h loop is affected."""
+    pruned: list[str] = []
+    try:
+        if db_path is None or not Path(db_path).exists():
+            return pruned
+        from .db import Database
+        from .repository import TaskRepository
+        from .retention import prune_expired_attempts
+        from .worktrees import GitError, WorktreeManager
+
+        days = _attempt_retention_days(config_path)
+        repo = TaskRepository(Database(Path(db_path)))
+        for p in repo.dashboard().get("projects", []):
+            try:
+                wt = WorktreeManager(Path(p["repo_path"]), p["id"],
+                                     p["default_branch"])
+            except (GitError, OSError):
+                continue  # project repo gone or not a git checkout: skip it
+            pruned.extend(prune_expired_attempts(repo, wt, retention_days=days))
+    except Exception:  # a sweep problem must not block startup
+        log.warning("attempt retention sweep failed", exc_info=True)
+    return pruned
+
+
+def _attempt_retention_loop(config_path, db_path) -> None:
+    """Run the retention sweep once shortly after startup, then every 24 h."""
+    time.sleep(2.5)
+    while True:
+        _sweep_attempt_retention(config_path, db_path)
+        time.sleep(24 * 3600)
+
+
 def start_server(config_path: Path, port: int = 8765, db_path: Path | None = None,
                  on_shutdown=None):
     """Bind the local page and return (server, url, jobs) without blocking."""
@@ -888,6 +948,9 @@ def start_server(config_path: Path, port: int = 8765, db_path: Path | None = Non
     threading.Thread(target=lambda: (time.sleep(1.5),
                                      _sweep_pending_acceptance(jobs, db_path)),
                      daemon=True).start()
+    # Attempt-evidence retention: one pass shortly after startup, then daily.
+    threading.Thread(target=_attempt_retention_loop,
+                     args=(config_path, db_path), daemon=True).start()
     handler = make_handler(config_path, token, db_path, jobs, on_shutdown=on_shutdown, hub=hub)
     server = None
     for candidate in [port, *range(port + 1, port + 11)] if port else [0]:

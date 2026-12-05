@@ -341,6 +341,36 @@ class WorktreeManager:
             if existed:
                 cleaned.append(tid)
         return cleaned
+
+    # ------------------------------------------------- attempt evidence
+    def attempt_evidence_exists(self, task_id: str, attempt_id: str) -> bool:
+        """True while an attempt's worktree directory or branch still exists."""
+        return (self.path_for_attempt(task_id, attempt_id).exists()
+                or self._branch_exists(self.branch_for_attempt(task_id, attempt_id)))
+
+    def remove_attempt(self, task_id: str, attempt_id: str,
+                       delete_branch: bool = True) -> None:
+        """Remove one attempt's worktree and (optionally) its branch.
+
+        The retention sweep uses this once a closed task's evidence is older
+        than the configured retention period, so — unlike the legacy
+        remove_task path — branch deletion is not gated on is_merged: the
+        expiry itself is the decision to give the evidence up. The attempt's
+        database row is never touched here.
+        """
+        path = self.path_for_attempt(task_id, attempt_id)
+        branch = self.branch_for_attempt(task_id, attempt_id)
+        self._guard(branch)
+        if branch == self.integration_branch or path == self.integration_path:
+            raise GitError(f"refusing to remove the integration worktree '{branch}'")
+        with self.lock:
+            if path.exists():
+                git(self.repo, "worktree", "remove", "--force", str(path),
+                    check=False)
+                shutil.rmtree(path, ignore_errors=True)
+            git(self.repo, "worktree", "prune", check=False)
+            if delete_branch and self._branch_exists(branch):
+                git(self.repo, "branch", "-D", branch, check=False)
     def integration_diff(self, max_chars: int = 400_000) -> dict:
         """What merging the integration branch would bring into the default branch.
 
