@@ -123,6 +123,85 @@ def test_window_controls_are_native_not_drawn_by_the_page():
     assert not hasattr(desktop, "_WindowApi")
 
 
+def test_status_line_wording():
+    """The menu's status line follows the status bar's phrasing: counts
+    appear only when non-zero, both zero reads as idle."""
+    assert desktop._status_line(0, 0) == "空闲"
+    assert desktop._status_line(2, 0) == "待你处理 2"
+    assert desktop._status_line(0, 3) == "运行中 3"
+    assert desktop._status_line(2, 3) == "待你处理 2 · 运行中 3"
+
+
+def test_status_counts_use_status_bar_definitions(monkeypatch):
+    """Pending = acceptance AWAITING_HUMAN/GAPS and not stale (the exact
+    filter app.js updateStatusBar applies to /api/overview); running =
+    thinking roles + developers from the same flow_state /api/flow uses.
+    No second set of rules on the Python side."""
+    from ai_dev_team import board_service, flow
+
+    def fake_overview(config_path, db_path, repo=None):
+        return {"projects": [
+            {"acceptance": {"status": "AWAITING_HUMAN", "stale": False}},
+            {"acceptance": {"status": "GAPS", "stale": False}},
+            {"acceptance": {"status": "GAPS", "stale": True}},
+            {"acceptance": {"status": "NEEDS_MANAGER_CHECK", "stale": False}},
+            {"acceptance": {"status": "PASSED", "stale": False}},
+            {},
+        ]}
+
+    def fake_flow_state(db_path, project_id=None, **kw):
+        return {"roles": {"manager": {"thinking": True},
+                          "architect": {"thinking": False},
+                          "reviewer": {"thinking": True}},
+                "developers": [{"thinking": True}, {"thinking": False}]}
+
+    monkeypatch.setattr(board_service, "overview", fake_overview)
+    monkeypatch.setattr(flow, "flow_state", fake_flow_state)
+    assert desktop._status_counts("cfg.yaml", "app.db") == (2, 3)
+
+
+def test_status_counts_failure_reads_as_unavailable(monkeypatch):
+    from ai_dev_team import board_service
+
+    def boom(config_path, db_path, repo=None):
+        raise RuntimeError("db gone")
+
+    monkeypatch.setattr(board_service, "overview", boom)
+    assert desktop._status_counts("cfg.yaml", "app.db") is None
+
+
+def test_close_veto_hides_until_quitting(monkeypatch):
+    """Resident in the menu bar, a window close hides instead of quitting
+    (returning False is pywebview's veto); once a real quit path has set
+    the flag, the same handler lets the close through."""
+    hidden = []
+
+    class _Win:
+        def hide(self):
+            hidden.append(True)
+
+    monkeypatch.setitem(desktop._SHELL, "quitting", False)
+    assert desktop._veto_close(_Win()) is False
+    assert hidden == [True]
+    monkeypatch.setitem(desktop._SHELL, "quitting", True)
+    assert desktop._veto_close(_Win()) is None
+    assert hidden == [True]
+
+
+def test_close_window_marks_quitting(monkeypatch):
+    """The page's shutdown request goes through _close_window; it must
+    lift the close veto first or destroy() would veto itself."""
+    monkeypatch.setitem(desktop._SHELL, "quitting", False)
+    desktop._close_window()
+    assert desktop._SHELL["quitting"] is True
+
+
+def test_status_item_install_is_best_effort():
+    """No AppKit (non-macOS, headless CI) must mean: no icon, no crash —
+    the same terms as the title bar fusion test above."""
+    assert desktop._install_macos_status_item(object(), lambda: (0, 0)) is False
+
+
 def test_top_strip_reserves_room_and_whole_top_edge_drags():
     """The rail reserves a clearance strip for the native traffic lights
     (shown only in the macOS shell) and the whole window top edge — rail
