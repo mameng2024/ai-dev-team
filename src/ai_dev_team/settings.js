@@ -855,7 +855,7 @@ document.getElementById("prune").onclick=async()=>{
   out.textContent="清理中…";
   try{
     const r=await api("/api/prune",{days});
-    out.textContent=`已删除：事件 ${r.events} 条、用量 ${r.model_usage} 条、调用记录 ${r.calls} 条`+
+    out.textContent=`已删除：事件 ${r.events} 条、用量 ${r.model_usage} 条、用量日志 ${r.calls} 条`+
       (r.attempts_pruned?`、到期 attempt 留痕 ${r.attempts_pruned} 个任务`:"")+"。";
     toast("历史数据已清理");
   }catch(e){ out.textContent="清理失败："+e.message; toast("✕ "+e.message); }

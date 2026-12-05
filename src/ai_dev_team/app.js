@@ -1518,9 +1518,9 @@ async function loadCalls(key, box){
     const d=await api("/api/calls?project="+encodeURIComponent(current||""));
     const rows=(d.calls||[]).filter(c=>c.role===key).slice(0,8);
     box.innerHTML="";
-    if(!rows.length){ box.append(el("div",{class:"hint"},"暂无调用记录")); return; }
+    if(!rows.length){ box.append(el("div",{class:"hint"},"暂无用量记录")); return; }
     for(const c of rows) box.append(callRow(c));
-  }catch(e){ box.innerHTML=""; box.append(el("div",{class:"hint"},"调用记录加载失败")); }
+  }catch(e){ box.innerHTML=""; box.append(el("div",{class:"hint"},"用量日志加载失败")); }
 }
 function callRow(c){
   const stCls = c.status==="OK" ? "st-ok" : (c.status==="RUNNING" ? "st-run" : ((c.status==="ERROR"||c.status==="FAILED") ? "st-err" : ""));
@@ -1770,7 +1770,7 @@ function renderFlowOverview(){
   box.append(row);
   // empty state: all four roles exist but nobody has called a model yet
   if(!OV_ROLES.some(r=>roles[r]?.thinking || roles[r]?.last_done))
-    box.append(el("div",{class:"ov-empty"}, flowData.note || "四个角色都还没有调用记录（空闲）。"));
+    box.append(el("div",{class:"ov-empty"}, flowData.note || "四个角色都还没有用量记录（空闲）。"));
 }
 /* Project status strip inside the flow card (the old 项目总览 column is
    gone): task-state counts for the current project, repo trouble, and

@@ -38,6 +38,12 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 14px; }
 @media (min-width: 920px) {
   .grid > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
+/* Agent cards: equal height within a row is a requirement, not a grid
+   default to rely on — pin stretch at container and item level so a
+   future align change cannot silently bring back uneven rows. A card
+   with less content simply leaves the slack at its bottom. */
+#agents { align-items: stretch; }
+#agents > .card, #agents > .adddev { align-self: stretch; }
 
 .settings-pair { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; margin-top: 8px; }
 .settings-pair h2 { margin-top: 12px; }
