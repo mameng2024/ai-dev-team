@@ -7,10 +7,12 @@ without a shell, with a timeout and a scrubbed environment (no API keys reach te
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Literal
@@ -143,6 +145,28 @@ def _venv_has_pytest(root: Path) -> bool:
     return False
 
 
+_PYTEST_PROBE_CACHE: dict[str, bool] = {}
+
+
+def _can_run_pytest(exe: str) -> bool:
+    """Probe an interpreter by actually importing pytest with it (cached per path).
+
+    A filesystem guess is not enough for a PATH interpreter: a bare system `python3`
+    without pytest used to win the fallback and every targeted gate then failed with
+    "No module named pytest", misread downstream as a dependency error in the task's
+    own code. Stub scripts in tests ignore the probe arguments and exit 0, which is
+    fine — the probe only rejects interpreters that genuinely cannot import pytest.
+    """
+    if exe not in _PYTEST_PROBE_CACHE:
+        try:
+            r = subprocess.run([exe, "-c", "import pytest"], capture_output=True,
+                               timeout=15, check=False)
+            _PYTEST_PROBE_CACHE[exe] = r.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            _PYTEST_PROBE_CACHE[exe] = False
+    return _PYTEST_PROBE_CACHE[exe]
+
+
 def resolve_command(cmd: list[str], workspace: Path,
                     env: dict[str, str] | None = None) -> list[str]:
     """Point a bare `python`/`python3` at a real interpreter.
@@ -153,6 +177,11 @@ def resolve_command(cmd: list[str], workspace: Path,
 
     A workspace environment is only used when it can run the requested tool: a worktree
     left with a half-built `.venv` must not shadow the host project's interpreter.
+
+    For pytest commands the PATH fallback is verified with the same strictness as the
+    venv candidates: a PATH interpreter that cannot import pytest is passed over, and
+    the interpreter running this app is used instead when it has pytest. Only when no
+    candidate can run pytest does the first PATH hit win, exactly as before.
     """
     if not cmd or cmd[0] not in PYTHON_NAMES:
         return cmd
@@ -167,11 +196,22 @@ def resolve_command(cmd: list[str], workspace: Path,
             continue
         return [str(exe), *cmd[1:]]
     path = env.get("PATH")
+    candidates: list[str] = []
     for name in (cmd[0], "python3", "python"):
         found = shutil.which(name, path=path)
-        if found:
+        if found and found not in candidates:
+            candidates.append(found)
+    if not candidates:
+        return cmd
+    if not needs_pytest:
+        return [candidates[0], *cmd[1:]]
+    for found in candidates:
+        if _can_run_pytest(found):
             return [found, *cmd[1:]]
-    return cmd
+    own = sys.executable
+    if own and importlib.util.find_spec("pytest") is not None:
+        return [own, *cmd[1:]]
+    return [candidates[0], *cmd[1:]]
 
 
 def _is_test_path(path: str) -> bool:
