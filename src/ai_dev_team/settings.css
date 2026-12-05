@@ -15,9 +15,16 @@ main { max-width: 1360px; margin: 0 auto; padding: 16px 20px 72px;
 #sideNav a.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
 @media (max-width: 900px) {
   main { grid-template-columns: 1fr; }
-  #sideNav { position: static; flex-direction: row; overflow-x: auto; padding-bottom: 6px; }
+  /* The row nav sticks under the sticky header (53px) instead of
+     scrolling away with the page. */
+  #sideNav { position: sticky; top: 53px; z-index: 4; background: var(--bg);
+    flex-direction: row; overflow-x: auto; padding-bottom: 6px; }
 }
 #checkbox, h2[id] { scroll-margin-top: 64px; }
+/* Embed mode: the standalone header is hidden, so the section nav
+   sticks near the frame top and sections keep only a small margin. */
+body.embed #sideNav { top: 12px; }
+body.embed #checkbox, body.embed h2[id] { scroll-margin-top: 16px; }
 .nav-flash { animation: navflash 1.7s ease; border-radius: var(--r-lg, 10px); }
 @keyframes navflash { 0%, 55% { outline: 2px solid var(--accent); outline-offset: 3px; } 100% { outline: 2px solid transparent; outline-offset: 3px; } }
 /* Section titles align with the card text inside them (cards pad 14px),

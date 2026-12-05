@@ -903,13 +903,28 @@ loadLive(); setInterval(loadLive, IN_IFRAME ? 20000 : 5000);
   if(!links.length) return;
   const secs=links.map(a=>document.getElementById(a.getAttribute("href").slice(1))).filter(Boolean);
   if(!secs.length) return;
+  // Embed mode has no sticky header, so sections sit higher in the frame.
+  const THRESH = document.body.classList.contains("embed") ? 100 : 140;
   let ticking=false;
   const update=()=>{
     ticking=false;
     let cur=secs[0];
-    for(const s of secs) if(s.getBoundingClientRect().top<=140) cur=s;
+    for(const s of secs) if(s.getBoundingClientRect().top<=THRESH) cur=s;
+    // At the very bottom the last sections can never reach the spy
+    // threshold (the page runs out of scroll room): pin to the last one.
+    if(window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2)
+      cur=secs[secs.length-1];
     links.forEach(a=>a.classList.toggle("on", a.getAttribute("href")==="#"+cur.id));
   };
   document.addEventListener("scroll",()=>{ if(!ticking){ ticking=true; requestAnimationFrame(update); } },{passive:true});
+  // Smooth-scroll on click instead of the browser's instant anchor jump;
+  // replaceState keeps the hash shareable without a history entry.
+  links.forEach(a=>a.addEventListener("click",e=>{
+    const t=document.getElementById(a.getAttribute("href").slice(1));
+    if(!t) return;
+    e.preventDefault();
+    t.scrollIntoView({behavior:"smooth",block:"start"});
+    history.replaceState(null,"",a.getAttribute("href"));
+  }));
   update();
 })();
