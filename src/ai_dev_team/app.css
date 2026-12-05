@@ -77,7 +77,7 @@ body { display: flex; flex-direction: column; margin: 0; }
 .statusbar .dot.sb-err { background: var(--err); }
 .statusbar .sb-err-t { color: var(--err); }
 .statusbar .sb-warn-t { color: var(--warn); }
-.agent .costline { font-variant-numeric: tabular-nums; }
+.costline { font-variant-numeric: tabular-nums; }
 .issues-head { margin-bottom: 10px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; background: transparent; padding: 5px 12px; font: inherit; color: var(--mute); cursor: pointer; }
@@ -375,8 +375,14 @@ textarea { min-height: 96px; resize: vertical; }
    horizontally instead of squeezing the columns (card text truncated and
    edge labels landed on top of cards when the four lanes were hard-fit). */
 .flowwrap { overflow-x: auto; }
-.flow { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 48px; row-gap: 16px; padding: 26px 2px 68px; align-items: start; min-width: 1016px; }
+/* min-width floor: cards show short model names (after the last "/") and
+   the longest one (gemini-3.1-pro-preview) measures 146px at the card's
+   mono size; it must stay on one line, never truncated — 4 × (146 text
+   + 16 body padding + 2 border) + 3 × 24 gap + 4 flow padding = 732,
+   plus a few px for font-advance variance. */
+.flow { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 24px; row-gap: 16px; padding: 26px 2px 68px; align-items: start; min-width: 740px; }
 .flow .agent { min-height: 96px; }
+.flow .agent .body { padding: 8px 8px; }
 #ag-manager { order: 1; }
 #ag-architect { order: 2; }
 #devCol { order: 3; }

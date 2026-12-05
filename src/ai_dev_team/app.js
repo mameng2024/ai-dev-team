@@ -1027,7 +1027,9 @@ async function loadErrors(){
   const box=$("errList");
   const openErr = saveOpenDetails(box);
   box.innerHTML="";
-  renderErrGroups(rows, box, {openFirst: true});
+  // Aggregate groups start folded here too (one ×N row per class, click to
+  // expand) — same as the issues page, so the card reads as merged at a glance.
+  renderErrGroups(rows, box, {openFirst: false});
   restoreOpenDetails(box, openErr);
 }
 function dayLabel(ts){
@@ -1113,25 +1115,27 @@ function relAgo(iso){
   if(s < 86400) return `${Math.floor(s/3600)} 小时前`;
   return new Date(iso).toLocaleDateString("zh-CN",{month:"numeric", day:"numeric"});
 }
-function shortModel(m){ return (m||"").replace(/^openrouter\//,""); }
+// Flow cards show the short model name — the part after the last "/"
+// (agnes/agnes-3.0-flash -> agnes-3.0-flash). The full string stays one
+// hover away: both render sites put it in the element's title.
+function shortModel(m){ m = m || ""; const i = m.lastIndexOf("/"); return i >= 0 ? m.slice(i + 1) : m; }
 function fmtTok(n){ if(n == null) return ""; return n >= 1000 ? (n/1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n); }
-function paintUsage(box, info){
-  const c = box.querySelector(".costline"); if(!c) return;
+// The 本轮/累计 token line: too minor for the flow cards themselves, so it
+// lives in the role detail panel instead (syncInspector). Text and figures
+// are exactly what the cards used to show.
+function usageLineText(info){
   const u = info.usage;
-  if(!u){ if(c.textContent) c.textContent = ""; return; }
+  if(!u) return "";
   let run;
   if((u.run_unmetered || 0) > 0 && !u.run_tokens) run = "本轮 未计量";
   else if(u.run_cost_usd != null) run = "本轮 " + fmtUsd(u.run_cost_usd);
   else if(u.run_tokens) run = "本轮 " + fmtTok(u.run_tokens) + " 令牌";
   else run = "本轮 —";
-  let txt;
   if(!(u.total_tokens || 0) && u.total_unmetered)
-    txt = run + ` · 累计 未计量（${u.total_unmetered} 次）`;
-  else {
-    txt = run + " · 累计 " + fmtTok(u.total_tokens || 0) + " 令牌";
-    if(u.total_unmetered) txt += `（含未计量 ${u.total_unmetered} 次）`;
-  }
-  if(c.textContent !== txt){ c.textContent = txt; c.title = txt; }
+    return run + ` · 累计 未计量（${u.total_unmetered} 次）`;
+  let txt = run + " · 累计 " + fmtTok(u.total_tokens || 0) + " 令牌";
+  if(u.total_unmetered) txt += `（含未计量 ${u.total_unmetered} 次）`;
+  return txt;
 }
 function acceptanceWaiting(){
   const p = (ov.projects || []).find(x => x.id === current);
@@ -1201,7 +1205,6 @@ function renderAgents(d){
       : waiting ? (r === "manager" ? "计划草稿待你批准" : "整体验收待你处理") : "当前没有任务";
     t.title = t.textContent;
     paintLastDone(box, info);
-    paintUsage(box, info);
     bindMetaActions(box, info);
   }
   renderDevelopers(d);
@@ -1225,7 +1228,7 @@ function renderDevelopers(d){
         el("div",{class:"name"}), el("div",{class:"state"}),
         el("div",{class:"meta mono model"}), el("div",{class:"meta exec"}),
         el("div",{class:"meta task"}),
-        el("div",{class:"meta lastdone"}), el("div",{class:"meta costline"})));
+        el("div",{class:"meta lastdone"})));
       return box;
     }));
   }
@@ -1260,7 +1263,6 @@ function renderDevelopers(d){
     const tText = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "当前没有任务";
     if(t.textContent !== tText){ t.textContent = tText; t.title = tText; }
     paintLastDone(box, dev);
-    paintUsage(box, dev);
     bindMetaActions(box, dev);
   }
 }
@@ -1310,6 +1312,41 @@ function edgeGeom(fromId, toId, kind, flow, nextId){
   return {d:`M${a.cx},${a.b+pad} L${a.cx},${midY} L${z.cx},${midY} L${z.cx},${z.t-pad}`,
           lx:a.cx-10, ly:midY+4, anchor:"end", hideNarrow:true};
 }
+const LABEL_PAD_X = 4, LABEL_H = 15;
+// Box occupied by a label whose anchor point sits at (x, y): the backdrop
+// plate behind the text (see renderEdges).
+function labelBoxAt(x, y, anchor, w){
+  const bx = anchor === "start" ? x - LABEL_PAD_X
+           : anchor === "end" ? x - w - LABEL_PAD_X
+           : x - w / 2 - LABEL_PAD_X;
+  return {l: bx, t: y - LABEL_H + 3.5, r: bx + w + LABEL_PAD_X * 2, b: y + 3.5};
+}
+// The geometry's label point usually lands in the gap between cards, but on
+// tall real-world cards it can sit on top of a card's text — the label has a
+// backing plate, yet still hides what is under it (e.g. the acceptance label
+// over developer-b's model name). Sample points along the edge path, keeping
+// the geometry's offset from the path, and take the first whose box clears
+// every card. Card boxes are shrunk a few px for the test: grazing a card's
+// padding is fine, covering its text is not. Returns null when every
+// candidate overlaps, so the caller keeps the geometry's own point.
+function pickLabelPoint(line, geo, w, cardRects){
+  let L = 0, mid;
+  try { L = line.getTotalLength(); mid = line.getPointAtLength(L / 2); }
+  catch(err){ return null; }
+  if(!L) return null;
+  const ox = geo.lx - mid.x, oy = geo.ly - mid.y;
+  const clear = (x, y) => {
+    const b = labelBoxAt(x, y, geo.anchor, w), s = 4;
+    return !cardRects.some(c => b.l < c.r - s && b.r > c.l + s && b.t < c.b - s && b.b > c.t + s);
+  };
+  for(const t of [0.5, 0.35, 0.65, 0.25, 0.75, 0.15, 0.85]){
+    let p;
+    try { p = line.getPointAtLength(L * t); } catch(err){ return null; }
+    const x = p.x + ox, y = p.y + oy;
+    if(clear(x, y)) return {x, y};
+  }
+  return null;
+}
 let lastEdgeSig = "";
 function renderEdges(d){
   const flow = $("flow"), g = $("flowEdges"), defs = $("flowSvg").querySelector("defs");
@@ -1351,11 +1388,17 @@ function renderEdges(d){
       if(labelled) continue;
       if(geo.hideNarrow && flow.offsetWidth < 320) continue;
       labelled = true;
-      pendingLabels.push({geo, e, rk});
+      pendingLabels.push({geo, e, rk, line});
     }
   }
-  for(const {geo, e, rk} of pendingLabels){
-    const txt = mk("text",{x:geo.lx, y:geo.ly, "text-anchor":geo.anchor, class:"elabel"+(e.active?" on":"")});
+  // Card boxes in flow coordinates, for label placement (pickLabelPoint).
+  const fr = flow.getBoundingClientRect();
+  const cardRects = [...flow.querySelectorAll(".agent")].map(b => {
+    const r = b.getBoundingClientRect();
+    return {l: r.left - fr.left, t: r.top - fr.top, r: r.right - fr.left, b: r.bottom - fr.top};
+  });
+  for(const {geo, e, rk, line} of pendingLabels){
+    const txt = mk("text",{"text-anchor":geo.anchor, class:"elabel"+(e.active?" on":"")});
     if(e.active) txt.style.fill = EDGE_COLOR[rk]||"#2f5bea";
     txt.textContent = e.label;
     if(!e.active && e.last_at){  // keep the last handoff time visible after the glow fades
@@ -1368,15 +1411,20 @@ function renderEdges(d){
     g.append(grp);
     // Backdrop sized to the rendered text: the label usually sits in the gap
     // between cards but is wider than the gap, so without a backing plate it
-    // reads as cut by the neighbouring card edges.
+    // reads as cut by the neighbouring card edges. The anchor point itself is
+    // chosen along the path so the plate does not cover a card's text.
     let w = 0;
     try { w = txt.getComputedTextLength(); } catch(err){}
+    let lx = geo.lx, ly = geo.ly;
+    if(w > 0 && line){
+      const pt = pickLabelPoint(line, geo, w, cardRects);
+      if(pt){ lx = pt.x; ly = pt.y; }
+    }
+    txt.setAttribute("x", lx);
+    txt.setAttribute("y", ly);
     if(w > 0){
-      const padX = 4, h = 15;
-      const x = geo.anchor === "start" ? geo.lx - padX
-              : geo.anchor === "end" ? geo.lx - w - padX
-              : geo.lx - w / 2 - padX;
-      const rect = mk("rect",{x, y: geo.ly - h + 3.5, width: w + padX * 2, height: h, rx: 4, class:"elabel-bg"});
+      const box = labelBoxAt(lx, ly, geo.anchor, w);
+      const rect = mk("rect",{x: box.l, y: box.t, width: w + LABEL_PAD_X * 2, height: LABEL_H, rx: 4, class:"elabel-bg"});
       rect.style.fill = "var(--card)";
       rect.style.stroke = "var(--line)";
       grp.insertBefore(rect, txt);
@@ -1408,7 +1456,8 @@ function syncInspector(force){
   if(!inspectKey) return;
   const found=agentInfo(inspectKey); if(!found) return;
   const {info, role, name}=found;
-  const sig=[info.thinking?"1":"0", info.task_id||"", info.last_done?.task_id||"", info.last_done?.status||""].join("|");
+  const sig=[info.thinking?"1":"0", info.task_id||"", info.last_done?.task_id||"", info.last_done?.status||"",
+    info.usage?.run_tokens||0, info.usage?.total_tokens||0, info.usage?.total_unmetered||0].join("|");
   document.querySelectorAll("#flow .agent").forEach(b=>b.classList.toggle("sel", b.id==="ag-"+inspectKey));
   if(!force && sig===inspectSig) return;
   inspectSig=sig;
@@ -1426,6 +1475,8 @@ function syncInspector(force){
   if(info.thinking && (info.task_title||info.task_id)) meta.append(el("div",{},"当前任务："+(info.task_title||info.task_id)));
   if(info.last_done){ const dn=info.last_done;
     meta.append(el("div",{},"上次任务："+(dn.task_title||dn.task_id||"")+(dn.duration_ms!=null?` · 用时 ${flowSecs(Math.round(dn.duration_ms/1000))}`:""))); }
+  const usageTxt = usageLineText(info);
+  if(usageTxt) meta.append(el("div",{class:"costline"}, usageTxt));
   const tid = info.thinking ? info.task_id : info.last_done?.task_id;
   if(tid) meta.append(el("div",{},el("button",{class:"btn btn-sm",onclick:()=>openTaskOnBoard(tid)},"在看板查看此任务")));
   body.append(meta);
