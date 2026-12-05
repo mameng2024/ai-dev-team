@@ -137,14 +137,67 @@ def _close_window() -> None:
             print(f"close window failed: {exc}", file=sys.stderr)
 
 
+class _WindowApi:
+    """JS bridge behind the frameless window's own controls.
+
+    app.js shows the traffic-light strip in the rail only inside pywebview
+    and calls these methods. The window is looked up at call time, so one
+    instance can be handed to create_window before the window exists.
+    """
+
+    def __init__(self) -> None:
+        self._zoomed = False
+
+    @staticmethod
+    def _window():
+        import webview
+
+        windows = getattr(webview, "windows", None)
+        return windows[0] if windows else None
+
+    def win_close(self) -> None:
+        window = self._window()
+        if window is not None:
+            window.destroy()
+
+    def win_minimize(self) -> None:
+        window = self._window()
+        if window is not None:
+            window.minimize()
+
+    def win_zoom(self) -> None:
+        window = self._window()
+        if window is None:
+            return
+        if hasattr(window, "maximize") and hasattr(window, "restore"):
+            if self._zoomed:
+                window.restore()
+            else:
+                window.maximize()
+            self._zoomed = not self._zoomed
+        else:  # very old pywebview: fullscreen is the only zoom available
+            window.toggle_fullscreen()
+
+
 def _open_window(url: str) -> bool:
-    """Show the page in a native window; False when no webview backend works."""
+    """Show the page in a native window; False when no webview backend works.
+
+    The window is frameless (质感 1): no native title bar, the page's rail
+    carries the traffic-light controls and the drag region instead (see
+    app.html #winCtl and _WindowApi above). Dragging relies on the
+    pywebview-drag-region CSS class, so easy_drag stays off — the app is
+    full of text and controls that must not start a drag. If the fusion
+    ever misbehaves on a platform, this call is the single place to give
+    the native title bar back (drop frameless/js_api/easy_drag).
+    """
     try:
         import webview  # pywebview
     except ImportError:
         return False
     try:
-        webview.create_window(APP_NAME, url, width=1280, height=860, min_size=(900, 600))
+        webview.create_window(APP_NAME, url, width=1280, height=860,
+                              min_size=(900, 600), frameless=True,
+                              easy_drag=False, js_api=_WindowApi())
         webview.start()
         return True
     except Exception as exc:  # noqa: BLE001 - no GUI backend on this machine

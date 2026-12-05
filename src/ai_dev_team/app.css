@@ -542,6 +542,21 @@ textarea { min-height: 96px; resize: vertical; }
 .rail.mini #quit { align-self: center; padding: 4px; }
 .rail.mini .rail-toggle { align-self: center; }
 .rail-brand { font-size: var(--text-lg); font-weight: 700; padding: 2px 8px 10px; }
+/* Frameless main window (desktop shell): the native title bar is gone, so
+   the rail top carries the window controls in their own band above the
+   brand. The strip stays hidden in a plain browser; app.js reveals it
+   once the pywebview bridge is ready. Its empty area and the brand are
+   the window's drag region (pywebview-drag-region). */
+.win-ctl { display: flex; align-items: stretch; gap: 8px; min-height: 14px; padding: 0 8px; }
+.win-ctl[hidden] { display: none; }
+.wc-group { display: inline-flex; align-items: center; gap: 8px; }
+.wc { width: 12px; height: 12px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; flex: none; }
+.wc-close { background: var(--err); }
+.wc-min { background: var(--warn); }
+.wc-zoom { background: var(--ok); }
+.wc-drag { flex: 1; }
+.rail.mini .wc-group { gap: 5px; }
+.rail.mini .wc { width: 11px; height: 11px; }
 .rail-nav { flex-direction: column; align-items: stretch; }
 .rail-nav button { text-align: left; display: flex; align-items: center; gap: 8px; padding: 7px 10px; }
 .rail-flex { flex: 1; }

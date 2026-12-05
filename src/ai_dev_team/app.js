@@ -24,6 +24,19 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => showTab
 // standalone dashboard/settings pages point their 问题 item here.
 const initialView = new URLSearchParams(location.search).get("view");
 if (["board", "issues", "settings"].includes(initialView)) showTab(initialView);
+
+// ---------- frameless window controls (desktop shell only)
+// The main window is created frameless (see desktop.py); the traffic-light
+// strip in the rail stays hidden in a plain browser and is revealed once
+// the pywebview bridge reports ready.
+window.addEventListener("pywebviewready", () => {
+  const ctl = $("winCtl"), api = window.pywebview?.api;
+  if (!ctl || !api?.win_close) return;
+  ctl.hidden = false;
+  $("wcClose").onclick = () => api.win_close();
+  $("wcMin").onclick = () => api.win_minimize();
+  $("wcZoom").onclick = () => api.win_zoom();
+});
 function showTab(tab){
   document.title = ({run:"项目与运行", board:"看板", issues:"问题", settings:"模型设置"}[tab] || "") + " · AI Dev Team";
   document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on", x.dataset.tab===tab));

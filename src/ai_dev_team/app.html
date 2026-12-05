@@ -12,7 +12,15 @@
 <body>
 <div class="shell">
 <aside class="rail" id="rail">
-  <div class="rail-brand">AI Dev Team</div>
+  <div class="win-ctl" id="winCtl" hidden>
+    <span class="wc-group">
+      <button class="wc wc-close" id="wcClose" type="button" title="关闭" aria-label="关闭窗口"></button>
+      <button class="wc wc-min" id="wcMin" type="button" title="最小化" aria-label="最小化窗口"></button>
+      <button class="wc wc-zoom" id="wcZoom" type="button" title="缩放" aria-label="缩放窗口"></button>
+    </span>
+    <span class="wc-drag pywebview-drag-region"></span>
+  </div>
+  <div class="rail-brand pywebview-drag-region">AI Dev Team</div>
   <nav class="tabs rail-nav" aria-label="主导航">
     <button data-tab="run" class="on" title="项目与运行"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/></svg></span><span class="lbl">项目与运行</span></button>
     <button data-tab="board" title="看板"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></svg></span><span class="lbl">看板</span></button>
