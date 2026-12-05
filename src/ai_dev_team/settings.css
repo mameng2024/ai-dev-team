@@ -39,7 +39,9 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 14px; }
 .compare-card tr.click { cursor: pointer; }
 .compare-card tr.click:hover td { background: var(--surface-2); }
 
-.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+/* grid-auto-rows: 1fr makes every row as tall as the tallest row, so
+   agent cards line up across rows too, not just within a row (v10.9). */
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; grid-auto-rows: 1fr; }
 .grid > .card { margin-bottom: 0; }
 @media (max-width: 919px) { .grid { grid-template-columns: 1fr; } }
 @media (min-width: 920px) {
