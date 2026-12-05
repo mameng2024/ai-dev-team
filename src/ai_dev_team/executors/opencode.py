@@ -15,6 +15,7 @@ once, so older/newer versions only get the flags they support.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import signal
@@ -24,7 +25,50 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..contract_verifier import function_names
 from ..domain import ExecutionResult, TaskSpec
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # colour codes from opencode
+
+
+def _descendants(pid: int) -> list[int]:
+    """Every live descendant of ``pid``, deepest last. Best effort via `ps`."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True,
+                             text=True, check=False, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children: dict[int, list[int]] = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found: list[int] = []
+    frontier = [pid]
+    while frontier:
+        frontier = [c for p in frontier for c in children.get(p, ())]
+        found.extend(frontier)
+    return found
+
+
+def _kill_pid(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+async def _drain(proc: asyncio.subprocess.Process,
+                 grace: float = 5.0) -> tuple[bytes, bytes]:
+    """Collect what a killed worker wrote, without waiting for EOF forever.
+
+    A descendant that survived SIGKILL can still hold the inherited pipe open, which
+    would block ``communicate()`` indefinitely and stall the scheduler for hours.
+    """
+    try:
+        return await asyncio.wait_for(proc.communicate(), grace)
+    except TimeoutError:  # leaked pipe: drop partial output instead of stalling
+        return b"", b""
 
 
 @dataclass
@@ -56,22 +100,136 @@ def probe(binary: str = "opencode", timeout: int = 20) -> OpenCodeCapabilities:
     return caps
 
 
-def build_prompt(task: TaskSpec, rework_notes: list[str] | None) -> str:
+def _parse_events(raw: str):
+    """Full parse: (text, input, output, errors, cache_read, cache_write).
+
+    Token counts are None when no step reported usage, so callers can tell
+    "unmetered" apart from a real zero. input still includes the cache parts
+    (the historical totals definition); cache_read/cache_write expose the
+    split (P1).
+    """
+    texts: list[str] = []
+    errors: list[str] = []
+    in_tok = out_tok = cache_read = cache_write = 0
+    seen_usage = False
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        part = ev.get("part") or {}
+        if ev.get("type") == "text" and part.get("text"):
+            texts.append(part["text"])
+        elif ev.get("type") == "step_finish":
+            tok = part.get("tokens") or {}
+            if tok:
+                seen_usage = True
+                cache = tok.get("cache") or {}
+                cache_read += int(cache.get("read") or 0)
+                cache_write += int(cache.get("write") or 0)
+                in_tok += int(tok.get("input") or 0) + int(cache.get("read") or 0) \
+                    + int(cache.get("write") or 0)
+                out_tok += int(tok.get("output") or 0) + int(tok.get("reasoning") or 0)
+        elif ev.get("type") == "error":
+            err = ev.get("error") or {}
+            msg = (err.get("data") or {}).get("message") or err.get("name") or "opencode error"
+            errors.append(str(msg))
+    if not texts and not seen_usage and not errors:
+        return raw, None, None, [], None, None
+    return "\n".join(texts), (in_tok if seen_usage else None), \
+        (out_tok if seen_usage else None), errors, \
+        (cache_read if seen_usage else None), (cache_write if seen_usage else None)
+
+
+def parse_json_output(raw: str) -> tuple[str, int | None, int | None, list[str]]:
+    """Rebuild the transcript and usage from `opencode run --format json` output.
+
+    Events are JSONL: ``text`` parts carry the agent's narration, ``step_finish``
+    parts carry per-step ``tokens`` ({input, output, reasoning, cache{read,write}})
+    and ``error`` events carry failures.  Returns (text, input_tokens,
+    output_tokens, errors); the token counts are None when no step reported
+    usage, so callers can tell "unmetered" apart from a real zero.
+    """
+    text, in_tok, out_tok, errors, _, _ = _parse_events(raw)
+    return text, in_tok, out_tok, errors
+
+
+def _existing_inventory(workspace: Path | None, files: list[str]) -> str:
+    """List functions already in the task's files, so the developer preserves them."""
+    if workspace is None:
+        return ""
+    rows: list[str] = []
+    for path in files:
+        if not path.endswith(".py"):
+            continue
+        target = workspace / path
+        try:
+            names = function_names(target.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        if names:
+            rows.append(f"- {path}: {', '.join(names)}")
+    if not rows:
+        return ""
+    return (
+        "Existing functions in the allowed files. The contract compares them by AST: "
+        "do not modify, rename, reformat or remove them; add only the missing functions.\n"
+        + "\n".join(rows) + "\n\n"
+    )
+
+
+def build_prompt(task: TaskSpec, rework_notes: list[str] | None,
+                 workspace: Path | None = None) -> str:
     criteria = "\n".join(f"- {item}" for item in task.acceptance_criteria)
     fixes = ""
     if rework_notes:
         fixes = ("Required fixes from earlier attempts (tests, Reviewer or merge). The latest "
                  "attempt is last; all must be resolved:\n"
                  + "\n".join(f"- {n}" for n in rework_notes) + "\n\n")
+    owned = list(task.owned_files) or list(task.contract_refs)
+    existing = _existing_inventory(workspace, owned)
+    if owned:
+        scope = (
+            "Allowed files for this task (the contract rejects every other path):\n"
+            + "\n".join(f"- {path}" for path in owned)
+            + "\n\nModify ONLY those files. Do not create a second test file with another name. "
+            "Update tests only when a test file is listed above; otherwise run the existing "
+            "tests and leave new tests to the task that owns them.\n\n"
+        )
+        tests_rule = "Never delete or weaken existing tests. "
+    else:
+        scope = ""
+        tests_rule = ("Add or update tests that prove each acceptance criterion; never delete "
+                      "or weaken existing tests. ")
     return (
         "You are a software development worker. Implement only this task.\n"
         f"Task ID: {task.id}\nTitle: {task.title}\n\n{task.description}\n\n"
-        f"Acceptance criteria:\n{criteria}\n\n{fixes}"
+        f"Acceptance criteria:\n{criteria}\n\n{fixes}{existing}{scope}"
+        "Before writing, inspect every allowed file that already exists and list which "
+        "required symbols are already present. Do not rewrite those functions. "
+        "You MUST use the edit/write tools to change the files in this workspace. "
+        "The orchestrator checks git diff after you finish: a reply that only describes "
+        "or plans changes is rejected as an empty diff. Do not stop until the code and "
+        "any allowed tests are written.\n\n"
         "Rules: work only inside the current directory. Respect the existing architecture. "
-        "Add or update tests that prove each acceptance criterion; never delete or weaken "
-        "existing tests. Do not read secrets. Do not commit, merge, push, rebase or switch "
-        "branches (the orchestrator does that). Run the relevant tests before finishing. "
-        "End with a short summary of changed files, tests and remaining risks."
+        "If a required function already exists, keep it unchanged and add only what is missing. "
+        f"{tests_rule}Do not read secrets. Do not commit, merge, push, rebase or switch "
+        "branches (the orchestrator does that). "
+        "Run ONLY the tests relevant to this task before finishing — never the whole suite. "
+        "Pick them from the files this task owns: a test file in the allowed list, or the test "
+        "file(s) covering the modules you changed. Examples:\n"
+        "- one test file: `python -m pytest -q tests/test_ui_smoke.py`\n"
+        "- several related files: `python -m pytest -q tests/test_flow.py tests/test_ui_smoke.py`\n"
+        "The orchestrator runs its own gate and a full regression at integration time, so "
+        "running the entire suite here only wastes the task's time budget. "
+        "This workspace has no separate virtualenv: run tests with the `python`/`pytest` "
+        "already on PATH. Do NOT run `uv sync`, `uv run`, `pip install` or create a `.venv` "
+        "here; that would rebuild a large environment inside this worktree and time out the task. "
+        "End with a short summary of changed files, the exact commands you ran and their "
+        "results, and remaining risks."
     )
 
 
@@ -100,23 +258,37 @@ class OpenCodeExecutor:
             cmd += ["--model", self.model_map.get(model, model)]
         if caps.has("--standalone"):
             cmd.append("--standalone")
+        # The CLI may default to a read-only/plan agent.  Be explicit: the Developer
+        # must run the build agent that can edit files.
+        if caps.has("--agent"):
+            cmd += ["--agent", "build"]
         if self.auto_approve and caps.has("--auto"):
             cmd.append("--auto")
         if caps.has("--archived"):
             cmd.append("--archived")
+        if caps.has("--format"):
+            # JSON events carry per-step token usage; without them a Developer
+            # call is unmetered and its cost silently missing from every total.
+            cmd += ["--format", "json"]
         if caps.has("--dir"):                  # older CLIs
             cmd += ["--dir", str(workspace)]
         cmd.append(prompt)
         return cmd
+    def prepare_prompt(self, task: TaskSpec, rework_notes: list[str] | None = None,
+                       workspace: Path | None = None) -> str:
+        return build_prompt(task, rework_notes, workspace)
 
     async def execute(self, task: TaskSpec, workspace: Path, model: str, worker_id: str,
-                      timeout: int | None = None,
-                      rework_notes: list[str] | None = None) -> ExecutionResult:
+                      timeout: int | None = None, rework_notes: list[str] | None = None,
+                      prompt: str | None = None) -> ExecutionResult:
         execution_id = str(uuid.uuid4())
         started = datetime.now(UTC)
-        cmd = await asyncio.to_thread(self.command, model, build_prompt(task, rework_notes),
-                                      workspace)
-        env = {**os.environ, **self.extra_env}
+        prompt = prompt if prompt is not None else self.prepare_prompt(task, rework_notes, workspace)
+        cmd = await asyncio.to_thread(self.command, model, prompt, workspace)
+        # cwd= alone does not update the inherited PWD.  OpenCode can resolve its
+        # project root from PWD, which would make it edit the main checkout instead
+        # of this task's worktree.  Pin PWD to the worktree explicitly.
+        env = {**os.environ, **self.extra_env, "PWD": str(workspace)}
         proc = await asyncio.create_subprocess_exec(
             *cmd, cwd=str(workspace), env=env, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -129,21 +301,37 @@ class OpenCodeExecutor:
         except TimeoutError:
             timed_out = True
             self._kill_group(proc)
-            stdout_b, stderr_b = await proc.communicate()
+            stdout_b, stderr_b = await _drain(proc)
         except asyncio.CancelledError:
             self._kill_group(proc)
             raise
         finally:
             self._processes.pop(execution_id, None)
+        raw_out = ANSI.sub("", stdout_b.decode("utf-8", errors="replace"))
+        raw_err = ANSI.sub("", stderr_b.decode("utf-8", errors="replace"))
+        in_tok = out_tok = cache_read = cache_write = None
+        caps = self.caps
+        if caps is not None and caps.has("--format"):
+            raw_out, in_tok, out_tok, json_errors, cache_read, cache_write = \
+                _parse_events(raw_out)
+            if json_errors:
+                raw_err = (raw_err + "\n" + "\n".join(json_errors)).strip()
         return ExecutionResult(
             execution_id=execution_id, task_id=task.id, worker_id=worker_id,
             exit_code=proc.returncode if proc.returncode is not None else -9,
-            stdout=stdout_b.decode("utf-8", errors="replace")[-20000:],
-            stderr=stderr_b.decode("utf-8", errors="replace")[-20000:],
-            started_at=started, finished_at=datetime.now(UTC), timed_out=timed_out)
+            stdout=raw_out[-200000:], stderr=raw_err[-200000:], prompt=prompt,
+            started_at=started, finished_at=datetime.now(UTC), timed_out=timed_out,
+            input_tokens=in_tok, output_tokens=out_tok,
+            cache_read_tokens=cache_read, cache_write_tokens=cache_write)
 
     @staticmethod
     def _kill_group(proc: asyncio.subprocess.Process) -> None:
+        # `opencode serve --stdio` calls setsid() and leaves this process group while
+        # still holding the inherited stdout/stderr pipes, so killpg alone leaves it
+        # alive and any later read of those pipes never sees EOF. Collect the tree
+        # first (while it is still attached), then the group.
+        for pid in _descendants(proc.pid):
+            _kill_pid(pid)
         if proc.returncode is None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)

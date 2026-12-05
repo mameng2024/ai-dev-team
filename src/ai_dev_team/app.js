@@ -1,0 +1,1887 @@
+const TOKEN = new URLSearchParams(location.search).get("token");
+const H = {"X-Token": TOKEN, "Content-Type": "application/json"};
+const $ = id => document.getElementById(id);
+const L = (kind,key)=>AIDT.label(kind,key);
+const STATUS = AIDT.words.status, JOBST = AIDT.words.job;
+const finishedSeen = new Set();
+let ov = {projects:[], problems:[]}, current = localStorage.getItem("aidt.project") || "", jobId = null, since = 0, jobsCache = [];
+
+function el(tag, attrs={}, ...kids){ const e=document.createElement(tag);
+  for (const [k,v] of Object.entries(attrs)) { if(k==="class") e.className=v; else if(k.startsWith("on")) e[k]=v; else if(v!=null) e.setAttribute(k,v); }
+  for (const k of kids.flat()) e.append(k?.nodeType ? k : document.createTextNode(k ?? "")); return e; }
+function toast(msg){ const t=$("toast"); t.textContent=msg; t.style.display="block"; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display="none",4000); }
+function lockBadge(){ return el("span",{class:"lock-badge"},"需先完成 ①"); }
+async function api(path, body){
+  const r = await fetch(path, body===undefined ? {headers:H} : {method:"POST", headers:H, body:JSON.stringify(body)});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok) throw Object.assign(new Error(d.error || ("HTTP "+r.status)), {status:r.status, data:d});
+  return d;
+}
+
+// ---------- tabs
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+// Deep link: /?view=board|issues|settings opens that view directly — the
+// standalone dashboard/settings pages point their 问题 item here.
+const initialView = new URLSearchParams(location.search).get("view");
+if (["board", "issues", "settings"].includes(initialView)) showTab(initialView);
+
+// ---------- desktop shell marker (macOS)
+// The macOS window keeps its native traffic lights; desktop.py fuses
+// them over the rail's reserved top strip (.rail-topspace in app.css).
+// The strip renders only inside that shell, so mark the body once the
+// pywebview bridge reports ready — a plain browser never gets the class.
+window.addEventListener("pywebviewready", () => {
+  if (window.pywebview?.platform === "cocoa") document.body.classList.add("mac-app");
+});
+function showTab(tab){
+  document.title = ({run:"项目与运行", board:"看板", issues:"问题", settings:"模型设置"}[tab] || "") + " · AI Dev Team";
+  document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on", x.dataset.tab===tab));
+  $("runView").classList.toggle("on", tab==="run");
+  $("issuesView").classList.toggle("on", tab==="issues");
+  if(tab==="issues") renderIssues();
+  $("boardView").classList.toggle("on", tab==="board");
+  $("settingsView").classList.toggle("on", tab==="settings");
+  const q = "token="+encodeURIComponent(TOKEN)+"&embed=1";
+  if(tab==="board"){
+    if(!$("boardFrame").src) $("boardFrame").src = "/dashboard?"+q+(current?"&project="+encodeURIComponent(current):"");
+    else syncBoardProject();
+  }
+  if(tab==="settings"){
+    if(!$("settingsFrame").src) $("settingsFrame").src = "/settings?"+q;
+    else $("settingsFrame").contentWindow?.postMessage({type:"aidt-change"}, location.origin);
+  }
+  if(tab==="run"){ refresh(); pollFlow(); }
+}
+
+// ---------- command palette (Cmd/Ctrl+K)
+function gotoSetting(hash){
+  const f=$("settingsFrame"), q="token="+encodeURIComponent(TOKEN)+"&embed=1";
+  const fresh=!f.src;
+  if(fresh) f.src="/settings?"+q+hash;
+  showTab("settings");
+  if(!fresh) setTimeout(()=>f.contentWindow?.postMessage({type:"aidt-nav",hash},location.origin),80);
+}
+let issueScope = localStorage.getItem("aidt.issueScope") || "current";
+const issueTasksCache = new Map();
+async function fetchIssueTasks(pid){
+  const hit = issueTasksCache.get(pid);
+  if(hit && Date.now() - hit.at < 20000) return hit.tasks;
+  let tasks = [];
+  try {
+    const r = await fetch("/api/dashboard?project=" + encodeURIComponent(pid),
+                          {headers: {"X-Token": TOKEN}});
+    const d = await r.json();
+    tasks = d.tasks || [];
+  } catch(e){ tasks = []; }
+  issueTasksCache.set(pid, {at: Date.now(), tasks});
+  return tasks;
+}
+function readiness(tasks){
+  // (ok, text) lines + blockers, from board task rows (R3 checklist).
+  const lines = [], blockers = [];
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  const total = tasks.length;
+  const done = tasks.filter(t => t.status === "COMPLETED");
+  // Verification tasks (run the tests, confirm no breakage) finish with no
+  // diff, no merge and no review by design. Counting them as unmerged or
+  // unreviewed would block approval of every plan that ends with one.
+  const noCode = t => t.status === "COMPLETED" && !t.merge_sha && !t.diff;
+  const code = tasks.filter(t => !noCode(t));
+  lines.push([done.length === total && total > 0, `任务完成 ${done.length}/${total}`]);
+  if(done.length < total) blockers.push(`还有 ${total - done.length} 个任务未完成`);
+  const merged = code.filter(t => t.merge_sha);
+  if(!code.length) lines.push([true, "无代码任务需要合并"]);
+  else {
+    lines.push([merged.length === code.length, `已合并 ${merged.length}/${code.length}`]);
+    if(merged.length < code.length) blockers.push(`还有 ${code.length - merged.length} 个任务未合并`);
+  }
+  let worst = null, unreviewed = 0;
+  for(const t of code){
+    const rv = (t.last_review || "").trim();
+    if(!rv){ unreviewed++; continue; }
+    const m = rv.match(/(\d+)/);
+    if(rv.startsWith("PASS") && m) worst = worst == null ? +m[1] : Math.min(worst, +m[1]);
+    else if(!rv.startsWith("PASS")) blockers.push(`${t.id.split(":").pop()} 审核未通过（${rv}）`);
+  }
+  if(!code.length) lines.push([true, "无代码任务需要审核"]);
+  else {
+    lines.push([unreviewed === 0,
+      unreviewed ? `${unreviewed} 个任务尚无审核记录` : `审核全部通过${worst != null ? "，最低分 " + worst : ""}`]);
+    if(unreviewed) blockers.push(`${unreviewed} 个任务尚无审核记录`);
+  }
+  const depWait = [];
+  for(const t of tasks){
+    if(t.status === "COMPLETED") continue;
+    for(const dep of (t.depends_on || "").split(",").map(x => x.trim()).filter(Boolean)){
+      const dt = byId.get(dep);
+      if(dt && !dt.merge_sha && !noCode(dt))
+        depWait.push(`${t.id.split(":").pop()} 等 ${dep.split(":").pop()} 合并`);
+    }
+  }
+  if(depWait.length){ lines.push([false, "依赖未就绪：" + depWait.join("；")]);
+    blockers.push(...depWait); }
+  else lines.push([true, "依赖全部就绪"]);
+  return {lines, blockers};
+}
+function renderIssues(){
+  const box = $("issuesWrap"); if(!box) return;
+  box.innerHTML = "";
+  const jump = pid => { if(pid !== current){ current = pid;
+      localStorage.setItem("aidt.project", pid); renderAll(true); syncBoardProject(); } showTab("run"); };
+  const inScope = pid => issueScope === "all" || pid === current;
+  const head = el("div",{class:"row issues-head"},
+    el("h2",{class:"page-title"},"问题"),
+    el("span",{style:"flex:1"}),
+    el("div",{class:"seg"},
+      el("button",{class: issueScope === "current" ? "on" : "",
+        onclick:()=>{ issueScope = "current"; localStorage.setItem("aidt.issueScope","current"); renderIssues(); }},"当前项目"),
+      el("button",{class: issueScope === "all" ? "on" : "",
+        onclick:()=>{ issueScope = "all"; localStorage.setItem("aidt.issueScope","all"); renderIssues(); }},"全部项目")));
+  box.append(head);
+  // ---- approval queue ----
+  const pendP = (ov.projects || []).filter(p => { const a = p.acceptance || {};
+    return ((a.status === "AWAITING_HUMAN" || a.status === "GAPS") && !a.stale)
+        || a.status === "NEEDS_MANAGER_CHECK"; });
+  const queue = pendP.filter(p => inScope(p.id));
+  const otherN = pendP.length - queue.length;
+  let qCount = queue.length + ((draftState && inScope(current)) ? 1 : 0);
+  const sec1 = el("div",{class:"card"}, el("h3",{},`待你处理（${qCount}）`));
+  if(draftState && inScope(current)){
+    sec1.append(el("div",{class:"row"}, el("span",{},(ov.projects.find(p=>p.id===current)||{}).name || current),
+      el("span",{class:"hint"},"计划草稿待你批准"),
+      el("span",{style:"flex:1"}),
+      el("button",{class:"btn btn-sm primary",onclick:()=>{ showTab("run");
+        setTimeout(()=>document.querySelector(".draft-card")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); }},"去批准")));
+  }
+  for(const p of queue){
+    const a = p.acceptance || {};
+    const detail = el("div",{class:"queue-detail", hidden:""});
+    const item = el("div",{class:"queue-item"});
+    const actLabel = a.status === "NEEDS_MANAGER_CHECK" ? "查看并启动验收"
+      : a.status === "GAPS" ? "查看验收缺口" : "查看验收";
+    item.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
+      el("span",{class:"hint"}, a.status === "GAPS" ? "验收发现缺口"
+        : a.status === "NEEDS_MANAGER_CHECK" ? "Manager 验收待进行" : "等你人工验收"),
+      el("span",{style:"flex:1"}),
+      el("button",{class:"btn btn-sm primary",onclick:async e=>{
+        const open = detail.hidden;
+        detail.hidden = !open; e.target.textContent = open ? "收起" : actLabel;
+        if(open && !detail.dataset.built){
+          detail.dataset.built = "1";
+          detail.append(el("div",{class:"hint"},"正在读取任务数据…"));
+          const tasks = await fetchIssueTasks(p.id);
+          detail.innerHTML = "";
+          if(tasks.length){
+            const {lines, blockers} = readiness(tasks);
+            const list = el("div",{class:"ready-list"});
+            for(const [ok, txt] of lines)
+              list.append(el("div",{class:"ready-line"}, el("span",{class: ok ? "c-ok" : "c-warn"}, ok ? "✓" : "○"), txt));
+            detail.append(list);
+            if(blockers.length)
+              detail.append(el("div",{class:"hint",style:"color:var(--warn)"},"未就绪：" + blockers.join("；")));
+            const card = acceptanceCard(p, busy(), true);
+            if(blockers.length){
+              const btn = [...card.querySelectorAll("button")].find(b => b.textContent.includes("验收通过"));
+              if(btn){ btn.disabled = true; btn.title = "未就绪：" + blockers[0]; }
+            }
+            detail.append(card);
+          } else {
+            detail.append(el("div",{class:"empty"},"读不到该项目的任务数据。"));
+            detail.append(acceptanceCard(p, busy(), true));
+          }
+        }}}, actLabel)));
+    item.append(detail);
+    sec1.append(item);
+  }
+  if(!qCount) sec1.append(el("div",{class:"empty"},"没有等你处理的事。"));
+  if(otherN > 0) sec1.append(el("div",{class:"hint"},`另有 ${otherN} 个项目也在等你处理，切到「全部项目」查看。`));
+  box.append(sec1);
+  // ---- blocked / failed ----
+  const blockedP = (ov.projects || []).filter(p => { const c = p.counts || {};
+    return (c.BLOCKED || 0) + (c.FAILED || 0) > 0; }).filter(p => inScope(p.id));
+  const sec2 = el("div",{class:"card"+(blockedP.length ? "" : " card-slim")},
+    el("h3",{},`阻塞 / 失败（${blockedP.length} 个项目）`));
+  if(blockedP.length) for(const p of blockedP){ const c = p.counts || {};
+    sec2.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
+      el("span",{class:"hint"}, `阻塞 ${c.BLOCKED || 0} · 失败 ${c.FAILED || 0}`),
+      el("span",{style:"flex:1"}),
+      el("button",{class:"btn btn-sm",onclick:()=>jump(p.id)},"去查看")));
+    if(p.id === current){
+      const holder = el("div",{class:"queue-detail"});
+      holder.append(el("div",{class:"hint"},"正在读取阻塞任务…"));
+      sec2.append(holder);
+      fetchIssueTasks(p.id).then(tasks => {
+        holder.innerHTML = "";
+        const bad = tasks.filter(t => t.status === "BLOCKED" || t.status === "FAILED");
+        const byId = new Map(tasks.map(t => [t.id, t]));
+        for(const t of tasks){
+          if(t.status === "COMPLETED" || bad.includes(t)) continue;
+          const unmet = (t.depends_on || "").split(",").map(x => x.trim()).filter(Boolean)
+            .filter(dep => { const dt = byId.get(dep); return dt && !dt.merge_sha; });
+          if(unmet.length) bad.push({...t, _depWait: unmet});
+        }
+        if(!bad.length){ holder.append(el("div",{class:"empty"},"没有具体的阻塞任务（计数可能来自已结束的运行）。")); return; }
+        for(const t of bad)
+          holder.append(el("div",{class:"row"},
+            el("span",{class:"mono"}, t.id.split(":").pop()),
+            el("span",{}, t.title || ""),
+            el("span",{class:"hint"}, t._depWait ? "等依赖合并：" + t._depWait.map(x=>x.split(":").pop()).join(", ")
+              : (t.last_error || t.status).slice(0, 90)),
+            el("span",{style:"flex:1"}),
+            el("button",{class:"btn btn-sm",onclick:()=>openTaskOnBoard(t.id)},"在看板查看")));
+      });
+    } }
+  else sec2.append(el("span",{class:"hint"},"没有阻塞或失败的任务。"));
+  box.append(sec2);
+  // ---- errors, scoped ----
+  const projKeys = new Set();
+  for(const p of ov.projects || []){ projKeys.add(p.id); if(p.name) projKeys.add(p.name); }
+  const curName = (ov.projects.find(p=>p.id===current) || {}).name;
+  const rows = lastErrRows.filter(r => issueScope === "all" || !r.proj
+    || r.proj === current || r.proj === curName || !projKeys.has(r.proj));
+  const sec3 = el("div",{class:"card"}, el("h3",{},"最近错误与警告"));
+  if(rows.length){ const list = el("div",{class:"col err-list err-list-full"});
+    renderErrGroups(rows, list, {openFirst: false});
+    sec3.append(list); }
+  else sec3.append(el("div",{class:"empty"},"目前没有错误或警告记录，有新的会显示在这里。"));
+  box.append(sec3);
+}
+document.addEventListener("keydown", e => {
+  if((e.metaKey || e.ctrlKey) && e.key === ","){ e.preventDefault(); showTab("settings"); }
+});
+function cmdkItems(){
+  const items=[];
+  const view=(tab,ttl,kw)=>items.push({cat:"视图",ttl,kw,run:()=>showTab(tab)});
+  view("run","项目与运行","run yunxing 运行 总览");
+  view("board","看板","board kanban 看板 任务");
+  view("issues","问题 · 待你处理","issues wenti 问题 待处理 验收 队列");
+  view("settings","模型设置","settings shezhi 设置 模型");
+  const secs=[["#checkbox","设置 · 检查结果","checks jiancha 检查"],
+    ["#sec-agents","设置 · Agent 模型","agents model 模型 角色"],
+    ["#sec-routing","设置 · 复杂度路由","routing 复杂度 路由"],
+    ["#sec-executors","设置 · 执行器","executors opencode omp 执行器"],
+    ["#sec-providers","设置 · 厂商与 API Key","providers key 厂商 密钥"],
+    ["#sec-defaults","设置 · 运行参数","defaults 参数"],
+    ["#sec-history","设置 · 历史数据","history 历史 清理"]];
+  for(const [hash,ttl,kw] of secs) items.push({cat:"设置",ttl,kw,run:()=>gotoSetting(hash)});
+  for(const p of ov.projects||[]) items.push({cat:"项目",ttl:p.name||p.id,kw:(p.id+" "+(p.repo_path||"")),run:()=>{
+    current=p.id; localStorage.setItem("aidt.project",p.id); renderAll(true); syncBoardProject(); showTab("run"); }});
+  if(typeof flowData!=="undefined" && flowData){
+    const busy=[];
+    for(const [r,info] of Object.entries(flowData.roles||{})) if(info.thinking) busy.push([r, info.task_title||"进行中"]);
+    for(const d of flowData.developers||[]) if(d.thinking) busy.push([d.id, d.task_title||"进行中"]);
+    for(const [who,ttl] of busy) items.push({cat:"任务",ttl:`${who}：${ttl}`,kw:"task running 任务 执行中",run:()=>showTab("run")});
+  }
+  items.push({cat:"动作",ttl:"刷新数据",kw:"refresh shuaxin 刷新",run:()=>{ refresh(); pollFlow(); }});
+  items.push({cat:"动作",ttl:"新建任务（去运行页填写需求）",kw:"new task plan 新建 任务 需求",run:()=>{ showTab("run"); setTimeout(()=>$("req")?.focus(),60); }});
+  return items;
+}
+const cmdkState={items:[],shown:[],idx:0};
+function cmdkRender(){
+  const q=$("cmdkInput").value.trim().toLowerCase();
+  const shown=cmdkState.items.filter(it=>!q || (it.ttl+" "+it.kw).toLowerCase().includes(q)).slice(0,14);
+  cmdkState.shown=shown; cmdkState.idx=Math.min(cmdkState.idx, Math.max(0,shown.length-1));
+  const list=$("cmdkList"); list.innerHTML="";
+  if(!shown.length){ list.append(el("div",{class:"cmdk-empty"},"没有匹配项")); return; }
+  shown.forEach((it,i)=>{
+    const row=el("div",{class:"cmdk-item"+(i===cmdkState.idx?" on":"")},
+      el("span",{class:"cat"},it.cat), el("span",{class:"ttl"},it.ttl));
+    row.addEventListener("mousemove",()=>{ if(cmdkState.idx!==i){ cmdkState.idx=i; cmdkRender(); } });
+    row.addEventListener("click",()=>cmdkRun(i));
+    list.append(row);
+  });
+}
+function cmdkRun(i){ const it=cmdkState.shown[i]; if(!it) return; cmdkClose(); it.run(); }
+function cmdkOpen(){
+  cmdkState.items=cmdkItems(); cmdkState.idx=0;
+  $("cmdk").hidden=false; $("cmdkInput").value=""; cmdkRender();
+  setTimeout(()=>$("cmdkInput").focus(),0);
+}
+function cmdkClose(){ $("cmdk").hidden=true; }
+$("cmdkBtn").onclick=cmdkOpen;
+$("cmdk").addEventListener("click",e=>{ if(e.target.id==="cmdk") cmdkClose(); });
+$("cmdkInput").addEventListener("input",()=>{ cmdkState.idx=0; cmdkRender(); });
+$("cmdkInput").addEventListener("keydown",e=>{
+  if(e.key==="ArrowDown"){ e.preventDefault(); cmdkState.idx=Math.min(cmdkState.idx+1, cmdkState.shown.length-1); cmdkRender(); }
+  else if(e.key==="ArrowUp"){ e.preventDefault(); cmdkState.idx=Math.max(cmdkState.idx-1,0); cmdkRender(); }
+  else if(e.key==="Enter"){ e.preventDefault(); cmdkRun(cmdkState.idx); }
+});
+document.addEventListener("keydown",e=>{
+  if((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==="k"){ e.preventDefault(); $("cmdk").hidden ? cmdkOpen() : cmdkClose(); }
+  else if(e.key==="Escape" && !$("cmdk").hidden) cmdkClose();
+});
+// ---------- project popover + add-project dialog
+if($("sbProjBtn")) $("sbProjBtn").onclick = e => { e.stopPropagation(); const p = $("projPop"), b = $("sbProjBtn"); if(!p) return;
+  if(p.hidden){ const r = b.getBoundingClientRect(); p.style.top = (r.bottom + 4) + "px"; p.style.left = r.left + "px"; p.hidden = false; }
+  else p.hidden = true; };
+document.addEventListener("click", e => { const p = $("projPop"); if(p && !p.hidden && !p.contains(e.target)) p.hidden = true; });
+if($("projMaskClose")) $("projMaskClose").onclick = () => { $("projMask").hidden = true; };
+if($("projMask")) $("projMask").addEventListener("click", e => { if(e.target.id === "projMask") $("projMask").hidden = true; });
+$("keysClose").onclick=()=>{ $("keysHelp").hidden=true; };
+$("keysHelp").addEventListener("click",e=>{ if(e.target.id==="keysHelp") $("keysHelp").hidden=true; });
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape" && !$("keysHelp").hidden){ $("keysHelp").hidden=true; return; }
+  const tag=(e.target.tagName||"").toLowerCase();
+  if(tag==="input"||tag==="textarea"||tag==="select"||e.target.isContentEditable) return;
+  if(e.metaKey||e.ctrlKey||e.altKey) return;
+  if(e.key==="1") showTab("run");
+  else if(e.key==="2") showTab("board");
+  else if(e.key==="3") showTab("issues");
+  else if(e.key==="4") showTab("settings");
+  else if(e.key==="?") $("keysHelp").hidden = !$("keysHelp").hidden;
+});
+
+// ---------- overview
+let lastOvAt = 0, netErrs = 0;
+function markNet(ok){
+  netErrs = ok ? 0 : netErrs + 1;
+  const b = $("connBanner");
+  if(b) b.hidden = netErrs < 2;
+}
+let ocCheckedAt = 0, ocMissing = 0;
+async function refreshOcMissing(){
+  const now = Date.now(); if(now - ocCheckedAt < 30000) return; ocCheckedAt = now;
+  try { const r = await api("/api/opencode-config");
+    ocMissing = (r.needed || []).filter(x => !x.present).length; } catch(e){ /* keep last known */ }
+}
+async function refresh(){
+  if(document.visibilityState==="hidden") return;   // don't spawn git just for a hidden tab
+  lastOvAt = Date.now();
+  try { ov = await api("/api/overview"); ovLoaded = true; markNet(true); } catch(e){ markNet(false); return; }
+  await refreshOcMissing();
+  const nProb = (ov.problems || []).length + ocMissing;
+  // The settings nav item carries a red dot while anything is missing, so
+  // the signal survives the rail being collapsed to an icon bar.
+  const sd = $("setDot"); if(sd) sd.hidden = !nProb;
+  if(!ov.projects.find(p=>p.id===current)) current = ov.projects[0]?.id || "";
+  renderAll();
+  loadDraft();
+  loadTimeline();
+}
+let tlSig = "", tlItems = [];
+function timelineText(it){
+  const p = it.payload || {}, title = it.task_title || it.task_id || "";
+  const st = s => STATUS[s] || s;
+  switch(it.event_type){
+    case "TASK_TRANSITION": return `任务「${title}」${st(p.from)} → ${st(p.to)}${p.reason ? "（"+p.reason+"）" : ""}`;
+    case "TASK_CREATED": return `新建任务「${title}」`;
+    case "PLAN_SAVED": return `计划已保存（${p.tasks ?? "?"} 个任务${p.cancelled?.length ? "，取消 "+p.cancelled.length+" 个旧任务" : ""}）`;
+    case "ACCEPTANCE_MANAGER": return `Manager 验收：${p.verdict || ""}`;
+    case "ACCEPTANCE_HUMAN": return `人工验收：${p.verdict === "APPROVED" ? "通过" : p.verdict === "REJECTED" ? "打回" : p.verdict || ""}`;
+    case "ACCEPTANCE_STARTED": return "整体验收开始";
+    case "ACCEPTANCE_ENDED": return "整体验收结束";
+    case "MANAGER_REPLAN": return `Manager 重新规划（${p.cause || "执行失败"}）`;
+    case "DEPENDENCY_BLOCKED": return `任务「${title}」的下游被阻塞（上游 ${st(p.upstream_status)}）`;
+    case "VERIFICATION_PASSED": return `任务「${title}」验证通过`;
+    case "PROJECT_CREATED": return "项目已创建";
+    default: return it.event_type;
+  }
+}
+// ----- timeline replay: scrub the activity feed, see task states at that moment
+let replayOn = false;
+function applyReplay(){
+  const bar = $("replayBar"); if(!bar) return;
+  const range = $("replayRange");
+  const chrono = [...tlItems].reverse();  // oldest first
+  const v = Math.min(Number(range.value), chrono.length - 1);
+  const states = {};
+  for(let i = 0; i <= v; i++){
+    const it = chrono[i];
+    if(it.event_type === "TASK_TRANSITION" && it.task_id)
+      states[it.task_id] = {title: it.task_title || it.task_id, to: it.payload?.to};
+    else if(it.event_type === "TASK_CREATED" && it.task_id)
+      states[it.task_id] = {title: it.task_title || it.task_id, to: "PENDING"};
+  }
+  $("replayTime").textContent = chrono[v] ? ("回放到 " + fmtMDHM(chrono[v].created_at || "")) : "";
+  const strip = $("replayStates"); strip.innerHTML = "";
+  const entries = Object.entries(states);
+  if(!entries.length) strip.append(el("span",{class:"hint"},"这个时刻还没有任务状态变化"));
+  for(const [, s] of entries)
+    strip.append(el("span",{class:"replay-state"}, `${s.title}：${STATUS[s.to] || s.to || ""}`));
+  const rows = $("timeline")?.querySelectorAll(".tl-row") || [];
+  rows.forEach((row, j)=>{ const inc = (tlItems.length - 1 - j) <= v;
+    row.classList.toggle("tl-on", replayOn && inc);
+    row.classList.toggle("tl-off", replayOn && !inc); });
+}
+function setReplay(on){
+  replayOn = on;
+  const bar = $("replayBar"); if(!bar) return;
+  bar.hidden = !on;
+  if(on){
+    const range = $("replayRange");
+    range.max = String(Math.max(tlItems.length - 1, 0));
+    range.value = range.max;
+    applyReplay();
+  } else {
+    for(const row of $("timeline")?.querySelectorAll(".tl-row") || [])
+      row.classList.remove("tl-on", "tl-off");
+  }
+}
+$("replayBtn")?.addEventListener("click", ()=>{
+  if(tlItems.length < 2){ toast("活动记录太少，还不能回放"); return; }
+  // Jump to the activity tab so the highlighted feed is visible.
+  document.querySelector('.records-tabs button[data-rtab="activity"]')?.click();
+  setReplay(true);
+});
+$("replayExit")?.addEventListener("click", ()=>setReplay(false));
+$("replayRange")?.addEventListener("input", applyReplay);
+let replayDragging = false;
+$("replayRange")?.addEventListener("pointerdown", ()=>{ replayDragging = true; });
+window.addEventListener("pointerup", ()=>{ replayDragging = false; });
+
+async function loadTimeline(){
+  const box = $("timeline"); if(!box || !current) return;
+  try {
+    const r = await api("/api/timeline?project="+encodeURIComponent(current));
+    const sig = JSON.stringify((r.items||[]).map(i=>i.id));
+    if(sig === tlSig) return;
+    tlSig = sig;
+    tlItems = r.items || [];
+    box.innerHTML = "";
+    if(!r.items?.length){ box.append(el("div",{class:"hint"},"还没有活动记录。")); return; }
+    for(const it of r.items){
+      const row = el("div",{class:"tl-row"+(it.task_id?" click":"")},
+        el("span",{class:"tl-dot"}),
+        el("span",{class:"tl-time"}, fmtMDHM(it.created_at || "")),
+        el("span",{class:"tl-text"}, timelineText(it)));
+      if(it.task_id) row.onclick = () => openTaskOnBoard(it.task_id);
+      box.append(row);
+    }
+    if(replayOn && !replayDragging) applyReplay();
+  } catch(e){ /* timeline is optional chrome */ }
+}
+let draftState = null, draftSig = "", draftEdits = {}, draftRemoved = new Set();
+async function loadDraft(){
+  if(!current) { draftState = null; return; }
+  try {
+    const r = await api("/api/plan/draft?project="+encodeURIComponent(current));
+    const sig = JSON.stringify(r.draft);
+    if(sig === draftSig) return;
+    draftSig = sig; draftState = r.draft;
+    draftEdits = {}; draftRemoved = new Set();
+    renderAll(true);
+  } catch(e){ /* draft panel is optional chrome */ }
+}
+let lastKey = "";
+function saveOpenDetails(root){
+  return new Set([...root.querySelectorAll("details[data-det-key][open]")].map(d=>d.dataset.detKey));
+}
+function restoreOpenDetails(root, open){
+  if(!open.size) return;
+  for(const d of root.querySelectorAll("details[data-det-key]")) if(open.has(d.dataset.detKey)) d.open = true;
+}
+function renderAll(force){
+  const key = JSON.stringify([ov, current, jobsCache.filter(j=>j.status==="running").map(j=>j.id)]);
+  if(!force && key===lastKey) return;
+  const active = document.activeElement?.id;
+  renderProjects();
+  if(!force && (active==="req" || active==="accnote" || active==="flowaccnote"
+      || document.activeElement?.classList?.contains("draft-title"))) return;
+  lastKey = key;
+  const scroller = $("detail")?.closest(".mid");
+  const keepScroll = (!force && scroller) ? scroller.scrollTop : null;
+  renderDetail();
+  renderFlowAcc();
+  if(keepScroll !== null && scroller) scroller.scrollTop = keepScroll;
+}
+let ovLoaded = false;
+/* Project switching: the status bar shows the current project name; clicking
+   it opens a popover listing all projects, with 添加项目 as the last row. */
+function renderProjects(){
+  const btn = $("sbProjBtn"), pop = $("projPop");
+  const cur = (ov.projects || []).find(x=>x.id===current);
+  if(btn) btn.textContent = ov.projects.length ? (cur ? (cur.name || cur.id) : "未选择项目") : "还没有项目";
+  if(!pop) return;
+  pop.innerHTML = "";
+  for(const p of ov.projects){
+    const item = el("button",{class:"pp-item"+(p.id===current?" on":"")},
+      el("b",{}, (p.id===current ? "✓ " : "") + (p.name || p.id)),
+      el("span",{class:"pp-path",title:p.repo_path||""}, p.repo_path || ""));
+    item.onclick = () => { pop.hidden = true;
+      if(p.id !== current){ current = p.id; localStorage.setItem("aidt.project", current);
+        $("req") && ($("req").id = "req-old"); renderAll(true); syncBoardProject(); } };
+    pop.append(item);
+  }
+  const add = el("button",{class:"pp-item pp-add"},"＋ 添加项目");
+  add.onclick = () => { pop.hidden = true; if($("projMask")) $("projMask").hidden = false; };
+  pop.append(add);
+}
+function busy(kind){ return jobsCache.some(j=>j.status==="running" && j.project===current && (!kind || j.kind===kind)); }
+async function approveDraft(andRun){
+  const d = draftState; if(!d) return;
+  const tasks = d.tasks.filter(t=>!draftRemoved.has(t.id))
+    .map(t=>({id:t.id, title:(draftEdits[t.id] ?? t.title)}));
+  try {
+    const r = await api("/api/plan/approve",{project:current, tasks});
+    toast(`已批准计划，保存 ${r.saved} 个任务`);
+    draftState = null; draftSig = ""; draftEdits = {}; draftRemoved = new Set();
+    refresh();
+    if(andRun) start("run",{project:current, mode:"opencode"});
+  } catch(e){ toast("批准失败："+e.message); }
+}
+async function discardDraft(){
+  try { await api("/api/plan/discard",{project:current});
+    draftState = null; draftSig = ""; draftEdits = {}; draftRemoved = new Set();
+    toast("草稿已丢弃"); renderAll(true);
+  } catch(e){ toast("丢弃失败："+e.message); }
+}
+const foldState = new Map();
+function foldable(card, key, startFolded){
+  const h = card.querySelector("h3"); if(!h) return card;
+  const folded = foldState.has(key) ? foldState.get(key) : startFolded;
+  if(folded) card.classList.add("folded");
+  h.classList.add("fold-head");
+  const chev = el("span",{class:"fold-chev"});
+  chev.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>';
+  h.append(chev);
+  h.addEventListener("click",()=>{ foldState.set(key, card.classList.toggle("folded")); });
+  return card;
+}
+function renderDetail(){
+  const box=$("detail");
+  const openDet = saveOpenDetails(box);
+  const keepReq = $("req")?.dataset.project===current ? $("req").value : undefined;
+  box.innerHTML="";
+  if(ov.problems.length){
+    box.append(el("div",{class:"alert-bar"},
+      el("strong",{},"开始前还需要"),
+      el("ul",{}, ov.problems.map(p=>el("li",{},p))),
+      el("div",{class:"alert-actions"},
+        el("button",{class:"btn btn-sm primary",onclick:()=>showTab("settings")},"去模型设置"),
+        el("button",{class:"btn btn-sm",onclick:()=>start("opencode_check")},"检查 OpenCode"),
+        el("button",{class:"btn btn-sm",onclick:()=>start("config_check")},"检查配置"))));
+  }
+  const p = ov.projects.find(x=>x.id===current);
+  if(!p){ box.append(el("div",{class:"card empty"},"添加项目后，在这里写需求、规划、开始开发。")); return; }
+  const running = busy();
+  const c = p.counts||{};
+  const planned = (p.total||0) > 0;
+  const devDisabled = running || !planned;
+  const allDone = planned && (p.total || 0) > 0 && (c.COMPLETED || 0) >= (p.total || 0);
+  if(draftState){
+    const d = draftState;
+    const panel = el("div",{class:"card draft-card"});
+    panel.append(el("h3",{},"待批准的计划草稿",
+      el("span",{class:"pill warn"},"待你批准")));
+    if(d.summary) panel.append(el("div",{class:"hint"}, d.summary));
+    panel.append(el("div",{class:"hint"},"需求："+d.request));
+    const list = el("div",{class:"draft-list"});
+    for(const t of d.tasks){
+      if(draftRemoved.has(t.id)) continue;
+      const inp = el("input",{class:"draft-title", value: draftEdits[t.id] ?? t.title});
+      inp.oninput = () => { draftEdits[t.id] = inp.value; };
+      list.append(el("div",{class:"draft-row"},
+        el("span",{class:"mono draft-id"}, t.id.split(":").pop()),
+        inp,
+        t.dependencies?.length ? el("span",{class:"hint draft-deps"},"依赖 "+t.dependencies.map(x=>x.split(":").pop()).join(", ")) : "",
+        el("button",{class:"btn btn-sm danger",onclick:()=>{ draftRemoved.add(t.id); renderAll(true); }},"删除")));
+    }
+    panel.append(list);
+    const keptCount = d.tasks.length - draftRemoved.size;
+    panel.append(el("div",{class:"row",style:"margin-top:10px"},
+      el("button",{class:"btn primary",disabled:running||!keptCount?"":null,onclick:()=>approveDraft(true)},"批准并开始开发"),
+      el("button",{class:"btn",disabled:running||!keptCount?"":null,onclick:()=>approveDraft(false)},"仅批准"),
+      el("button",{class:"btn danger",onclick:()=>{ if(confirm("丢弃这份计划草稿？")) discardDraft(); }},"丢弃草稿"),
+      el("span",{class:"hint"},`批准后保存 ${keptCount} 个任务`)));
+    box.append(panel);
+  }
+
+  const req = el("textarea",{id:"req"});
+  req.dataset.project = current;
+  req.value = keepReq ?? (localStorage.getItem("aidt.req."+current) || "");
+  req.oninput = () => localStorage.setItem("aidt.req."+current, req.value);
+  const stepsGrid = el("div",{class:"steps-grid"});
+  const integ = p.integration, acc = p.acceptance || {};
+  const reqSum = (req.value || "").trim().split("\n")[0].slice(0, 80);
+  const s1Card = foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 需求"),
+    el("div",{class:"fold-sum"}, reqSum ? "需求：" + reqSum : "还没写需求，展开填写。"), req,
+    el("div",{class:"row",style:"margin-top:10px"},
+      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿")),
+    allDone ? el("div",{class:"hint",style:"margin-top:6px"},"上一计划的任务已全部完成，可以写新需求了。") : ""), "s1", !!draftState || (planned && !allDone));
+  $("step1").replaceChildren(s1Card);
+
+  // Only the primary action is always shown; the repair actions appear when
+  // the state they fix actually exists (merge queue non-empty, tasks left
+  // mid-flight with nothing running, blocked tasks).
+  const devBtns = [el("button",{class:"btn" + (allDone ? "" : " primary"),disabled:devDisabled?"":null,onclick:()=>start("run",{project:p.id,mode:"opencode"})},"开始正式开发")];
+  if(c.MERGE_QUEUED) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"));
+  if(!running && ((c.ASSIGNED||0) + (c.RUNNING||0)) > 0) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("recover")},"恢复中断任务"));
+  if(c.BLOCKED) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>{ if(confirm("把最新计划里阻塞的任务重新排队？旧计划的任务不受影响。")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务"));
+  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"② 开发", planned?"":lockBadge()),
+    el("div",{class:"row"}, ...devBtns),
+    allDone ? el("div",{style:"margin-top:8px"}, el("span",{class:"mergechip done"},"✓ 本轮任务已全部完成")) : "",
+    (ov.concurrency || ov.process_probe === false) ? el("div",{class:"hint"},
+      (ov.concurrency ? `有效并发 ${ov.concurrency.effective}（配置 ${ov.concurrency.configured}，Developer ${ov.concurrency.developers}${ov.concurrency.provider_limit!=null?`，提供商限制 ${ov.concurrency.provider_limit}`:""}）` : "")
+      + (ov.process_probe === false ? "系统进程探测不可用：中断的租约只会在到期后恢复。" : "")) : ""), "s2", false));
+
+  const accCard = slimAcceptance(p, acc);
+  accCard.id = "acceptCard";
+  stepsGrid.append(accCard);
+
+  const canMerge = acc.status==="APPROVED" && !running;
+  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"④ 检查集成分支，合并到 main", planned?"":lockBadge()),
+    integ && integ.commits.length ? [
+      acc.status!=="APPROVED" && acc.status!=="NO_PLAN" ? el("div",{class:"problems"},el("li",{},"还没通过人工验收，验收通过后才能合并。")) : "",
+      el("div",{class:"row"}, el("span",{},"集成分支 "),
+        el("button",{class:"linkish",title:"查看相对 main 的全部改动",onclick:()=>showIntegrationDiff(p)},integ.branch)),
+      el("div",{class:"commits"}, integ.commits.map(x=>el("div",{},x))),
+      el("div",{class:"row",style:"margin-top:8px;justify-content:flex-start"},
+        el("button",{class:"btn primary",disabled:canMerge?null:"",title:canMerge?"":"人工验收通过后可用",
+          onclick:()=>{ if(confirm(`把 ${integ.branch} 合并到 ${p.default_branch||"main"}？\n要求主仓库在 ${p.default_branch||"main"} 分支且没有未提交的改动；有冲突会自动取消。`)) start("merge_main",{project:p.id}); }},
+          "合并到 "+(p.default_branch||"main")),
+        el("button",{class:"btn",title:"查看相对 main 的全部改动",onclick:()=>showIntegrationDiff(p)},"查看 diff"))
+    ] : planned ? el("div",{class:"empty"}, integ ? "集成分支没有未合并到 main 的提交。" : "还没有完成合并的任务。") : ""), "s4", planned && !(integ && integ.commits.length)));
+  box.append(stepsGrid);
+  restoreOpenDetails(box, openDet);
+}
+
+function trapFocus(mask, onEscape){
+  const prev = document.activeElement;
+  const items = () => [...mask.querySelectorAll('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])')].filter(x=>!x.disabled && x.offsetParent!==null);
+  (items()[0] || mask).focus();
+  const onKey = (e) => {
+    if(e.key === "Escape"){ e.preventDefault(); onEscape(); return; }
+    if(e.key !== "Tab") return;
+    const f = items(); if(!f.length) return;
+    const first = f[0], last = f[f.length-1];
+    if(e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); }
+    else if(!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
+  };
+  document.addEventListener("keydown", onKey);
+  return () => { document.removeEventListener("keydown", onKey);
+    if(prev && prev.focus) prev.focus(); };
+}
+let diffRelease=null;
+function closeDiff(){
+  $("diffMask").hidden=true;
+  if(diffRelease){ diffRelease(); diffRelease=null; }
+}
+let dcComments = [], dcProject = null;
+function dcLoad(pid){
+  dcProject = pid;
+  try { dcComments = JSON.parse(localStorage.getItem("aidt.dc." + pid) || "[]"); }
+  catch(e){ dcComments = []; }
+  dcRender();
+}
+function dcSave(){
+  localStorage.setItem("aidt.dc." + dcProject, JSON.stringify(dcComments));
+  dcRender();
+}
+function dcRender(){
+  const panel = $("diffComments"), list = $("dcList");
+  if(!panel || !list) return;
+  panel.hidden = $("diffMask") ? $("diffMask").hidden : !dcComments.length;
+  list.innerHTML = "";
+  dcComments.forEach((c, i) => {
+    list.append(el("div",{class:"dc-item"},
+      el("span",{class:"mono dc-loc"}, c.file + " · " + c.line.slice(0, 60)),
+      el("span",{class:"dc-text"}, c.text),
+      el("button",{class:"btn btn-sm",onclick:()=>{ dcComments.splice(i, 1); dcSave(); }},"删除")));
+  });
+}
+async function dcSend(){
+  const msg = $("dcMsg");
+  if(!dcComments.length) return;
+  msg.textContent = "正在发回…";
+  let tasks = [];
+  try {
+    const r = await fetch("/api/dashboard?project=" + encodeURIComponent(dcProject),
+                          {headers: {"X-Token": TOKEN}});
+    tasks = (await r.json()).tasks || [];
+  } catch(e){ /* mapping falls back to the acceptance note */ }
+  const byTask = new Map(), unmapped = [];
+  for(const c of dcComments){
+    const owners = tasks.filter(t => (t.owned_files || []).includes(c.file));
+    if(owners.length === 1){
+      if(!byTask.has(owners[0])) byTask.set(owners[0], []);
+      byTask.get(owners[0]).push(c);
+    } else unmapped.push(c);
+  }
+  let sent = 0, reopened = 0;
+  for(const [t, cs] of byTask){
+    const text = "人工 diff 评论（集成分支）：" + cs.map(c =>
+      `\n- ${c.file}「${c.line.slice(0, 80)}」→ ${c.text}`).join("");
+    try {
+      await api("/api/task/note", {task: t.id, text});
+      sent++;
+      if(t.status === "COMPLETED"){
+        await api("/api/task/reopen", {task: t.id, reason: "人工 diff 评论返工"});
+        reopened++;
+      }
+    } catch(e){ unmapped.push(...cs); }
+  }
+  if(unmapped.length){
+    const key = "aidt.accnote." + dcProject;
+    const prev = localStorage.getItem(key) || "";
+    const extra = unmapped.map(c => `[diff 评论] ${c.file}「${c.line.slice(0, 60)}」→ ${c.text}`).join("\n");
+    localStorage.setItem(key, (prev ? prev + "\n" : "") + extra);
+  }
+  dcComments = []; dcSave();
+  msg.textContent = "";
+  toast(`已发回 ${sent} 个任务${reopened ? `（${reopened} 个已重新打开）` : ""}` +
+    (unmapped.length ? `；${unmapped.length} 条没匹配到任务，已存入验收意见` : "") +
+    "。下次运行时 Developer 会先处理这些评论。");
+}
+async function showIntegrationDiff(p){
+  const mask=$("diffMask"), files=$("diffFiles"), body=$("diffBody");
+  $("diffTitle").textContent = `${p.integration.branch} → ${p.default_branch||"main"}`;
+  files.innerHTML=""; body.textContent="加载中…"; mask.hidden=false;
+  dcLoad(p.id);
+  diffRelease = trapFocus(mask, closeDiff);
+  let d;
+  try { d = await api("/api/integration/diff?project="+encodeURIComponent(p.id)); }
+  catch(e){ body.textContent = "读取失败：" + e.message; return; }
+  const n = (x)=> x==null ? "二进制" : x;
+  files.append(el("div",{},`${d.files.length} 个文件`));
+  for(const f of d.files) files.append(el("div",{}, el("span",{class:"add"},`+${n(f.added)} `), el("span",{class:"del"},`-${n(f.removed)} `), f.path));
+  body.innerHTML="";
+  if(!d.patch){ body.textContent="没有改动。"; return; }
+  let curFile = "";
+  for(const line of d.patch.split("\n")){
+    const c = line.startsWith("diff --git") ? "f" : line.startsWith("@@") ? "h"
+      : line.startsWith("+") && !line.startsWith("+++") ? "a" : line.startsWith("-") && !line.startsWith("---") ? "d" : "";
+    if(c === "f"){ const mm = line.match(/ b\/(.+)$/); if(mm) curFile = mm[1]; }
+    const s = document.createElement("span"); if(c) s.className=c; s.textContent = line + (c ? "" : "\n");
+    if(curFile && (c === "a" || c === "d" || c === "")){
+      s.dataset.file = curFile; s.title = "点击给这一行加评论";
+      s.addEventListener("click", () => {
+        if(s.nextElementSibling?.classList?.contains("dc-editor")){ s.nextElementSibling.remove(); return; }
+        const ed = el("div",{class:"dc-editor"},
+          el("input",{type:"text", placeholder:"评论这一行…", class:"dc-input"}),
+          el("button",{class:"btn btn-sm primary",onclick:()=>{
+            const v = ed.querySelector(".dc-input").value.trim();
+            if(v){ dcComments.push({file: curFile, line: line.trim(), text: v}); dcSave(); }
+            ed.remove(); }},"添加"),
+          el("button",{class:"btn btn-sm",onclick:()=>ed.remove()},"取消"));
+        s.after(ed);
+        ed.querySelector(".dc-input").focus();
+      });
+    }
+    body.append(s);
+  }
+  if(d.truncated) body.append(el("div",{class:"h"},"…太长，只显示了前一部分。"));
+}
+$("diffClose").onclick = closeDiff;
+$("dcClear").onclick = () => { dcComments = []; dcSave(); };
+$("dcSend").onclick = dcSend;
+$("diffMask").onclick = (e)=>{ if(e.target.id==="diffMask") closeDiff(); };
+
+function slimAcceptance(p, acc){
+  // The run page keeps only a pointer; the approval itself (readiness
+  // checklist, Manager report, note, decide buttons) lives in the issues
+  // queue, which is the single place the user acts on it (R3).
+  const card = el("div",{class:"card"}, el("h3",{},"③ 整体验收"));
+  const line = el("div",{class:"mini"}, el("span",{}, ACC[acc.status] || acc.status),
+    acc.stale ? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收") : "");
+  if(acc.status === "IN_PROGRESS")
+    line.append(el("span",{class:"hint"}, `还有 ${(acc.pending || []).length} 个任务没完成`));
+  card.append(line);
+  if((acc.status === "AWAITING_HUMAN" || acc.status === "GAPS") && !acc.stale)
+    card.append(el("div",{class:"row",style:"margin-top:8px"},
+      el("button",{class:"btn primary",onclick:()=>showTab("issues")},"去验收 →"),
+      el("span",{class:"hint"},"就绪清单、验收报告和决定都在问题页的队列里")));
+  else if(acc.status === "NEEDS_MANAGER_CHECK")
+    card.append(el("div",{class:"row",style:"margin-top:8px"},
+      el("button",{class:"btn primary",disabled:busy()?"":null,onclick:()=>start("acceptance",{project:p.id})},"开始 Manager 验收"),
+      el("span",{class:"hint"},"报告出来后，在问题页的队列里看就绪清单并做决定")));
+  else if(acc.status === "NO_PLAN")
+    card.append(el("div",{class:"hint",style:"margin-top:6px"},"还没有计划。"));
+  return card;
+}
+
+const ACC = AIDT.words.acceptance;
+const CRIT = Object.fromEntries(Object.entries(AIDT.colors).map(([k,v])=>[k,[AIDT.label("criterion",k),v]]));
+const BY = AIDT.words.decidedBy;
+function acceptanceCard(p, running, planned){
+  const acc = p.acceptance || {status:"NO_PLAN"};
+  const card = el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"③ 整体验收", planned?"":lockBadge()),
+    el("div",{class:"mini"}, el("span",{},ACC[acc.status]||acc.status), acc.stale? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收"):""));
+  if(acc.progress?.running){
+    const STEP={tests:"跑测试",commands:"跑验收命令",contract:"校验契约",changes:"汇总改动",manager:"Manager 逐条对照",report:"生成报告"};
+    const since = acc.progress.since ? new Date(acc.progress.since.replace(" ","T")+"Z").toLocaleTimeString("zh-CN",{hour12:false}) : "";
+    card.append(el("div",{class:"hint"},"正在进行："+(STEP[acc.progress.step]||"准备中")+(since?" · 开始于 "+since:"")));
+  }
+  if(acc.status==="NO_PLAN"){ return card; }
+  if(acc.status==="IN_PROGRESS"){ card.append(el("div",{class:"hint"},`还有 ${acc.pending.length} 个任务没完成：${acc.pending.join(", ")}`)); return card; }
+  if(acc.checks?.length){
+    const det=el("details",{class:"more","data-det-key":"acc-checks:"+p.id},el("summary",{},"将执行的验收检查（完整命令）"));
+    for(const chk of acc.checks) det.append(el("div",{class:"mono",style:"padding:3px 0;white-space:pre-wrap"},
+      chk.kind==="command" ? "$ "+chk.display : "人工："+chk.display));
+    card.append(det);
+  }
+  card.append(el("div",{class:"row",style:"margin:8px 0"},
+    el("button",{class:"btn"+(acc.status==="NEEDS_MANAGER_CHECK"?" primary":""),disabled:running?"":null,onclick:()=>start("acceptance",{project:p.id})},
+      acc.manager ? "重新做 Manager 验收" : "开始 Manager 验收")));
+  const m = acc.manager?.payload;
+  if(acc.check_results?.length){
+    const det=el("details",{class:"more","data-det-key":"acc-results:"+p.id},el("summary",{},"验收命令执行结果（输出）"));
+    for(const r of acc.check_results){
+      const ok = r.refused ? false : (!r.timed_out && r.exit_code===0);
+      det.append(el("div",{class:"mono",style:"padding:3px 0"},
+        el("b",{class:ok?"c-ok":"c-err"},(ok?"✓ ":"✗ ")+r.command),
+        el("span",{class:"c-mute"},r.refused?` · 未执行：${r.refused}`
+          :` · 退出码 ${r.exit_code}${r.timed_out?" · 超时":""} · ${(r.duration_s||0).toFixed(1)}s`),
+        (!ok && r.output_tail) ? el("pre",{class:"out"},r.output_tail) : ""));
+    }
+    card.append(det);
+  }
+  if(m && !acc.stale){
+    card.append(el("div",{class:"mini"}, el("span",{},`测试 ${m.tests_passed?"通过":"未通过"}`), m.manager_model_ok? "" : el("span",{class:"c-warn"},"Manager 模型没有响应，只有程序检查结果")));
+    card.append(el("div",{class:"col",style:"gap:6px;margin-top:6px"}, m.criteria.map(c=>{
+      const [txt,color] = CRIT[c.status];
+      return el("div",{class:"step"},
+        el("b",{},c.criterion),
+        el("p",{}, el("span",{style:`color:${color};font-weight:600`},txt), ` · ${BY[c.decided_by]||c.decided_by}`),
+        c.evidence? el("p",{class:"acc-evidence"},c.evidence.slice(0,600)) : "",
+        c.status==="needs_human" && c.how_to_verify ? el("p",{},"怎么验："+c.how_to_verify) : "");
+    })));
+    if(m.summary) card.append(el("p",{},"Manager："+m.summary));
+    if(m.human_focus?.length) card.append(el("ul",{}, m.human_focus.map(x=>el("li",{},x))));
+    if(m.screenshots?.length){
+      const q = "token="+encodeURIComponent(TOKEN)+"&project="+encodeURIComponent(p.id);
+      card.append(el("div",{class:"row acc-shots"}, m.screenshots.slice(0,12).map(s=>{
+        const url = "/api/acceptance/file?"+q+"&path="+encodeURIComponent(s);
+        return el("a",{href:url,target:"_blank",title:s}, el("img",{src:url,class:"acc-shot"}));
+      })));
+    }
+    if(acc.status==="GAPS" && m.follow_ups?.length)
+      card.append(el("div",{class:"problems"}, m.follow_ups.map(f=>el("li",{},f.slice(0,300)))));
+  }
+  if(["AWAITING_HUMAN","GAPS","APPROVED","REJECTED"].includes(acc.status) && !acc.stale){
+    const note = el("textarea",{id:"accnote"});
+    note.value = localStorage.getItem("aidt.accnote."+p.id) || "";
+    note.oninput = () => localStorage.setItem("aidt.accnote."+p.id, note.value);
+    card.append(el("label",{},"你的验收意见"), note,
+      el("div",{class:"row",style:"margin-top:8px"},
+        el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>{
+          const force = acc.status==="GAPS";
+          if(force && !confirm("Manager 发现了缺口，仍然验收通过？")) return;
+          start("accept",{project:p.id,note:note.value,force}); }},"验收通过"),
+        el("button",{class:"btn danger",disabled:running?"":null,onclick:()=>{
+          if(note.value.trim().length<2){ toast("请先写下哪里不对"); return; }
+          if(confirm("打回并让 Manager 和 Architect 规划新任务？")) start("reject",{project:p.id,note:note.value,replan:true}); }},"打回并生成新任务")));
+    if(acc.human) card.append(el("div",{class:"hint"},`上次决定：${acc.human.verdict==="APPROVED"?"通过":"打回"}${acc.human.payload?.note?"（"+acc.human.payload.note+"）":""}`));
+  }
+  return card;
+}
+
+function flowAccCheckResults(acc){
+  // Command evidence for the pinned card: rendered expanded, no <details>
+  // for the user to open first (that extra click is what this card removes).
+  const box = el("div",{class:"col",style:"gap:2px;margin-top:6px"});
+  for(const r of acc.check_results){
+    const ok = r.refused ? false : (!r.timed_out && r.exit_code===0);
+    box.append(el("div",{class:"mono",style:"padding:3px 0"},
+      el("b",{class:ok?"c-ok":"c-err"},(ok?"✓ ":"✗ ")+r.command),
+      el("span",{class:"c-mute"},r.refused?` · 未执行：${r.refused}`
+        :` · 退出码 ${r.exit_code}${r.timed_out?" · 超时":""} · ${(r.duration_s||0).toFixed(1)}s`),
+      (!ok && r.output_tail) ? el("pre",{class:"out"},r.output_tail) : ""));
+  }
+  return box;
+}
+
+function renderFlowAcc(){
+  // Pinned acceptance card on the flow page: the Manager check now starts by
+  // itself when a run finishes, and once it is done the full result and the
+  // human decision live here — no detour via the issues queue, no expanding.
+  // Other states render nothing; the run page's slim ③ card already gives
+  // the one-line status for those.
+  const box = $("flowAcc"); if(!box) return;
+  const p = (ov.projects || []).find(x => x.id === current);
+  const acc = p?.acceptance;
+  box.innerHTML = "";
+  if(!p || !acc) return;
+  if(acc.status === "NEEDS_MANAGER_CHECK"){
+    // Pinned status card, not the step itself: no step number here, so the
+    // page does not read ① → ③ (the numbered sequence lives in the steps).
+    const card = el("div",{class:"card"}, el("h3",{},"整体验收"));
+    card.append(el("div",{class:"mini"}, el("span",{},ACC[acc.status] || acc.status),
+      acc.stale ? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收") : ""));
+    if(acc.progress?.running){
+      const STEP={tests:"跑测试",commands:"跑验收命令",contract:"校验契约",changes:"汇总改动",manager:"Manager 逐条对照",report:"生成报告"};
+      card.append(el("div",{class:"hint"},"Manager 验收进行中："+(STEP[acc.progress.step] || "准备中")));
+    } else if(busy("acceptance")){
+      card.append(el("div",{class:"hint"},"Manager 验收进行中…"));
+    } else {
+      card.append(el("div",{class:"hint"},"任务已全部完成，Manager 验收将自动进行，不用你点；结果出来后直接在这里人工验收。"));
+    }
+    box.append(card);
+    return;
+  }
+  if(!((acc.status === "AWAITING_HUMAN" || acc.status === "GAPS") && !acc.stale)) return;
+  const running = busy();
+  const card = el("div",{class:"card"}, el("h3",{},"整体验收"),
+    el("div",{class:"mini"}, el("span",{},ACC[acc.status] || acc.status)));
+  const m = acc.manager?.payload;
+  if(m)
+    card.append(el("div",{class:"mini"}, el("span",{},`测试 ${m.tests_passed?"通过":"未通过"}`), m.manager_model_ok? "" : el("span",{class:"c-warn"},"Manager 模型没有响应，只有程序检查结果")));
+  if(acc.check_results?.length) card.append(flowAccCheckResults(acc));
+  if(m?.criteria?.length){
+    card.append(el("div",{class:"col",style:"gap:6px;margin-top:6px"}, m.criteria.map(c=>{
+      const [txt,color] = CRIT[c.status];
+      return el("div",{class:"step"},
+        el("b",{},c.criterion),
+        el("p",{}, el("span",{style:`color:${color};font-weight:600`},txt), ` · ${BY[c.decided_by]||c.decided_by}`),
+        c.evidence? el("p",{class:"acc-evidence"},c.evidence.slice(0,600)) : "",
+        c.status==="needs_human" && c.how_to_verify ? el("p",{},"怎么验："+c.how_to_verify) : "");
+    })));
+    if(m.summary) card.append(el("p",{},"Manager："+m.summary));
+    if(m.human_focus?.length) card.append(el("ul",{}, m.human_focus.map(x=>el("li",{},x))));
+  }
+  if(acc.status === "GAPS" && m?.follow_ups?.length)
+    card.append(el("div",{class:"problems"}, m.follow_ups.map(f=>el("li",{},f.slice(0,300)))));
+  const note = el("textarea",{id:"flowaccnote"});
+  note.value = localStorage.getItem("aidt.accnote."+p.id) || "";
+  note.oninput = () => localStorage.setItem("aidt.accnote."+p.id, note.value);
+  card.append(el("label",{},"你的验收意见"), note,
+    el("div",{class:"row",style:"margin-top:8px"},
+      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>{
+        const force = acc.status==="GAPS";
+        if(force && !confirm("Manager 发现了缺口，仍然验收通过？")) return;
+        start("accept",{project:p.id,note:note.value,force}); }},"验收通过"),
+      el("button",{class:"btn danger",disabled:running?"":null,onclick:()=>{
+        if(note.value.trim().length<2){ toast("请先写下哪里不对"); return; }
+        if(confirm("打回并让 Manager 和 Architect 规划新任务？")) start("reject",{project:p.id,note:note.value,replan:true}); }},"打回并生成新任务")));
+  box.append(card);
+}
+
+// ---------- add project
+$("pick").onclick = async () => { try { const d=await api("/api/pick-folder",{}); if(d.path){ $("npath").value=d.path;
+  if(!$("nid").value) $("nid").value=d.path.split("/").pop().toLowerCase().replace(/[^a-z0-9._-]+/g,"-"); } } catch(e){ toast(e.message); } };
+$("add").onclick = async () => {
+  const job = await start("project_add",{path:$("npath").value.trim(), id:$("nid").value.trim(), branch:$("nbranch").value.trim()||"main"});
+  if(job){ current=$("nid").value.trim(); localStorage.setItem("aidt.project",current); $("npath").value=""; $("nid").value=""; if($("projMask")) $("projMask").hidden = true; }
+};
+
+// ---------- jobs
+async function start(kind, args={}){
+  try { const j = await api("/api/jobs",{kind,args}); selectJob(j.id); await loadJobs(); return j; }
+  catch(e){ toast(e.message); return null; }
+}
+function errRow(r){
+  return el("div",{class:"err-row"+(r.warn?" warn":"")},
+    el("div",{class:"err-row-head"},
+      el("span",{class:"err-code"},r.code),
+      r.proj ? el("span",{class:"err-proj"},r.proj) : ""),
+    el("div",{class:"err-msg"},r.label),
+    r.detail ? el("details",{"data-det-key":"err:"+r.label},
+      el("summary",{},"查看详情"), el("pre",{},r.detail)) : "");
+}
+// Fingerprint for grouping repeated errors: namespace + code + the label with
+// volatile parts (paths, hex ids, numbers) stripped, so the same failure
+// recurring across runs/tasks collapses into one row. failed_jobs and log
+// errors live in different code namespaces and never merge with each other.
+function errNormLabel(label){
+  return (label || "")
+    .replace(/[\w.@-]*(?:[\\/][\w.@-]+)+/g, "#路径")
+    .replace(/\b[0-9a-fA-F]{8,}\b/g, "#")
+    .replace(/\b\d+\b/g, "#")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function errFingerprint(r){
+  return (r.ns || "") + "|" + r.code + "|" + errNormLabel(r.label);
+}
+// Group rows by fingerprint: the same error repeating only takes one entry,
+// however often it occurred. Returns [[fingerprint, rows], ...] in first-seen
+// order (callers feed newest-first rows, so group order is newest-first too).
+function groupErrRows(rows){
+  const groups=[]; const byFp=new Map();
+  for(const r of rows){
+    const fp = errFingerprint(r);
+    if(!byFp.has(fp)){ const g=[]; byFp.set(fp,g); groups.push([fp,g]); }
+    byFp.get(fp).push(r);
+  }
+  return groups;
+}
+// Render grouped error rows into box: singletons as plain rows, repeats as
+// one aggregate row (normalized label + ×N + most recent occurrence) whose
+// details list every occurrence verbatim. The cap counts groups, not rows.
+// Shared by the run view's error card (loadErrors) and the issues page's
+// scoped error section (renderIssues) so both aggregate identically.
+function renderErrGroups(rows, box, {openFirst = true} = {}){
+  const groups = groupErrRows(rows);
+  groups.slice(0,20).forEach(([fp, rs], i)=>{
+    if(rs.length === 1){ box.append(errRow(rs[0])); return; }
+    const first = rs[0];
+    // The normalized label is only the grouping key; the headline shows the
+    // newest occurrence's original text so no "#路径" internals leak into UI.
+    const det=el("details",{class:"err-group err-agg"+(first.warn ? " warn" : ""),"data-det-key":"errfp:"+fp},
+      el("summary",{},
+        el("span",{class:"err-code"}, first.code),
+        first.proj ? el("span",{class:"err-proj"}, first.proj) : "",
+        el("span",{class:"err-msg"}, first.label),
+        el("span",{class:"err-count"}, "×"+rs.length),
+        el("span",{class:"hint"}, "最近 " + (first.ts ? relAgo(first.ts) : "未知时间")
+          + (first.run ? " · 运行 " + first.run : ""))));
+    if(openFirst && i === 0) det.open = true;  // newest group starts expanded
+    rs.forEach(r=>det.append(errRow(r)));
+    box.append(det);
+  });
+  return groups;
+}
+async function loadErrors(){
+  let d; try { d = await api("/api/errors"); } catch(e){ return; }
+  const rows=[...(d.failed_jobs||[]).map(j=>({
+      ns: "job",
+      run: j.id || "",
+      ts: j.finished ? new Date(j.finished * 1000).toISOString() : "",
+      code: j.error?.code || "JOB_FAIL",
+      warn: false,
+      proj: j.project || "",
+      label:`${j.label} 失败（退出码 ${j.exit_code}）`,
+      detail:(j.error?.hint?j.error.hint+"\n\n":"")+(j.tail||[]).join("\n")})),
+    ...(d.errors||[]).map(e=>({
+      ns: "log",
+      run: e.run_id || "",
+      ts: e.ts || "",
+      code: e.level || "ERROR",
+      warn: e.level === "WARN" || e.level === "WARNING",
+      proj: e.logger || "",
+      label: e.message,
+      detail:e.run_id?"运行 "+e.run_id:""}))];
+  // Group by fingerprint first: the same error repeating only takes one row,
+  // however often it occurred. The display cap counts groups, not rows.
+  const groups = groupErrRows(rows);
+  lastErrSig = groups.map(([fp, rs]) => fp + "×" + rs.length).join("|");
+  const errDismissed = lastErrSig && localStorage.getItem("aidt.errDismissed") === lastErrSig;
+  lastErrRows = rows;
+  $("errCard").hidden = !rows.length || !!errDismissed;
+  $("errDismiss").onclick = () => { localStorage.setItem("aidt.errDismissed", lastErrSig); $("errCard").hidden = true; };
+  // Run view keeps only a one-line summary; the full grouped list lives on
+  // the issues page (renderIssues, fed by lastErrRows) so the same list is
+  // not rendered twice and the first screen stays free for starting work.
+  const box=$("errList");
+  box.innerHTML="";
+  const nErr = rows.filter(r => !r.warn).length, nWarn = rows.length - nErr;
+  const parts = [];
+  if(nErr) parts.push(`${nErr} 个错误`);
+  if(nWarn) parts.push(`${nWarn} 条警告`);
+  box.append(el("div",{class:"err-summary"},
+    el("span",{}, parts.join(" · ")),
+    rows[0] ? el("span",{class:"err-latest",title:rows[0].label}, "最近一条：" + rows[0].label) : "",
+    el("span",{style:"flex:1"}),
+    el("button",{class:"btn btn-sm primary",onclick:()=>showTab("issues")},"去问题页处理")));
+}
+function dayLabel(ts){
+  const d=new Date(ts*1000), now=new Date();
+  const same=(a,b)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();
+  if(same(d,now)) return "今天";
+  const y=new Date(now); y.setDate(now.getDate()-1);
+  if(same(d,y)) return "昨天";
+  return d.toLocaleDateString();
+}
+async function loadJobs(){
+  lastOvAt = Date.now();
+  try { jobsCache = (await api("/api/jobs")).jobs; markNet(true); } catch(e){ markNet(false); return; }
+  renderAll();
+  loadErrors();
+  if(jobId === null && jobsCache.length){ jobId = jobsCache[0].id; openJobId = jobId; }
+}
+const jobBuf = new Map();  // job id -> {lines: [], next: 0}
+let openJobId = null;
+function bufFor(id){ let b = jobBuf.get(id); if(!b){ b = {lines: [], next: 0}; jobBuf.set(id, b); } return b; }
+function selectJob(id){ jobId=id; openJobId=id; pollLog(); loadJobs(); }
+/* The records/log panel is gone (kept the page to status + steps only); this
+   poll now only tracks the latest job so the view refreshes when it finishes. */
+async function pollLog(){
+  if(!jobId) return;
+  const buf = bufFor(jobId);
+  let j; try { j = await api(`/api/jobs/${jobId}?since=${buf.next}`); } catch(e){ return; }
+  if(j.lines.length){ buf.lines.push(...j.lines); if(buf.lines.length > 2000) buf.lines.splice(0, buf.lines.length - 2000); }
+  buf.next = j.next; since = j.next;
+  if(j.status!=="running" && !finishedSeen.has(j.id)){ finishedSeen.add(j.id); refresh(); }
+}
+
+// ---------- quit
+function askQuit(running, labels=[]){
+  return new Promise(resolve => {
+    const mask=$("quitMask"), ok=$("quitConfirm"), cancel=$("quitCancel");
+    const detail = labels.length ? `（${labels.join("、")}）` : "";
+    $("quitText").textContent = `还有 ${running} 个操作正在运行${detail}。内部的经理、架构师、开发或审核角色可能仍在工作，退出会立即停止它们。确定关闭吗？`;
+    mask.hidden = false;
+    const finish = (v) => {
+      mask.hidden = true;
+      ok.onclick = null; cancel.onclick = null;
+      release();
+      resolve(v);
+    };
+    const release = trapFocus(mask, () => finish(false));
+    ok.onclick = () => finish(true);
+    cancel.onclick = () => finish(false);
+  });
+}
+
+$("quit").onclick = async () => {
+  const runningJobs = (jobsCache || []).filter(j => j.status === "running");
+  if(runningJobs.length){
+    if(!await askQuit(runningJobs.length, runningJobs.map(j => j.label).filter(Boolean))) return;
+    try { await api("/api/shutdown", {force:true}); }
+    catch(e){ toast(e.message); return; }
+  } else {
+    try { await api("/api/shutdown", {}); }
+    catch(e){
+      if(e.status === 409){
+        if(!await askQuit(e.data.running)) return;
+        try { await api("/api/shutdown", {force:true}); }
+        catch(e2){ toast(e2.message); return; }
+      } else { toast(e.message); return; }
+    }
+  }
+  document.body.replaceChildren();
+};
+
+
+// ---------- 团队协作 (live team view, /api/flow)
+const EDGE_COLOR = {"manager>architect":"#8e44ef","architect>developer":"#2f5bea","developer>reviewer":"#f2a100",
+  "reviewer>developer":"#c62828","reviewer>manager":"#1f8a4c"};
+let flowData = null;
+function flowSecs(s){ return s==null ? "" : s<60 ? `${s} 秒` : `${Math.floor(s/60)} 分 ${s%60} 秒`; }
+function fmtUsd(v){ if(v==null) return ""; return "$"+(v>=1 ? v.toFixed(2) : v>=0.01 ? v.toFixed(3) : v.toFixed(4)); }
+// The one absolute date format used app-wide: M/D HH:MM (relative wording
+// covers the last 24 h; anything older renders through this helper).
+function fmtMDHM(iso){
+  const d = new Date(iso);
+  if(isNaN(d)) return "";
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function relAgo(iso){
+  if(!iso) return "";
+  const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
+  if(s < 45) return "刚刚";
+  if(s < 3600) return `${Math.max(1, Math.floor(s/60))} 分钟前`;
+  if(s < 86400) return `${Math.floor(s/3600)} 小时前`;
+  return fmtMDHM(iso);
+}
+// Flow cards show the short model name — the part after the last "/"
+// (agnes/agnes-3.0-flash -> agnes-3.0-flash). The full string stays one
+// hover away: both render sites put it in the element's title.
+function shortModel(m){ m = m || ""; const i = m.lastIndexOf("/"); return i >= 0 ? m.slice(i + 1) : m; }
+function fmtTok(n){ if(n == null) return ""; return n >= 1000 ? (n/1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n); }
+// The 本轮/累计 token line: too minor for the flow cards themselves, so it
+// lives in the role detail panel instead (syncInspector). Text and figures
+// are exactly what the cards used to show.
+function usageLineText(info){
+  const u = info.usage;
+  if(!u) return "";
+  let run;
+  if((u.run_unmetered || 0) > 0 && !u.run_tokens) run = "本轮 未计量";
+  else if(u.run_cost_usd != null) run = "本轮 " + fmtUsd(u.run_cost_usd);
+  else if(u.run_tokens) run = "本轮 " + fmtTok(u.run_tokens) + " 令牌";
+  else run = "本轮 —";
+  if(!(u.total_tokens || 0) && u.total_unmetered)
+    return run + ` · 累计 未计量（${u.total_unmetered} 次）`;
+  let txt = run + " · 累计 " + fmtTok(u.total_tokens || 0) + " 令牌";
+  if(u.total_unmetered) txt += `（含未计量 ${u.total_unmetered} 次）`;
+  return txt;
+}
+function acceptanceWaiting(){
+  const p = (ov.projects || []).find(x => x.id === current);
+  const a = p && p.acceptance;
+  return !!(a && (a.status === "AWAITING_HUMAN" || a.status === "GAPS") && !a.stale);
+}
+function paintLastDone(box, info){
+  const ld = box.querySelector(".lastdone");
+  if(!ld) return;
+  const done = info.last_done;
+  if(done && !info.thinking){
+    const when = new Date(done.finished_at).toLocaleTimeString("zh-CN",{hour12:false, hour:"2-digit", minute:"2-digit"});
+    const what = done.task_title || (done.task_id ? "任务 " + done.task_id.split(":").pop() : "");
+    const dur = done.duration_ms != null ? flowSecs(Math.round(done.duration_ms/1000)) : "";
+    ld.textContent = `上次 ${when}${what ? " · " + what : ""}${dur ? " · 用时 " + dur : ""}`;
+    ld.title = ld.textContent;
+  } else { ld.textContent = ""; ld.title = ""; }
+}
+function bindMetaActions(box, info){
+  const t = box.querySelector(".task");
+  if(t){
+    const tid = info.thinking ? info.task_id : info.last_done?.task_id;
+    t.dataset.tid = tid || ""; t.style.cursor = tid ? "copy" : "";
+    if(!t.dataset.bound){ t.dataset.bound = "1";
+      t.addEventListener("click", e=>{ e.stopPropagation(); const id = t.dataset.tid;
+        if(id){ navigator.clipboard?.writeText(id).catch(()=>{}); toast("已复制任务 ID"); } }); }
+  }
+  const m = box.querySelector(".model");
+  if(m && !m.dataset.bound){ m.dataset.bound = "1";
+    m.addEventListener("click", e=>{ e.stopPropagation(); m.classList.toggle("expanded"); }); }
+}
+const prevAgentState = new Map();
+function flashOnChange(box, key, state){
+  const prev = prevAgentState.get(key);
+  prevAgentState.set(key, state);
+  if(prev === undefined || prev === state) return;
+  const cls = state === "done" && prev === "run" ? "flash-done" : state === "run" ? "flash-run" : "";
+  if(!cls) return;
+  box.classList.remove("flash-done", "flash-run"); void box.offsetWidth;
+  box.classList.add(cls);
+  setTimeout(()=>box.classList.remove(cls), 1700);
+}
+function renderAgents(d){
+  for(const r of ["manager","architect","reviewer"]){
+    const info = d.roles[r] || {}, box = $("ag-"+r);
+    if(!box) continue;
+    flashOnChange(box, r, info.thinking ? "run" : info.last_done ? "done" : "idle");
+    box.classList.toggle("thinking", !!info.thinking);
+    box.classList.toggle("blocked", false);
+    box.classList.toggle("done", !info.thinking && !!info.last_done);
+    const waiting = !info.thinking && ((r === "manager" && !!draftState) ||
+                                       (r === "reviewer" && acceptanceWaiting()));
+    box.classList.toggle("waiting", waiting);
+    const state = info.thinking ? `工作中 ${flowSecs(info.elapsed_s)}` : waiting ? "等我处理" : "空闲";
+    const st = box.querySelector(".state");
+    if(st.textContent !== state){ st.textContent = state; st.title = state; }
+    const m = box.querySelector(".model");
+    if(m){ const mTxt = shortModel(info.model || "");
+      if(m.textContent !== mTxt){ m.textContent = mTxt; m.title = info.model || ""; } }
+    const ex = box.querySelector(".exec");
+    if(ex){  // reasoning effort gets its own line, same as Developer cards:
+             // sharing the model line truncated both ("agnes-2.5-flash · med…")
+      const eff = (d.effort || {})[r] || "";
+      if(ex.textContent !== eff){ ex.textContent = eff; ex.title = eff; } }
+    const t = box.querySelector(".task");
+    // Idle cards used to say 空闲 (state line) and 当前没有任务 (task line) —
+    // the same fact twice. The task line now only appears when it adds
+    // information: working, or waiting on the user.
+    t.textContent = info.thinking ? (info.activity || info.task_title || (info.task_id ? "任务 " + info.task_id : (r==="manager"||r==="architect" ? "规划 / 验收" : "进行中")))
+      : waiting ? (r === "manager" ? "计划草稿待你批准" : "整体验收待你处理") : "";
+    t.title = t.textContent;
+    paintLastDone(box, info);
+    bindMetaActions(box, info);
+  }
+  renderDevelopers(d);
+}
+let devSig = "";
+function renderDevelopers(d){
+  const col = $("devCol"); if(!col) return;
+  let roster = d.developers || [];
+  if(!roster.length){  // older payload: fall back to the aggregate developer role
+    const info = (d.roles || {}).developer || {};
+    roster = [{id:"developer", name:"", model:info.model, executor:"",
+               thinking:info.thinking, task_id:info.task_id, task_title:info.task_title,
+               elapsed_s:info.elapsed_s, last_done:info.last_done}];
+  }
+  const sig = roster.map(x=>x.id).join(",");
+  if(sig !== devSig){
+    devSig = sig;
+    col.replaceChildren(...roster.map(dev => {
+      const box = el("div",{class:"agent dev", id:"ag-"+dev.id});
+      box.append(el("div",{class:"body"},
+        el("div",{class:"name"}), el("div",{class:"state"}),
+        el("div",{class:"meta mono model"}), el("div",{class:"meta exec"}),
+        el("div",{class:"meta task"}),
+        el("div",{class:"meta lastdone"})));
+      return box;
+    }));
+  }
+  for(const dev of roster){
+    const box = $("ag-"+dev.id); if(!box) continue;
+    flashOnChange(box, dev.id, dev.thinking ? "run" : dev.last_done ? "done" : "idle");
+    box.classList.toggle("thinking", !!dev.thinking);
+    box.classList.toggle("done", !dev.thinking && !!dev.last_done);
+    const name = box.querySelector(".name");
+    const nsig = (dev.name || "") + "|" + dev.id;
+    if(box.dataset.nsig !== nsig){ box.dataset.nsig = nsig;
+      name.replaceChildren(roleIcon("developer"), document.createTextNode(dev.name || dev.id),
+        el("small",{},"Developer"),
+        ...(dev.name ? [el("span",{class:"devid"}, dev.id)] : []));
+      name.title = dev.id; }
+    const st = box.querySelector(".state");
+    const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}` : "空闲";
+    if(st.textContent !== state){ st.textContent = state; st.title = state; }
+    const m = box.querySelector(".model");
+    const mText = shortModel(dev.model || "");
+    if(m.textContent !== mText){ m.textContent = mText;
+      m.title = (dev.model || "") + (dev.provider ? " · " + dev.provider : ""); }
+    const ex = box.querySelector(".exec");
+    if(ex){  // executor + reasoning get their own line: sharing the model line
+             // truncated both ("cbai/deepseek… · opencod…") at card width
+      const parts = [];
+      if(dev.executor && dev.executor !== "llm") parts.push(dev.executor);
+      if(dev.reasoning) parts.push(dev.reasoning);
+      const exText = parts.join(" · ");
+      if(ex.textContent !== exText){ ex.textContent = exText; ex.title = exText; } }
+    const t = box.querySelector(".task");
+    const tText = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "";
+    if(t.textContent !== tText){ t.textContent = tText; t.title = tText; }
+    paintLastDone(box, dev);
+    bindMetaActions(box, dev);
+  }
+}
+// Line geometry between two boxes. kind: "fwd" (flow direction), "back"
+// (reviewer -> developer: the bottom-most Developer is routed along the
+// bottom; any Developer above it is reached through the gap between its own
+// card and the card below, so the line never sweeps across a sibling card),
+// "return" (reviewer -> manager, routed along the top). Handles the wide
+// 4-column layout and the narrow 2x2 fallback, including the stacked
+// Developer column.
+function edgeGeom(fromId, toId, kind, flow, nextId){
+  const fr = flow.getBoundingClientRect();
+  const R = id => { const b = $(id).getBoundingClientRect();
+    return {l:b.left-fr.left, r:b.right-fr.left, t:b.top-fr.top, b:b.bottom-fr.top,
+            cx:(b.left+b.right)/2-fr.left, cy:(b.top+b.bottom)/2-fr.top}; };
+  const a = R(fromId), z = R(toId), pad = 5;
+  const wide = Math.abs(R("ag-manager").cy - R("ag-reviewer").cy) < 20;
+  if(kind === "back"){
+    if(nextId){  // a sibling card sits below: thread the inter-card gap
+      const nz = R(nextId), yc = (z.b + nz.t) / 2, x2 = z.cx + 10;
+      return {d:`M${a.l-pad},${yc} L${x2},${yc} L${x2},${z.b+2}`,
+              lx:(a.l + x2)/2, ly:yc-6, anchor:"middle"};
+    }
+    const y = Math.max(a.b, z.b) + 22, x1 = a.cx - 10, x2 = z.cx + 10;
+    return {d:`M${x1},${a.b+2} Q${(x1+x2)/2},${y} ${x2},${z.b+2}`, lx:(x1+x2)/2, ly:y+2, anchor:"middle"};
+  }
+  if(kind === "return"){
+    if(wide){
+      const y = Math.max(a.b, z.b) + 42;
+      return {d:`M${a.cx},${a.b+2} L${a.cx},${y} L${z.cx},${y} L${z.cx},${z.b+2}`,
+              lx:(a.cx+z.cx)/2, ly:y+15, anchor:"middle"};
+    }
+    const midY = (a.t + z.b) / 2;
+    return {d:`M${a.cx},${a.t-pad} L${a.cx},${midY} L${z.cx},${midY} L${z.cx},${z.b+pad}`,
+            lx:z.cx+10, ly:midY+4, anchor:"start", hideNarrow:true};
+  }
+  if(Math.abs(a.cy - z.cy) < 24)
+    return {d:`M${a.r+pad},${a.cy} L${z.l-pad},${z.cy}`, lx:(a.r+z.l)/2, ly:a.cy-8, anchor:"middle"};
+  if(Math.abs(a.cx - z.cx) < 30)
+    return {d:`M${a.cx},${a.b+pad} L${z.cx},${z.t-pad}`, lx:a.cx-10, ly:(a.b+z.t)/2+4, anchor:"end", hideNarrow:true};
+  if(wide || z.l >= a.r - 4){
+    const midX = (a.r + z.l) / 2;
+    return {d:`M${a.r+pad},${a.cy} L${midX},${a.cy} L${midX},${z.cy} L${z.l-pad},${z.cy}`,
+            lx:midX, ly:Math.min(a.cy, z.cy)-8, anchor:"middle"};
+  }
+  const midY = (a.b + z.t) / 2;
+  return {d:`M${a.cx},${a.b+pad} L${a.cx},${midY} L${z.cx},${midY} L${z.cx},${z.t-pad}`,
+          lx:a.cx-10, ly:midY+4, anchor:"end", hideNarrow:true};
+}
+const LABEL_PAD_X = 4, LABEL_H = 15;
+// Box occupied by a label whose anchor point sits at (x, y): the backdrop
+// plate behind the text (see renderEdges).
+function labelBoxAt(x, y, anchor, w){
+  const bx = anchor === "start" ? x - LABEL_PAD_X
+           : anchor === "end" ? x - w - LABEL_PAD_X
+           : x - w / 2 - LABEL_PAD_X;
+  return {l: bx, t: y - LABEL_H + 3.5, r: bx + w + LABEL_PAD_X * 2, b: y + 3.5};
+}
+// The geometry's label point usually lands in the gap between cards, but on
+// tall real-world cards it can sit on top of a card's text — the label has a
+// backing plate, yet still hides what is under it (e.g. the acceptance label
+// over developer-b's model name). Sample points along the edge path, keeping
+// the geometry's offset from the path, and take the first whose box clears
+// every card. Card boxes are shrunk a few px for the test: grazing a card's
+// padding is fine, covering its text is not. Returns null when every
+// candidate overlaps, so the caller keeps the geometry's own point.
+function pickLabelPoint(line, geo, w, cardRects){
+  let L = 0, mid;
+  try { L = line.getTotalLength(); mid = line.getPointAtLength(L / 2); }
+  catch(err){ return null; }
+  if(!L) return null;
+  const ox = geo.lx - mid.x, oy = geo.ly - mid.y;
+  const clear = (x, y) => {
+    const b = labelBoxAt(x, y, geo.anchor, w), s = 4;
+    return !cardRects.some(c => b.l < c.r - s && b.r > c.l + s && b.t < c.b - s && b.b > c.t + s);
+  };
+  for(const t of [0.5, 0.35, 0.65, 0.25, 0.75, 0.15, 0.85]){
+    let p;
+    try { p = line.getPointAtLength(L * t); } catch(err){ return null; }
+    const x = p.x + ox, y = p.y + oy;
+    if(clear(x, y)) return {x, y};
+  }
+  return null;
+}
+let lastEdgeSig = "";
+function renderEdges(d){
+  const flow = $("flow"), g = $("flowEdges"), defs = $("flowSvg").querySelector("defs");
+  if(!flow.offsetWidth) return;  // tab hidden
+  const anchors = ["ag-manager","ag-architect","ag-reviewer",
+    ...[...flow.querySelectorAll(".agent")].map(b=>b.id)];
+  const sig = JSON.stringify([d.edges.map(e=>[e.from,e.to,e.label,e.active,e.last_at]),
+    anchors.map(id=>{ const b=$(id); return b ? [b.offsetLeft,b.offsetTop,b.offsetWidth,b.offsetHeight] : 0; })]);
+  if(sig === lastEdgeSig) return;
+  lastEdgeSig = sig;
+  g.innerHTML = ""; defs.innerHTML = "";
+  const NS = "http://www.w3.org/2000/svg";
+  const mk = (tag, attrs) => { const e=document.createElementNS(NS, tag); for(const [k,v] of Object.entries(attrs)) e.setAttribute(k,v); return e; };
+  const devs = (d.developers && d.developers.length) ? d.developers : [{id:"developer", thinking:false}];
+  const elId = role => role === "developer" ? null : "ag-"+role;
+  const pendingLabels = [];  // drawn after all lines so labels sit on top
+  for(const e of d.edges){
+    const rk = e.from+">"+e.to;
+    const kind = rk === "reviewer>developer" ? "back" : rk === "reviewer>manager" ? "return" : "fwd";
+    let pairs;
+    if(e.from === "developer") pairs = devs.map(x => ["ag-"+x.id, elId(e.to), x, null]);
+    else if(e.to === "developer") pairs = devs.map((x, i) => [elId(e.from), "ag-"+x.id, x,
+      i + 1 < devs.length ? "ag-"+devs[i+1].id : null]);
+    else pairs = [[elId(e.from), elId(e.to), null, null]];
+    let labelled = false;
+    for(const [fid, tid, dev, nextId] of pairs){
+      if(!$(fid) || !$(tid)) continue;
+      let active = e.active;
+      if(dev && e.to === "developer" && dev.thinking) active = true;
+      const geo = edgeGeom(fid, tid, kind, flow, nextId); if(!geo) continue;
+      const color = active ? (EDGE_COLOR[rk]||"#2f5bea") : "var(--edge-idle)";
+      const mid = "arrow-"+fid+"-"+tid;
+      const marker = mk("marker",{id:mid, viewBox:"0 0 10 10", refX:"6", refY:"5", markerWidth:"3.2", markerHeight:"3.2", orient:"auto-start-reverse"});
+      marker.append(mk("path",{d:"M0,0 L10,5 L0,10 z", fill:color})); defs.append(marker);
+      const line = mk("path",{d:geo.d, class:"edge"+(active?" on":""), "marker-end":`url(#${mid})`, "data-edge":rk});
+      line.style.stroke = color;
+      const title = mk("title",{}); title.textContent = `${e.label}${e.last_at?" · 上次 "+fmtMDHM(new Date(e.last_at * 1000).toISOString()):""}`; line.append(title);
+      g.append(line);
+      if(labelled) continue;
+      if(geo.hideNarrow && flow.offsetWidth < 320) continue;
+      labelled = true;
+      pendingLabels.push({geo, e, rk, line});
+    }
+  }
+  // Card boxes in flow coordinates, for label placement (pickLabelPoint).
+  const fr = flow.getBoundingClientRect();
+  const cardRects = [...flow.querySelectorAll(".agent")].map(b => {
+    const r = b.getBoundingClientRect();
+    return {l: r.left - fr.left, t: r.top - fr.top, r: r.right - fr.left, b: r.bottom - fr.top};
+  });
+  for(const {geo, e, rk, line} of pendingLabels){
+    const txt = mk("text",{"text-anchor":geo.anchor, class:"elabel"+(e.active?" on":"")});
+    if(e.active) txt.style.fill = EDGE_COLOR[rk]||"#2f5bea";
+    // Label text is just the handoff name now: the old "+ relAgo date"
+    // suffix made labels wider than the inter-card gap, so even with the
+    // backing plate they landed on card text. The time lives in the line's
+    // <title> tooltip instead.
+    txt.textContent = e.label;
+    const grp = mk("g",{class:"elabel-g"});
+    grp.append(txt);
+    g.append(grp);
+    // Backdrop sized to the rendered text: the label usually sits in the gap
+    // between cards but is wider than the gap, so without a backing plate it
+    // reads as cut by the neighbouring card edges. The anchor point itself is
+    // chosen along the path so the plate does not cover a card's text.
+    let w = 0;
+    try { w = txt.getComputedTextLength(); } catch(err){}
+    let lx = geo.lx, ly = geo.ly;
+    if(w > 0 && line){
+      const pt = pickLabelPoint(line, geo, w, cardRects);
+      if(pt){ lx = pt.x; ly = pt.y; }
+    }
+    txt.setAttribute("x", lx);
+    txt.setAttribute("y", ly);
+    if(w > 0){
+      const box = labelBoxAt(lx, ly, geo.anchor, w);
+      const rect = mk("rect",{x: box.l, y: box.t, width: w + LABEL_PAD_X * 2, height: LABEL_H, rx: 4, class:"elabel-bg"});
+      rect.style.fill = "var(--card)";
+      rect.style.stroke = "var(--line)";
+      grp.insertBefore(rect, txt);
+    }
+  }
+}
+function renderFlow(d){ if(!d) return; flowData = d; $("flowLoad")?.remove(); renderAgents(d); renderEdges(d); syncInspector(false); updateTopStat();
+  const fc=$("flowCost");
+  if(fc){ const cst=d.cost;
+    fc.textContent = cst && cst.calls ? `累计估算 ${fmtUsd(cst.usd)} · 令牌 ${((cst.input_tokens||0)+(cst.output_tokens||0)).toLocaleString("en-US")}` : "";
+    fc.title = "按价格表（设置→模型价格）把全部调用令牌折算的估算值；走免费额度时实际不花钱。未定价模型的调用只计令牌、不计金额。";
+  } }
+
+// ---------- flow node inspector: click a card, see its recent model calls
+let inspectKey=null, inspectSig="";
+function agentInfo(key){
+  if(!flowData) return null;
+  if(flowData.roles && flowData.roles[key]) return {info:flowData.roles[key], role:key, name:""};
+  const dev=(flowData.developers||[]).find(d=>d.id===key);
+  if(dev) return {info:dev, role:"developer", name:dev.name||""};
+  return null;
+}
+function openInspector(key){ inspectKey=key; inspectSig=""; $("inspectorCard").hidden=false; syncInspector(true); }
+function closeInspector(){
+  inspectKey=null; $("inspectorCard").hidden=true;
+  document.querySelectorAll("#flow .agent.sel").forEach(b=>b.classList.remove("sel"));
+}
+function syncInspector(force){
+  if(!inspectKey) return;
+  const found=agentInfo(inspectKey); if(!found) return;
+  const {info, role, name}=found;
+  const sig=[info.thinking?"1":"0", info.task_id||"", info.last_done?.task_id||"", info.last_done?.status||"",
+    info.usage?.run_tokens||0, info.usage?.total_tokens||0, info.usage?.total_unmetered||0].join("|");
+  document.querySelectorAll("#flow .agent").forEach(b=>b.classList.toggle("sel", b.id==="ag-"+inspectKey));
+  if(!force && sig===inspectSig) return;
+  inspectSig=sig;
+  const dispName = role==="developer" ? (name||inspectKey) : (AIDT.label("role",role).split(" ")[0]||role);
+  const head=$("inspHead"); head.innerHTML="";
+  head.append(roleIcon(role), el("b",{},dispName),
+    el("span",{class:"hint"},role==="developer"?("Developer · "+inspectKey):role),
+    el("button",{class:"btn btn-sm x",onclick:closeInspector},"关闭"));
+  const body=$("inspBody"); body.innerHTML="";
+  const state = info.thinking ? `执行中 ${flowSecs(info.elapsed_s||0)}`
+    : info.last_done ? (info.last_done.status==="OK" ? "已完成" : "上次未成功") : "尚未开始";
+  const meta=el("div",{class:"insp-meta"});
+  meta.append(el("div",{},"状态："+state));
+  if(info.model) meta.append(el("div",{},"模型：",el("span",{class:"mono"},info.model+(info.executor&&info.executor!=="llm"?" · "+info.executor:""))));
+  if(info.thinking && (info.task_title||info.task_id)) meta.append(el("div",{},"当前任务："+(info.task_title||info.task_id)));
+  if(info.last_done){ const dn=info.last_done;
+    meta.append(el("div",{},"上次任务："+(dn.task_title||dn.task_id||"")+(dn.duration_ms!=null?` · 用时 ${flowSecs(Math.round(dn.duration_ms/1000))}`:""))); }
+  const usageTxt = usageLineText(info);
+  if(usageTxt) meta.append(el("div",{class:"costline"}, usageTxt));
+  const tid = info.thinking ? info.task_id : info.last_done?.task_id;
+  if(tid) meta.append(el("div",{},el("button",{class:"btn btn-sm",onclick:()=>openTaskOnBoard(tid)},"在看板查看此任务")));
+  body.append(meta);
+  const listBox=el("div",{});
+  body.append(el("h4",{style:"margin:4px 0 6px;font-size:var(--text-base)"},"最近调用（点击展开全文）"), listBox);
+  loadCalls(inspectKey, listBox);
+}
+async function loadCalls(key, box){
+  box.innerHTML=""; box.append(el("div",{class:"hint"},"加载中…"));
+  try{
+    const d=await api("/api/calls?project="+encodeURIComponent(current||""));
+    const rows=(d.calls||[]).filter(c=>c.role===key).slice(0,8);
+    box.innerHTML="";
+    if(!rows.length){ box.append(el("div",{class:"hint"},"暂无用量记录")); return; }
+    for(const c of rows) box.append(callRow(c));
+  }catch(e){ box.innerHTML=""; box.append(el("div",{class:"hint"},"用量日志加载失败")); }
+}
+function callRow(c){
+  const stCls = c.status==="OK" ? "st-ok" : (c.status==="RUNNING" ? "st-run" : ((c.status==="ERROR"||c.status==="FAILED") ? "st-err" : ""));
+  const dur = c.duration_ms!=null ? flowSecs(Math.round(c.duration_ms/1000)) : (c.elapsed_s!=null ? flowSecs(c.elapsed_s)+"…" : "");
+  const row=el("div",{class:"callrow"},
+    el("div",{class:"r1"},
+      el("span",{class:"tm"},(c.created_at||"").slice(11,19)),
+      el("span",{class:"md mono"},c.model||c.kind||""),
+      el("span",{class:stCls},c.status||""),
+      el("span",{class:"tm"},dur),
+      (c.input_tokens||0) === 0 && (c.output_tokens||0) === 0
+        ? el("span",{class:"tm",title:"执行器没有上报这次调用的用量"},"未计量")
+        : el("span",{class:"tm"},`入 ${c.input_tokens||0} / 出 ${c.output_tokens||0}`),
+      c.cost_usd!=null ? el("span",{class:"tm"},fmtUsd(c.cost_usd)) : ""),
+    c.output_preview ? el("div",{class:"pv"},c.output_preview) : "");
+  let open=false, det=null;
+  row.addEventListener("click",async()=>{
+    if(open){ det?.remove(); det=null; open=false; return; }
+    open=true; det=el("div",{class:"hint"},"加载全文…"); row.append(det);
+    try{
+      const full=await api("/api/calls/"+c.id);
+      det.remove();
+      const cut=t=>{ t=t||""; return t.length>5000 ? t.slice(0,5000)+"\n…（已截断）" : t; };
+      det=el("div",{},
+        el("div",{class:"hint",style:"margin-top:6px"},"输入"), el("pre",{class:"calltext"},cut(full.input_text)),
+        el("div",{class:"hint"},"输出"), el("pre",{class:"calltext"},cut(full.output_text)));
+      row.append(det);
+    }catch(e){ det.textContent="全文加载失败"; }
+  });
+  return row;
+}
+for(const r of ["manager","architect","reviewer"]) $("ag-"+r)?.addEventListener("click",()=>openInspector(r));
+$("devCol")?.addEventListener("click",e=>{ const b=e.target.closest(".agent"); if(b) openInspector(b.id.slice(3)); });
+let flowBusy = false;
+async function pollFlow(){
+  if(document.visibilityState!=="visible" || !$("runView").classList.contains("on") || flowBusy) return;
+  flowBusy = true;
+  try { const d = await api("/api/flow"+(current?`?project=${encodeURIComponent(current)}`:""));
+    flowError = ""; markNet(true); renderFlow(d); }
+  catch(e){ flowError = e.message || "读取失败"; markNet(false); }
+  finally { flowBusy = false; }
+  const st = $("flowStale"); if(st) st.hidden = !flowError;
+}
+window.addEventListener("resize", ()=>flowData && renderEdges(flowData));
+document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="visible"){ refresh(); loadJobs(); pollFlow(); }});
+
+let sseOpen = false;
+function syncBoardProject(){
+  const f=$("boardFrame");
+  if(f && f.src) f.contentWindow?.postMessage({type:"aidt-project", project:current}, location.origin);
+}
+function openTaskOnBoard(taskId){
+  const f=$("boardFrame"), q="token="+encodeURIComponent(TOKEN)+"&embed=1";
+  const fresh=!f.src;
+  if(fresh) f.src="/dashboard?"+q+(current?"&project="+encodeURIComponent(current):"");
+  showTab("board");
+  setTimeout(()=>f.contentWindow?.postMessage({type:"aidt-task", project:current, task:taskId}, location.origin), fresh?600:80);
+}
+function notifyFrames(){
+  for(const id of ["boardFrame","settingsFrame"]){
+    const f=$(id);
+    if(f && f.src) f.contentWindow?.postMessage({type:"aidt-change"}, location.origin);
+  }
+}
+function connectEvents(){
+  if(!window.EventSource) return;
+  const t=new URLSearchParams(location.search).get("token")||"";
+  const es=new EventSource("/api/events/stream?token="+encodeURIComponent(t));
+  es.onopen = ()=>{ sseOpen = true; };
+  es.onerror = ()=>{ sseOpen = false; };
+  let timer=null;
+  es.addEventListener("change",()=>{
+    if(timer) return;
+    timer=setTimeout(()=>{ timer=null; if(document.visibilityState==="visible"){
+      refresh(); loadJobs(); pollFlow(); notifyFrames();
+    }},250);
+  });
+}
+const ROLE_ICONS = {
+  manager: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V3"/><path d="M4 4c4-2 8 2 12 0v9c-4 2-8-2-12 0"/></svg>',
+  architect: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><path d="M11 7 5 21M13 7l6 14M8.6 14h6.8"/></svg>',
+  developer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg>',
+  reviewer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg>',
+};
+function roleIcon(role){
+  const s = el("span",{class:"role-ic "+role});
+  s.innerHTML = ROLE_ICONS[role] || "";
+  return s;
+}
+for(const el2 of document.querySelectorAll(".agent .name[data-role]")){
+  const r=el2.dataset.role, [zh,en]=AIDT.label("role",r).split(" ");
+  el2.textContent=""; el2.append(roleIcon(r), zh+" "); el2.append(el("small",{},en||""));
+}
+for(const btn of document.querySelectorAll(".records-tabs button[data-rtab]")){
+  btn.onclick = () => {
+    const k = btn.dataset.rtab;
+    for(const b of document.querySelectorAll(".records-tabs button[data-rtab]")){
+      const on = b.dataset.rtab === k;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", String(on));
+    }
+    for(const p of document.querySelectorAll(".rtab-pane")){
+      p.hidden = p.id !== "pane-"+k;
+    }
+  };
+}
+const dispMenu = $("dispMenu");
+if(dispMenu){
+  document.addEventListener("click", e=>{ if(dispMenu.open && !dispMenu.contains(e.target)) dispMenu.open = false; });
+  dispMenu.querySelectorAll("select").forEach(s=>s.addEventListener("change", ()=>{ dispMenu.open = false; }));
+}
+// ---------- rail collapse: icon bar under ~1100px, manual choice wins
+const railEl = $("rail");
+function applyRail(){
+  if(!railEl) return;
+  const manual = localStorage.getItem("aidt.rail");
+  const mini = manual ? manual === "mini" : window.innerWidth < 1100;
+  railEl.classList.toggle("mini", mini);
+  const tg = $("railToggle");
+  if(tg){ tg.classList.toggle("flip", mini); tg.title = mini ? "展开侧栏" : "折叠侧栏"; }
+}
+if($("railToggle")) $("railToggle").onclick = () => {
+  const mini = !railEl.classList.contains("mini");
+  localStorage.setItem("aidt.rail", mini ? "mini" : "full");
+  applyRail();
+};
+window.addEventListener("resize", applyRail);
+applyRail();
+if($("copyLog")) $("copyLog").onclick = async () => {
+  const id = openJobId || jobId, buf = id ? jobBuf.get(id) : null;
+  const txt = buf ? buf.lines.join("\n") : "";
+  if(!txt){ toast("先展开一个操作块"); return; }
+  try { await navigator.clipboard.writeText(txt); toast("已复制日志"); }
+  catch(e){ toast("复制失败"); }
+};
+connectEvents();
+refresh(); loadJobs();
+pollFlow();
+// Poll independently of SSE/jobs: a plan can finish while a real run is still
+// starting, and a CLI-driven run never appears in jobsCache. Stopping here left
+// the team view frozen on "空闲" even though work continued.
+setInterval(pollFlow, 1500);
+setInterval(()=>{
+  if(document.visibilityState!=="visible") return;
+  const now = Date.now();
+  if(now - lastOvAt >= (sseOpen ? 30000 : 4000)){ refresh(); loadJobs(); }
+  const j=jobsCache.find(x=>x.id===jobId);
+  if(jobId && (!j || j.status==="running")) pollLog();
+}, 1000);
+
+// ---------- 项目总览 summary card (data: /api/overview + /api/flow + /api/jobs + /api/errors)
+// Reorganises the existing project information: repo path + default branch, real task
+// counts, the four-role state, configuration problems and the latest run / error. The
+// four-role flow diagram (团队协作) and the ①…④ business controls stay untouched, and
+// 运行历史 stays a secondary entry: it reads /api/jobs, exactly like this card.
+let flowError = "", errorsState = {loaded:false, count:0, errs:0, warns:0, msg:""}, ovJobs = [], lastErrSig = "", lastErrRows = [];
+const OV_ROLES = ["manager","architect","developer","reviewer"];
+function setPill(id, cls, text){
+  const b = $(id); if(!b) return;
+  b.className = "pill mini-pill" + (cls ? " " + cls : "");
+  b.textContent = text;
+}
+function roleChip(role, info, blocked){
+  const name = (L("role", role) || role).split(" ")[0];
+  let cls = "ov-chip", txt = "空闲";
+  if(info.thinking){ cls += " think"; txt = "执行中 " + flowSecs(info.elapsed_s); }
+  else if(blocked){ cls += " blocked"; txt = "阻塞"; }
+  else if(info.last_done){ cls += " done"; txt = "已完成"; }
+  const chip = el("span",{class:cls,"data-role":role}, name + "·" + txt);
+  chip.title = info.thinking ? (info.task_title || info.task_id || "进行中") : (info.model || "");
+  return chip;
+}
+function updateTopStat(){
+  updateStatusBar();
+}
+/* One-glance status bar under the top bar: current project, overall state,
+   running count, pending-approval button and the cost estimate. Everything on
+   it is derived from the same data the top stat and overview already load. */
+function updateStatusBar(){
+  const bar = $("statusBar"); if(!bar) return;
+  const proj = (ov.projects||[]).find(x=>x.id===current);
+  let n=0;
+  if(flowData){ for(const info of Object.values(flowData.roles||{})) if(info.thinking) n++;
+    for(const d of flowData.developers||[]) if(d.thinking) n++; }
+  const counts = (proj && proj.counts) || {};
+  const blocked = ((counts.BLOCKED||0) + (counts.FAILED||0)) > 0;
+  // One status sentence for the whole app (run page card, issues queue and
+  // this bar must not contradict each other): blocked > running > waiting
+  // on the user (human decision, then the automatic Manager check) > idle.
+  const anyHuman = (ov.projects||[]).some(p=>{ const a=p.acceptance||{};
+    return (a.status==="AWAITING_HUMAN" || a.status==="GAPS") && !a.stale; });
+  const anyMgr = (ov.projects||[]).some(p=>(p.acceptance||{}).status==="NEEDS_MANAGER_CHECK");
+  $("sbDot").className = "dot" + (blocked ? " sb-err" : n ? " sb-run" : "");
+  $("sbState").textContent = blocked ? "有阻塞" : n ? "执行中"
+    : anyHuman ? "等你验收" : anyMgr ? "待 Manager 验收" : "空闲";
+  // "运行中 0" next to "空闲" said the same thing twice; only show a count
+  // when something is actually running.
+  $("sbRun").hidden = n === 0;
+  $("sbRun").textContent = `运行中 ${n}`;
+  const slot = $("sbPending"); slot.innerHTML = "";
+  const pending = (ov.projects||[]).filter(p=>{ const a=p.acceptance||{};
+    return (a.status==="AWAITING_HUMAN" || a.status==="GAPS") && !a.stale; });
+  if(pending.length){
+    const b = el("button",{class:"btn btn-sm warn-btn"},`待你处理 ${pending.length}`);
+    b.title = "有项目在等你验收";
+    b.onclick = ()=>{ showTab("issues"); };
+    slot.append(b);
+  }
+  const issBadge = $("issBadge");
+  if(issBadge){ const nBlk = (ov.projects || []).reduce((a,p)=>{ const c=p.counts||{};
+      return a + (((c.BLOCKED||0)+(c.FAILED||0)) > 0 ? 1 : 0); }, 0);
+    const nIss = pending.length + nBlk;  // badge = items waiting on the user, not the error count
+    issBadge.hidden = !nIss; issBadge.textContent = nIss; }
+  const errEl = $("sbErr");
+  if(errorsState.loaded && (errorsState.errs || 0) > 0){ errEl.hidden = false;
+    errEl.innerHTML = "";
+    errEl.append(el("span",{class:"sb-err-t"}, `错误 ${errorsState.errs}`));
+    if(errorsState.warns) errEl.append(el("span",{class:"sb-warn-t"}, ` · 警告 ${errorsState.warns}`)); }
+  else if(errorsState.loaded && (errorsState.warns || 0) > 0){ errEl.hidden = false;
+    errEl.innerHTML = ""; errEl.append(el("span",{class:"sb-warn-t"}, `警告 ${errorsState.warns}`)); }
+  else errEl.hidden = true;
+  const cst = flowData && flowData.cost;
+  $("sbCost").textContent = cst && cst.calls
+    ? `估算 ${fmtUsd(cst.usd)} · 令牌 ${((cst.input_tokens||0)+(cst.output_tokens||0)).toLocaleString("en-US")}` : "";
+  $("sbCost").title = "按价格表（设置 → 模型价格）折算的估算值；未计量的调用（执行器未上报用量，如部分 OpenCode 调用）不计入";
+}
+function renderFlowOverview(){
+  updateTopStat();
+  const box = $("ovFlow"); if(!box) return;
+  box.innerHTML = "";
+  if(flowError && !flowData){
+    setPill("ovFlowState","err","读取失败");
+    box.append(el("div",{class:"ov-empty err"},"/api/flow 读取失败：" + flowError));
+    return;
+  }
+  if(!flowData){
+    setPill("ovFlowState","","加载中…");
+    box.append(el("div",{class:"ov-empty"},"正在读取 /api/flow…"));
+    return;
+  }
+  setPill("ovFlowState","ok","实时");
+  const proj = (ov.projects || []).find(x=>x.id===current);
+  const blocked = ((proj?.counts?.BLOCKED||0) + (proj?.counts?.FAILED||0)) > 0;
+  const roles = flowData.roles || {};
+  const row = el("div",{class:"ov-state"});
+  for(const r of OV_ROLES) row.append(roleChip(r, roles[r] || {}, blocked));
+  box.append(row);
+  // empty state: all four roles exist but nobody has called a model yet
+  if(!OV_ROLES.some(r=>roles[r]?.thinking || roles[r]?.last_done))
+    box.append(el("div",{class:"ov-empty"}, flowData.note || "四个角色都还没有用量记录（空闲）。"));
+}
+/* Project status strip inside the flow card (the old 项目总览 column is
+   gone): task-state counts for the current project, repo trouble, and
+   config problems. Name/path/branch live in the status bar + settings. */
+function renderOverview(){
+  const box = $("flowMeta"); if(!box) return;
+  box.innerHTML = "";
+  if(!ovLoaded){
+    box.append(el("span",{class:"hint"},"正在读取项目状态…"));
+    renderFlowOverview();
+    return;
+  }
+  if(ov.error || !Array.isArray(ov.projects)){
+    box.append(el("span",{class:"fm-err"},"项目状态读取失败：" + (ov.error || "没有返回数据")),
+      el("button",{class:"btn btn-sm",onclick:()=>loadOverview()},"重试"));
+    renderFlowOverview();
+    return;
+  }
+  const p = ov.projects.find(x=>x.id===current);
+  if(!ov.projects.length){
+    box.append(el("span",{class:"hint"},"还没有登记任何项目，点顶部项目名、选「添加项目」登记一个（只登记路径，不改仓库）。"));
+  } else if(!p){
+    box.append(el("span",{class:"hint"},"未选择项目：请点顶部项目名切换。"));
+  } else {
+    const kinds = Object.entries(p.counts || {}).filter(([,v])=>v);
+    const wrap = el("div",{class:"ov-counts"});
+    wrap.title = "当前项目全部任务按状态的计数（与看板是同一批任务）";
+    if(!kinds.length) wrap.append(el("span",{class:"none"},"还没有任务（先完成第①步：规划并保存任务）"));
+    else wrap.append(el("span",{class:"fm-label"},"任务"));
+    for(const [k,v] of kinds)
+      wrap.append(el("span",{class:["BLOCKED","FAILED"].includes(k)?"c-err":"",title:`状态：${STATUS[k]||k}`}, (STATUS[k]||k) + " " + v));
+    box.append(wrap);
+    if(p.repo_ok === false) box.append(el("span",{class:"fm-err"},"仓库路径不存在"));
+  }
+  const problems = ov.problems || [];
+  if(problems.length){
+    box.append(el("span",{class:"fm-warn"},`⚠ ${problems.length} 项配置待处理`),
+      el("button",{class:"btn btn-sm primary",onclick:()=>showTab("settings")},"去模型设置"),
+      el("button",{class:"btn btn-sm",onclick:()=>start("config_check")},"检查配置"));
+  }
+  renderFlowOverview();
+}
+// "最近运行" card: /api/jobs only
+function renderRecentRuns(){
+  const box = $("recentRuns"); if(!box) return;
+  box.innerHTML = "";
+  const runs = ovJobs.length ? ovJobs : (jobsCache || []);
+  if(!runs.length){
+    box.append(el("div",{class:"empty"},"本次启动还没有运行记录。"));
+    return;
+  }
+  for(const j of runs.slice(0,5)){
+    const when = new Date(j.started*1000).toLocaleTimeString("zh-CN",{hour12:false});
+    box.append(el("div",{class:"job"+(j.id===jobId?" on":""),onclick:()=>selectJob(j.id)},
+      el("span",{class:"dot "+j.status}),
+      el("span",{},`${j.label}${j.project?" · "+j.project:""}`),
+      el("span",{class:"spacer"}),
+      el("span",{class:"empty"},`${JOBST[j.status]||j.status} ${when}`)));
+  }
+}
+
+// ---------- 项目总览 loader (self-contained: the card loads its own data)
+// /api/overview for the project (path, default branch, real counts, config problems),
+// /api/flow for the four-role state, /api/jobs for 最近运行 and /api/errors for 最近错误.
+// The existing loaders keep their behaviour; this only adds one fetch round so the card is
+// complete on every sub-tab (运行历史 included) and after a reload.
+async function loadOverview(){
+  try {
+    const [o, j, er] = await Promise.allSettled([
+      api("/api/overview"), api("/api/jobs"), api("/api/errors")]);
+    if(o.status === "fulfilled"){ ov = o.value; ovLoaded = true; markNet(true); }
+    else { ov = {projects:[], problems:[], error:String(o.reason?.message || o.reason)}; ovLoaded = true; markNet(false); }
+    if(j.status === "fulfilled"){ ovJobs = (j.value.jobs || []); renderRecentRuns(); }
+    if(er.status === "fulfilled"){
+      const d = er.value;
+      const _warns = (d.errors || []).filter(e => e.level === "WARN" || e.level === "WARNING").length;
+      errorsState = {loaded:true, errs:(d.failed_jobs || []).length + (d.errors || []).length - _warns,
+        warns:_warns, count:(d.failed_jobs || []).length + (d.errors || []).length, msg:""};
+    } else {
+      errorsState = {loaded:true, count:0, msg:String(er.reason?.message || er.reason)};
+    }
+  } catch(e){
+    ov = {projects:[], problems:[], error:String(e?.message || e)}; ovLoaded = true;
+  }
+  renderOverview();
+  if(!flowData) pollFlow();
+  return ov;
+}
+function startOverviewLoop(){
+  if(window.__aidtOverviewLoop) return;
+  window.__aidtOverviewLoop = true;
+  const tick = () => {
+    if(document.visibilityState!=="visible" || !$("runView").classList.contains("on")) return;
+    loadOverview();
+  };
+  setTimeout(tick, 0);
+  setInterval(tick, 5000);
+}
+// boot: the inline bootstrap at the end of app.html calls this after the page settled.
+window.startOverviewLoop = startOverviewLoop;
+window.loadOverview = loadOverview;

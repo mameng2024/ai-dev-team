@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from ai_dev_team.contract import extract_contract
 from ai_dev_team.domain import TaskSpec
 from ai_dev_team.domain import TaskStatus as S
 from ai_dev_team.gitdiff import collect_diff
@@ -61,8 +62,25 @@ def make_task(repo, tid="T1"):
     assert repo.status_of(tid) == S.TESTING
 
 
+def make_contract_task(repo, tid="T1", owned=("calc.py",)):
+    request = "修改 `calc.py`：提供 add(a, b)"
+    contract = extract_contract(request)
+    repo.create_task(TaskSpec(
+        id=tid, project_id="p1", title="fix add", description="add must add",
+        acceptance_criteria=["add(2,3)==5"], owned_files=list(owned),
+        required_symbols=["add"] if "calc.py" in owned else [],
+        contract_refs=list(owned)))
+    repo.save_plan("p1", request, {"summary": "s"}, [tid],
+                   contract=contract.model_dump())
+    repo.promote_ready()
+    c = repo.claim_next("developer-a", "m", 60)
+    repo.mark_running(c)
+    repo.finish_execution(c, success=True, exit_code=0)
+    assert repo.status_of(tid) == S.TESTING
+
+
 def pipeline(repo, ws, tmp_path):
-    cfg = Path(__file__).resolve().parents[1] / "config" / "agents.yaml"
+    cfg = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "agents.yaml"
     return ReviewPipeline(repo, Tester(), Reviewer(cfg), lambda _t: ws, base_ref="main")
 
 
@@ -87,6 +105,7 @@ def test_failing_tests_go_to_rework_with_output(repo, ws, tmp_path):
     assert pipeline(repo, ws, tmp_path).process("T1") == S.READY
     notes = repo.rework_notes("T1")
     assert "failed" in notes[0] and "test_add" in notes[0]
+    assert "[测试未通过]" in notes[0]                # source tag: distinguishable from review REWORK
     assert repo.reviews("T1") == []                    # reviewer never called
 
 
@@ -98,7 +117,9 @@ def test_empty_diff_is_rework(repo, ws, tmp_path, monkeypatch):
     git(ws, "checkout", "-q", "task/T1")
     make_task(repo)
     assert pipeline(repo, ws, tmp_path).process("T1") == S.READY
-    assert "No code changes" in repo.rework_notes("T1")[0]
+    note = repo.rework_notes("T1")[0]
+    assert "No code changes" in note
+    assert "[空改动]" in note                  # not mislabeled as 测试未通过
 
 
 def test_pass_in_separate_process_enters_merge_queue(repo, ws, tmp_path, monkeypatch):
@@ -110,6 +131,45 @@ def test_pass_in_separate_process_enters_merge_queue(repo, ws, tmp_path, monkeyp
     assert r["verdict"] == "PASS" and r["reviewer_model"] == "fake/reviewer"
 
 
+def test_contract_failure_goes_to_rework_without_review(repo, ws, tmp_path):
+    make_contract_task(repo, owned=("missing.py",))
+    (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    assert pipeline(repo, ws, tmp_path).process("T1") == S.READY
+    notes = repo.rework_notes("T1")
+    assert notes and "[Reviewer · 契约检查]" in notes[0] and "missing.py" in notes[0]
+    assert repo.reviews("T1") == []
+
+
+def test_contract_pass_reaches_merge_queue(repo, ws, tmp_path, monkeypatch):
+    make_contract_task(repo)
+    (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    monkeypatch.setenv("AI_DEV_TEAM_REVIEW_FAKE", str(verdict_file(tmp_path)))
+    assert pipeline(repo, ws, tmp_path).process("T1") == S.MERGE_QUEUED
+    report = repo.latest_artifact("T1", "CONTRACT_REPORT")
+    assert report and report["metadata"]["passed"]
+
+
+def test_reviewer_preflight_runs_before_llm(repo, ws, tmp_path, monkeypatch):
+    make_contract_task(repo)
+    (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    monkeypatch.setenv("AI_DEV_TEAM_REVIEW_FAKE", str(verdict_file(tmp_path)))
+    calls = []
+    real_preflight, real_review = Reviewer.preflight, Reviewer.review
+
+    def preflight(self, *args, **kwargs):
+        calls.append("preflight")
+        return real_preflight(self, *args, **kwargs)
+
+    def review(self, *args, **kwargs):
+        calls.append("llm")
+        return real_review(self, *args, **kwargs)
+
+    monkeypatch.setattr(Reviewer, "preflight", preflight)
+    monkeypatch.setattr(Reviewer, "review", review)
+    assert pipeline(repo, ws, tmp_path).process("T1") == S.MERGE_QUEUED
+    assert calls == ["preflight", "llm"]
+
+
 def test_reviewer_rework_then_fix_then_pass(repo, ws, tmp_path, monkeypatch):
     make_task(repo)
     (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
@@ -117,9 +177,9 @@ def test_reviewer_rework_then_fix_then_pass(repo, ws, tmp_path, monkeypatch):
         tmp_path, verdict="REWORK", score=50, required_fixes=["add type hints"])))
     p = pipeline(repo, ws, tmp_path)
     assert p.process("T1") == S.READY
-    assert repo.rework_notes("T1") == ["[attempt 1] add type hints"]
+    assert repo.rework_notes("T1") == ["[attempt 1][审核打回] add type hints"]
     c = repo.claim_next("developer-b", "m", 60)
-    assert c.rework_notes == ["[attempt 1] add type hints"]
+    assert c.rework_notes == ["[attempt 1][审核打回] add type hints"]
     repo.mark_running(c)
     repo.finish_execution(c, success=True, exit_code=0)
     monkeypatch.setenv("AI_DEV_TEAM_REVIEW_FAKE", str(verdict_file(tmp_path)))
@@ -134,6 +194,42 @@ def test_review_worker_failure_keeps_reviewing_and_can_retry(repo, ws, tmp_path,
     assert p.process("T1") == S.REVIEWING
     monkeypatch.setenv("AI_DEV_TEAM_REVIEW_FAKE", str(verdict_file(tmp_path)))
     assert p.process("T1") == S.MERGE_QUEUED
+
+
+def test_rate_limited_review_waits_and_retries_once(repo, ws, tmp_path, monkeypatch):
+    make_task(repo)
+    (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    monkeypatch.setenv("AI_DEV_TEAM_REVIEW_FAKE", str(verdict_file(tmp_path)))
+    p = pipeline(repo, ws, tmp_path)
+    sleeps, real = [], p.reviewer.review
+    p.sleep = sleeps.append
+    attempts = []
+
+    def flaky(inp, diff_empty):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("review worker failed (exit 1): litellm.RateLimitError: 429")
+        return real(inp, diff_empty=diff_empty)
+
+    p.reviewer.review = flaky
+    assert p.process("T1") == S.MERGE_QUEUED
+    assert sleeps == [60.0] and len(attempts) == 2
+
+
+def test_non_transient_review_error_is_not_retried(repo, ws, tmp_path):
+    make_task(repo)
+    (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    p = pipeline(repo, ws, tmp_path)
+    sleeps, attempts = [], []
+    p.sleep = sleeps.append
+
+    def broken(inp, diff_empty):
+        attempts.append(1)
+        raise RuntimeError("review worker failed (exit 1): ValidationError")
+
+    p.reviewer.review = broken
+    assert p.process("T1") == S.REVIEWING
+    assert sleeps == [] and len(attempts) == 1
 
 
 def _inp(ws, tests_passed=True):

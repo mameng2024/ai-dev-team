@@ -3,6 +3,7 @@ real reviewer subprocess (fake verdict), real merge queue."""
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -12,7 +13,7 @@ import pytest
 
 from ai_dev_team.domain import TaskSpec
 from ai_dev_team.domain import TaskStatus as S
-from ai_dev_team.executors.opencode import OpenCodeExecutor, probe
+from ai_dev_team.executors.opencode import OpenCodeExecutor, build_prompt, probe
 from ai_dev_team.merger import MergeQueue
 from ai_dev_team.pipeline import ReviewPipeline, review_then_merge
 from ai_dev_team.reviewer import Reviewer
@@ -21,7 +22,7 @@ from ai_dev_team.tester import Tester
 from ai_dev_team.worktrees import GitError, WorktreeManager, git
 
 FAKE = Path(__file__).parent / "fakes" / "opencode"
-CFG = Path(__file__).resolve().parents[1] / "config" / "agents.yaml"
+CFG = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "agents.yaml"
 PY = sys.executable
 
 
@@ -56,6 +57,22 @@ def env(tmp_path, monkeypatch, repo):
     wt = WorktreeManager(project, "p1", "main", root=tmp_path / "wt")
     return {"repo": repo, "project": project, "wt": wt, "tmp": tmp_path,
             "main_sha": sh(project, "rev-parse", "main")}
+
+
+def test_planning_root_uses_existing_integration(env):
+    wt, project = env["wt"], env["project"]
+    assert wt.planning_root() == project
+    integ = wt.ensure_integration()
+    assert wt.planning_root() == integ
+
+
+def test_planning_root_repairs_a_missing_integration_worktree(env):
+    wt, project = env["wt"], env["project"]
+    integ = wt.ensure_integration()
+    shutil.rmtree(integ)
+    assert wt.planning_root() == integ
+    assert (integ / "app.py").is_file()
+    assert wt.planning_root() != project
 
 
 def plan(env, data):
@@ -110,10 +127,42 @@ def test_probe_and_command_flags(tmp_path):
     cmd = ex.command("a/b", "PROMPT", tmp_path)
     assert cmd[:4] == [str(FAKE), "run", "--model", "a/b-oc"]
     assert "--standalone" in cmd and "--auto" in cmd and "--dir" not in cmd
+    assert cmd[cmd.index("--agent") + 1] == "build"
     assert cmd[-1] == "PROMPT"
     assert "--auto" not in OpenCodeExecutor(str(FAKE), caps=caps, auto_approve=False) \
         .command("a/b", "P", tmp_path)
     assert probe(str(tmp_path / "missing")).error
+
+
+def test_prompt_requires_real_edits():
+    task = TaskSpec(id="T1", project_id="p", title="Add x", description="Write x.py")
+    prompt = build_prompt(task, None)
+    assert "MUST use the edit/write tools" in prompt
+    assert "empty diff" in prompt
+
+
+def test_prompt_restricts_changes_to_owned_files():
+    task = TaskSpec(id="T1", project_id="p", title="Add readability", description="d",
+                    owned_files=["textstats/readability.py"])
+    prompt = build_prompt(task, None)
+    assert "Allowed files for this task" in prompt
+    assert "textstats/readability.py" in prompt
+    assert "Modify ONLY those files" in prompt
+    assert "Do not create a second test file with another name" in prompt
+    assert "Add or update tests that prove" not in prompt
+
+
+def test_prompt_lists_existing_functions_to_preserve(tmp_path):
+    (tmp_path / "textstats").mkdir()
+    (tmp_path / "textstats" / "readability.py").write_text(
+        "def sentence_count(text):\n    return 1\n")
+    task = TaskSpec(id="T1", project_id="p", title="Add avg_word_length", description="d",
+                    owned_files=["textstats/readability.py"])
+    prompt = build_prompt(task, None, tmp_path)
+    assert "Existing functions in the allowed files" in prompt
+    assert "textstats/readability.py: sentence_count" in prompt
+    assert "do not modify, rename, reformat or remove them" in prompt
+    assert "Before writing, inspect every allowed file" in prompt
 
 
 def test_full_run_two_parallel_then_dependent(env):
@@ -166,6 +215,8 @@ def test_merge_conflict_goes_back_with_markers_and_is_resolved(env):
     run_all(env)
     assert repo.status_of("p1:T1") == S.COMPLETED
     assert repo.status_of("p1:T2") == S.COMPLETED
+    log = oc_log(env)
+    assert log and all(e["pwd"] == e["cwd"] for e in log)
     notes = repo.rework_notes("p1:T2")
     assert any("Merge conflict" in n and "shared.py" in n for n in notes)
     attempts = [e for e in oc_log(env) if e["task"] == "p1:T2"]
@@ -314,3 +365,45 @@ def test_resume_after_crash_in_testing(env):
     out = resume_stuck(repo, "p1", pipeline, MergeQueue(repo, wt, Tester()))
     assert out == {"p1:T1": "COMPLETED"}
     assert integ_file(env, "r.py") == "R = 1"
+
+
+def test_timeout_reaches_a_descendant_that_left_the_process_group(tmp_path):
+    """opencode spawns `opencode serve`, which setsid()s and keeps the pipes open.
+
+    Killing only the process group left that child alive, so `communicate()` never saw
+    EOF and the scheduler stalled for hours. A timed-out worker must still return.
+    """
+    import signal
+
+    from ai_dev_team.executors.opencode import OpenCodeCapabilities
+
+    script = tmp_path / "worker.sh"
+    pidfile = tmp_path / "child.pid"
+    script.write_text("#!/bin/sh\n"
+                      f"setsid sleep 300 &\n"
+                      f"echo $! > {pidfile}\n"
+                      "sleep 300\n")
+    script.chmod(0o755)
+    ex = OpenCodeExecutor(str(script), timeout_seconds=1,
+                          caps=OpenCodeCapabilities(flags=set(), version="test"))
+    task = TaskSpec(id="p:T", project_id="p", title="t", description="d",
+                    acceptance_criteria=["works"])
+
+    async def run():
+        return await asyncio.wait_for(
+            ex.execute(task, tmp_path, "", "w1", prompt="go"), timeout=25)
+
+    started = time.monotonic()
+    result = asyncio.run(run())
+    assert result.timed_out is True
+    assert time.monotonic() - started < 20, "the timeout path blocked on a leaked pipe"
+
+    child = int(pidfile.read_text().strip())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(child, signal.SIGKILL)
+    raise AssertionError("the escaped descendant survived the timeout kill")

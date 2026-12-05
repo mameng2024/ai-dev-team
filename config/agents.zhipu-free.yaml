@@ -1,0 +1,70 @@
+# AI Dev Team - 智谱 BigModel FREE preset (China mainland, one key: ZHIPU_API_KEY)
+# Free models only (checked 2026-11-28 on https://docs.bigmodel.cn/cn/guide/start/pricing):
+#   GLM-4.7-Flash (200K context, free), GLM-4.6V-Flash (free), GLM-4-Flash-250414 (128K, free).
+# Free models are limited by concurrency, so max_concurrency is 1.
+#
+# Model IDs are "zhipuai/<model>": "zhipuai" is OpenCode's provider id for open.bigmodel.cn
+# (models.dev), so Developers pass the same id to `opencode run --model` (no model_map).
+# For LiteLLM the provider routes "zhipuai/x" to "openai/x" at the OpenAI-compatible
+# endpoint below. OpenCode reads ZHIPU_API_KEY from the environment the app hands it.
+#
+# Manager and Reviewer may not share a model, so the Reviewer uses GLM-4.6V-Flash
+# (a different free model; same vendor, so the settings page shows an independence warning).
+
+defaults:
+  timeout_s: 300          # GLM-4.7 thinks by default: replies can take a while
+  max_retries: 3
+  max_concurrency: 1
+  lease_seconds: 1200
+
+providers:
+  zhipuai:
+    api_key_env: ZHIPU_API_KEY
+    api_base: https://open.bigmodel.cn/api/paas/v4
+    litellm_provider: openai
+    key_url: https://bigmodel.cn/usercenter/proj-mgmt/apikeys
+    max_concurrency: 1
+
+agents:
+  manager:
+    role: MANAGER
+    provider: zhipuai
+    model: zhipuai/glm-4.7-flash
+    reasoning: high
+    fallbacks: []
+  architect:
+    role: ARCHITECT
+    provider: zhipuai
+    model: zhipuai/glm-4.7-flash
+    reasoning: high
+    fallbacks: []
+  developer-a:
+    role: DEVELOPER
+    provider: zhipuai
+    model: zhipuai/glm-4.7-flash
+    reasoning: medium
+    fallbacks: []
+    executor: opencode
+  developer-b:
+    role: DEVELOPER
+    provider: zhipuai
+    model: zhipuai/glm-4.7-flash
+    reasoning: medium
+    fallbacks: []
+    executor: opencode
+  reviewer:
+    role: REVIEWER
+    provider: zhipuai
+    model: zhipuai/glm-4.6v-flash
+    reasoning: high
+    # Never the Manager's model; the older free text model if 4.6V-Flash is unavailable.
+    fallbacks: [zhipuai/glm-4-flash-250414]
+    independent: true
+
+opencode:
+  auto_approve: true
+  model_map: {}
+
+developer_routing:
+  simple: zhipuai/glm-4.7-flash
+  complex: zhipuai/glm-4.7-flash

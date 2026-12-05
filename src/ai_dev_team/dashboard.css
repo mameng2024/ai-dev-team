@@ -1,0 +1,201 @@
+header {
+  position: sticky; top: 0; z-index: 5;
+  background: var(--card); border-bottom: 1px solid var(--line);
+  padding: 10px 20px; display: flex; align-items: center; gap: 14px;
+}
+header h1 { font-size: var(--text-lg); margin: 0; }
+.spacer { flex: 1; }
+.mute { color: var(--mute); font-size: var(--text-sm); }
+
+main { max-width: 1240px; margin: 0 auto; padding: 16px 20px 56px; }
+h2 { font-size: var(--text-md); margin: 18px 0 10px; }
+
+.card { overflow-x: auto; } /* visuals in ui.css */
+/* Wide tables scroll inside their card instead of being cut by the window:
+   scroll shadows (background-attachment trick) hint that more columns exist
+   off-edge, in both themes, without any JS. */
+#tableView, .table-card {
+  background:
+    linear-gradient(to right, var(--card) 30%, transparent) 0 0,
+    linear-gradient(to left, var(--card) 30%, transparent) 100% 0,
+    radial-gradient(farthest-side at 0% 50%, rgba(0,0,0,.16), transparent) 0 0,
+    radial-gradient(farthest-side at 100% 50%, rgba(0,0,0,.16), transparent) 100% 0;
+  background-repeat: no-repeat;
+  background-color: var(--card);
+  background-size: 40px 100%, 40px 100%, 14px 100%, 14px 100%;
+  background-attachment: local, local, scroll, scroll;
+}
+/* Calls table keeps its time column pinned while scrolling sideways. */
+#pane-calls th:first-child, #pane-calls td:first-child {
+  position: sticky; left: 0; background: var(--card); z-index: 2;
+}
+/* In the app shell the status bar already owns project switching; the
+   board's own project select only exists for standalone use. */
+body.embed #project { display: none; }
+.run-switch { max-width: 320px; }
+.runbar { margin-bottom: 12px; }
+.run { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg, 10px); }
+.run.empty { color: var(--mute); }
+.run .when { color: var(--mute); font-size: var(--text-sm); }
+
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mute); flex: none; }
+.dot.running { background: var(--warn); }
+.dot.succeeded { background: var(--line-strong); }
+.dot.failed { background: var(--err); }
+.dot.stopped { background: var(--mute); }
+
+.history { margin-top: 8px; }
+.history summary { cursor: pointer; color: var(--mute); font-size: var(--text-sm); }
+.runlist { display: grid; gap: 4px; margin-top: 8px; max-height: 176px; overflow-y: auto; }
+.runrow { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer; font-size: var(--text-sm); }
+.runrow:hover { background: var(--surface-2); }
+.runrow.on { background: var(--accent-soft); }
+
+.livebar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.modelchip { background: var(--accent-soft); color: var(--accent-ink); border: 1px solid var(--line); border-radius: 99px; padding: 3px 9px; font-size: var(--text-sm); white-space: nowrap; }
+.modelchip::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); margin-right: 6px; vertical-align: 1px; }
+.taskmodel { max-width: 190px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.taskdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); margin-right: 5px; vertical-align: 1px; }
+.taskextras { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 3px; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+tr.jk-on { outline: 2px solid var(--accent); outline-offset: -2px; }
+.taskcard.jk-on { outline: 2px solid var(--accent); outline-offset: 2px; }
+#tableView td .ttl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 430px; }
+#pane-calls td { white-space: nowrap; }
+#pane-calls td.outprev { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 380px; }
+.diffstat .add { color: var(--mute); }
+.diffstat .del { color: var(--mute); }
+.mergechip { border: 1px solid var(--warn); color: var(--warn); border-radius: 99px; padding: 1px 8px; white-space: nowrap; }
+.mergechip.done { border-color: var(--line); color: var(--mute); }
+
+.board-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; }
+.chip {
+  border-radius: 10px; padding: 5px 10px; background: var(--card); border: 1px solid var(--line);
+  min-width: 72px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+  font: inherit; color: var(--ink);
+}
+.chip:hover { border-color: var(--line-strong); background: var(--surface-2); }
+/* Toggle-style controls share one segmented look app-wide (rail tabs,
+   .seg, records tabs): grey fill when on. Solid accent is reserved for the
+   one primary action per page, so these filter chips are grey too. */
+.chip.on { border-color: var(--line-strong); background: var(--surface-3); color: var(--ink); }
+.chip b { display: block; font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
+.chip span { font-size: var(--text-sm); color: var(--mute); }
+.chip.on span { color: var(--mute); }
+.task-search { width: 240px; max-width: 100%; height: 32px; font-size: var(--text-base); }
+
+table { width: 100%; border-collapse: collapse; font-size: var(--text-base); }
+td, th { text-align: left; padding: 8px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tbody tr:last-child td { border-bottom: 0; }
+th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); white-space: nowrap; }
+
+#tableView table { border-collapse: separate; border-spacing: 0; }
+#tableView th:first-child, #tableView td:first-child { position: sticky; left: 0; background: var(--card); z-index: 2; }
+#tableView tr.click:hover td, #tableView tr.click:hover td:first-child { background: var(--surface-2); }
+#tableView tr.sel td, #tableView tr.sel td:first-child { background: var(--accent-soft); }
+#tableView tr.is-blocked td:first-child { border-left: 3px solid var(--err); }
+#tableView tr.is-blocked td { background: var(--err-soft); }
+#tableView tr.sel.is-blocked td { background: var(--accent-soft); }
+#tableView details summary { cursor: pointer; }
+#tableView details .err, #tableView details .rework { max-width: none; }
+
+.dep-list { display: flex; gap: 4px; flex-wrap: wrap; }
+.dep-chip { font: 500 var(--text-xs) var(--font-mono, ui-monospace, Menlo, monospace); padding: 1px 6px; border-radius: 5px; background: var(--surface-3); color: var(--mute); white-space: nowrap; }
+.dep-chip.ok { background: var(--surface-3); color: var(--mute); }
+.dep-chip.bad { background: var(--err-soft); color: var(--err); }
+
+.st { font-size: var(--text-xs); font-weight: 600; padding: 2px 8px; border-radius: 99px; white-space: nowrap; display: inline-block; }
+.PENDING { background: var(--surface-3); color: var(--mute); }
+.READY { background: var(--accent-soft); color: var(--accent-ink); }
+.ASSIGNED, .RUNNING { background: var(--warn-soft); color: var(--warn); }
+.TESTING, .REVIEWING { background: var(--review-soft); color: var(--review); }
+.REWORK { background: var(--err-soft); color: var(--err); }
+.MERGE_QUEUED, .MERGED { background: var(--info-soft); color: var(--info); }
+.COMPLETED { background: var(--surface-3); color: var(--mute); }
+.BLOCKED, .FAILED { background: var(--err); color: var(--on-err); }
+.CANCELLED { background: var(--surface-3); color: var(--mute); }
+
+.mono { font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-sm); }
+.err { color: var(--err); font-size: var(--text-sm); max-width: 320px; white-space: pre-wrap; }
+.rework { color: var(--warn); font-size: var(--text-sm); max-width: 420px; white-space: pre-wrap; margin-top: 3px; }
+.review-pass { color: var(--ink); font-weight: 600; }
+.review-rework { color: var(--err); font-weight: 600; }
+.review-warn { color: var(--warn); }
+
+select { font: inherit; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; background: var(--card); max-width: 180px; }
+body.embed header h1, body.embed nav, body.embed .theme-select { display: none; }
+/* Embedded in the app shell, the header is the page's head row: page title,
+   live-sync stamp and the table/cards toggle on one line. Standalone it
+   keeps the full app header instead. */
+.embed-title { display: none; }
+body.embed .embed-title { display: block; font-size: var(--text-lg); font-weight: 700; }
+body.embed header { padding: 8px 16px; }
+tr.click { cursor: pointer; }
+
+.OK { background: var(--surface-3); color: var(--mute); }
+.INVALID, .TIMEOUT { background: var(--warn-soft); color: var(--warn); }
+.ERROR { background: var(--err-soft); color: var(--err); }
+.STALE { background: var(--surface-3); color: var(--mute); }
+
+.task-drawer { margin-top: 14px; border: 1.5px solid var(--accent); }
+.task-drawer[hidden] { display: none; }
+.drawer-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.drawer-head h3 { margin: 0; font-size: var(--text-md); }
+.drawer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 820px) { .drawer-grid { grid-template-columns: 1fr; } }
+.drawer-block h4 { margin: 0 0 6px; font-size: var(--text-sm); color: var(--mute); }
+.drawer-detail { margin-top: 12px; display: flex; flex-direction: column; gap: 12px; }
+table.attempts { border-collapse: collapse; font-size: var(--text-sm); }
+table.attempts th, table.attempts td { text-align: left; padding: 3px 8px 3px 0; font-variant-numeric: tabular-nums; }
+.ckpt-list { display: flex; flex-direction: column; gap: 4px; }
+.ckpt-row { display: flex; gap: 8px; align-items: center; font-size: var(--text-sm); }
+.ckpt-subj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-in { width: 100%; box-sizing: border-box; margin-bottom: 6px; }
+.model-in { flex: 1; min-width: 180px; }
+.drawer-note { font-size: var(--text-sm); white-space: pre-wrap; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; max-height: 180px; overflow: auto; }
+
+.run-details { margin-top: 18px; }
+.details-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.details-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.details-tabs .btn.on { background: var(--surface-3); border-color: var(--line); color: var(--ink); font-weight: 600; }
+.filter-pill { display: inline-flex; align-items: center; gap: 6px; background: var(--accent-soft); color: var(--accent-ink); border-radius: 99px; padding: 2px 10px; font-size: var(--text-sm); font-weight: 500; }
+.dtab-pane[hidden] { display: none; }
+
+#callBox { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: none; z-index: 10; padding: 32px; }
+#callBox.on { display: flex; justify-content: center; }
+#callBox .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; width: min(1100px, 100%); display: flex; flex-direction: column; min-height: 0; }
+#callBox .phead { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
+#callBox .pbody { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px 16px; flex: 1; min-height: 0; }
+@media (max-width: 900px) { #callBox .pbody { grid-template-columns: 1fr; } }
+#callBox .pane { display: flex; flex-direction: column; min-height: 0; }
+#callBox pre { flex: 1; overflow: auto; margin: 6px 0 0; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: var(--text-sm)/1.45 var(--font-mono, ui-monospace, Menlo, monospace); white-space: pre-wrap; word-break: break-word; color: var(--ink); }
+
+.viewtoggle { display: flex; gap: 4px; }
+.viewtoggle .btn.on { background: var(--surface-3); border-color: var(--line); color: var(--ink); font-weight: 600; }
+#cardView { display: none; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.taskcard { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
+.taskcard.is-blocked { border-left: 3px solid var(--err); }
+.taskcard.sel { border-color: var(--accent); background: var(--accent-soft); }
+.taskcard .tc-head { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.taskcard .tc-title { font-weight: 600; font-size: var(--text-base); }
+.taskcard .tc-meta { font-size: var(--text-sm); color: var(--mute); display: flex; gap: 8px; flex-wrap: wrap; }
+body.cards #tableView { display: none; }
+body.cards #cardView { display: grid; }
+
+@media (max-width: 720px) {
+  body #tableView { display: none; }
+  #cardView { display: grid; }
+  .viewtoggle { display: none; }
+  header { flex-wrap: wrap; gap: 8px 12px; padding: 10px 12px; }
+  main { padding: 12px 12px 48px; }
+  .board-toolbar { flex-direction: column; align-items: stretch; }
+  .chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .chip { min-width: 0; }
+  .task-search { width: 100%; }
+  .run { padding: 8px 10px; }
+  #callBox { padding: 8px; }
+  #callBox .pbody { padding: 8px; }
+}
+
+.branch { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
+.tnum { font-variant-numeric: tabular-nums; }

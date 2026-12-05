@@ -1,0 +1,532 @@
+:root {
+  --bg: #edecea;
+  --card: #ffffff;
+  --surface: var(--card);
+  --surface-2: #fafaf8;
+  --rail-bg: #e6e4df;
+  --surface-3: #f0f0ee;
+  --ink: #1d1d1f;
+  --mute: #6e6e73;
+  --line: #e3e3e0;
+  --line-strong: #c9c9c4;
+  --accent: #2f5bea;
+  --accent-soft: #eef1fd;
+  --accent-ink: #2449c8;
+  --on-accent: #ffffff;
+  --ok: #1f8a4c;
+  --green: var(--ok);
+  --ok-soft: #eaf7ef;
+  --warn: #b26a00;
+  --warn-soft: #fff4df;
+  --warn-line: #f0d7ae;
+  --err: #c62828;
+  --red: var(--err);
+  --err-soft: #fdeeee;
+  --info: #0b7285;
+  --info-soft: #e9f6fb;
+  --review: #6b3fd1;
+  --review-soft: #f3eefd;
+  --role-manager: #a16207;
+  --role-manager-soft: #fdf3e0;
+  --role-architect: #0b7285;
+  --role-architect-soft: var(--info-soft);
+  --role-developer: #2f5bea;
+  --role-developer-soft: var(--accent-soft);
+  --role-reviewer: #6b3fd1;
+  --role-reviewer-soft: var(--review-soft);
+  --log-bg: #26282e;
+  --log-ink: #e6e8ec;
+  --edge-idle: #d2d2cc;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Inter", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13.5px;
+  --text-md: 15px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --on-err: #ffffff;
+
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-pill: 999px;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .04);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, .14);
+}
+
+html[data-theme="dark"] {
+  --bg: #08090c;
+  --card: #15171b;
+  --surface: var(--card);
+  --surface-2: #111317;
+  --rail-bg: #0b0d10;
+  --surface-3: #23262d;
+  --ink: #f2f3f5;
+  --mute: #9aa0aa;
+  --line: #2a2e36;
+  --line-strong: #444b57;
+  --accent: #7aa2ff;
+  --accent-soft: #1b2740;
+  --accent-ink: #a9c3ff;
+  --on-accent: #0b1020;
+  --ok: #71d39a;
+  --green: var(--ok);
+  --ok-soft: #143522;
+  --warn: #ffd28a;
+  --warn-soft: #3a2b12;
+  --warn-line: #5c431c;
+  --err: #ff8a8a;
+  --red: var(--err);
+  --err-soft: #3a1a1a;
+  --info: #8ee0f0;
+  --info-soft: #132f38;
+  --review: #cbb6ff;
+  --review-soft: #2b2140;
+  --role-manager: #f5c86e;
+  --role-manager-soft: #3a2f14;
+  --role-architect: #8ee0f0;
+  --role-architect-soft: var(--info-soft);
+  --role-developer: #7aa2ff;
+  --role-developer-soft: var(--accent-soft);
+  --role-reviewer: #cbb6ff;
+  --role-reviewer-soft: var(--review-soft);
+  --log-bg: #0d0f13;
+  --log-ink: #e6e8ec;
+  --edge-idle: #5d6575;
+}
+
+html[data-font="small"] {
+  --text-xs: 10px; --text-sm: 11px; --text-base: 12.5px;
+  --text-md: 14px; --text-lg: 15px; --text-xl: 19px;
+}
+html[data-font="large"] {
+  --text-xs: 12px; --text-sm: 13px; --text-base: 14.5px;
+  --text-md: 16px; --text-lg: 18px; --text-xl: 22px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Author display rules (.pill, .replaybar, .sb-item …) silently defeat the
+   hidden attribute, so elements meant to be hidden stayed visible (the replay
+   bar and the flow-stale pill rendered permanently). One global guard fixes
+   the whole class of bug. */
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.mute {
+  color: var(--mute);
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.spacer {
+  flex: 1;
+}
+
+/* Standalone-page top navigation (dashboard / settings opened on their
+   own): one segmented group, same items and position on both pages, with
+   the in-app seg/tabs selected language — grey fill when on. */
+.pagenav {
+  display: inline-flex; flex: none;
+  border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+}
+.pagenav a {
+  padding: 5px 12px; color: var(--mute); text-decoration: none;
+  font-size: var(--text-base); white-space: nowrap;
+}
+.pagenav a:hover { color: var(--ink); background: var(--surface-2); }
+.pagenav a.on { background: var(--surface-3); color: var(--ink); font-weight: 600; }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.empty {
+  color: var(--mute);
+  font-size: var(--text-sm);
+  padding: var(--sp-4) var(--sp-3);
+  text-align: center;
+}
+
+/* Buttons */
+.btn,
+button.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  height: 30px;
+  padding: 6px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--text-base);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .12s ease, border-color .12s ease;
+}
+
+.btn:hover:not(:disabled),
+button.btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+
+.btn:disabled,
+button.btn:disabled {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--mute);
+  cursor: not-allowed;
+}
+
+/* The .btn.btn-sm / button.btn-sm variants are load-bearing: plain .btn-sm
+   (0,1,0) loses to the button.btn half of the .btn rule above (0,1,1), so a
+   <button class="btn btn-sm"> used to render at full .btn size while other
+   btn-sm elements rendered small. Same size rule, enough specificity. */
+.btn-sm,
+.btn.btn-sm,
+button.btn-sm {
+  height: 24px;
+  padding: 3px 9px;
+  font-size: var(--text-sm);
+  border-radius: var(--r-sm);
+}
+
+button.primary,
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+button.primary:hover:not(:disabled),
+.btn.primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+button.primary:disabled,
+.btn.primary:disabled {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--mute);
+  filter: none;
+}
+
+button.danger,
+.btn.danger {
+  color: var(--mute);
+  border-color: var(--line);
+  background: transparent;
+}
+
+button.danger:hover:not(:disabled),
+.btn.danger:hover:not(:disabled) {
+  border-color: var(--err);
+  background: var(--err-soft);
+}
+
+/* Form controls */
+label {
+  display: block;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--mute);
+  margin-bottom: var(--sp-1);
+}
+
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: var(--text-base);
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 5px 10px;
+  transition: border-color .12s ease, box-shadow .12s ease;
+}
+
+html[data-theme="dark"] input,
+html[data-theme="dark"] select,
+html[data-theme="dark"] textarea {
+  background: #101216;
+}
+
+input:not([type="checkbox"]):not([type="radio"]),
+select {
+  height: 32px;
+}
+
+textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+/* Cards */
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  padding: 12px 14px;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Compact density: tighter cards, rows and table cells (preference in theme.js). */
+html[data-density="compact"] .card { padding: 8px 10px; }
+html[data-density="compact"] table td,
+html[data-density="compact"] table th { padding-top: 3px; padding-bottom: 3px; }
+html[data-density="compact"] .job { padding: 3px 8px; }
+html[data-density="compact"] .tl-row { padding: 2px 6px; }
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+
+/* Pills & Dots */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--surface-3);
+  color: var(--mute);
+  white-space: nowrap;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+/* Status Badges */
+.st {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: var(--surface-3);
+  color: var(--mute);
+}
+
+.st.PENDING,
+.st.CANCELLED {
+  background: var(--surface-3);
+  color: var(--mute);
+}
+
+.st.READY,
+.st.ASSIGNED {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.st.RUNNING,
+.st.REWORK,
+.st.STALE {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.st.TESTING,
+.st.REVIEWING {
+  background: var(--review-soft);
+  color: var(--review);
+}
+
+.st.MERGE_QUEUED,
+.st.MERGED {
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.st.COMPLETED,
+.st.OK {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.st.BLOCKED,
+.st.FAILED,
+.st.INVALID,
+.st.TIMEOUT,
+.st.ERROR {
+  background: var(--err-soft);
+  color: var(--err);
+}
+
+/* Dependency chips */
+.dep-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: var(--r-sm);
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+  background: var(--surface-3);
+  color: var(--mute);
+  border: 1px solid var(--line);
+}
+
+.dep-chip.ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: transparent;
+}
+
+.dep-chip.err,
+.dep-chip.fail {
+  background: var(--err-soft);
+  color: var(--err);
+  border-color: transparent;
+}
+
+/* Connection banner, Alert card & Toast */
+.conn-banner {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-bottom: 1px solid var(--warn-line);
+  padding: 6px var(--sp-4);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.conn-banner[hidden] {
+  display: none;
+}
+
+.alert-card {
+  background: var(--err-soft);
+  border: 1px solid var(--err);
+  color: var(--err);
+  border-radius: var(--r-lg);
+  padding: 10px 14px;
+  font-size: var(--text-sm);
+}
+
+.toast {
+  display: none;
+  position: fixed;
+  right: var(--sp-4);
+  bottom: var(--sp-4);
+  z-index: 1000;
+  background: var(--ink);
+  color: var(--bg);
+  padding: 8px 14px;
+  border-radius: var(--r-md);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  box-shadow: var(--shadow-md);
+}
+.toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Tables */
+.tablewrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--card);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+th {
+  background: var(--surface-2);
+  color: var(--mute);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+tr:last-child td {
+  border-bottom: none;
+}

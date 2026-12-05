@@ -22,9 +22,10 @@ class TaskStatus(StrEnum):
     COMPLETED = "COMPLETED"
     BLOCKED = "BLOCKED"
     FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
 
 
-TERMINAL_STATUSES = {TaskStatus.COMPLETED}
+TERMINAL_STATUSES = {TaskStatus.COMPLETED, TaskStatus.CANCELLED}
 ACTIVE_STATUSES = {TaskStatus.ASSIGNED, TaskStatus.RUNNING}
 
 
@@ -42,14 +43,25 @@ class TaskSpec(BaseModel):
     description: str
     acceptance_criteria: list[str] = Field(default_factory=list)
     dependencies: list[str] = Field(default_factory=list)
+    # How the listed dependencies gate this task. ``required`` means every dependency
+    # must be COMPLETED before it may run; ``optional`` records context but does not
+    # block dispatch. Per-dependency overrides live in ``dependency_types``.
+    dependency_policy: Literal["required", "optional"] = "required"
+    dependency_types: dict[str, str] = Field(default_factory=dict)
     required_capabilities: list[str] = Field(default_factory=list)
+    owned_files: list[str] = Field(default_factory=list)
+    required_symbols: list[str] = Field(default_factory=list)
+    contract_refs: list[str] = Field(default_factory=list)
     priority: int = 5
     max_retries: int = 3
+    # Set by "retry with a different model": beats routing and the worker default.
+    model_override: str | None = None
 
 
 class Claim(BaseModel):
     """A task leased to one worker; returned by TaskRepository.claim_next()."""
     execution_id: str
+    attempt_id: str | None = None
     task: TaskSpec
     worker_id: str
     model_id: str | None
@@ -83,7 +95,15 @@ class ExecutionResult(BaseModel):
     exit_code: int
     stdout: str = ""
     stderr: str = ""
+    prompt: str = ""  # what the developer was asked, kept for the call log
     started_at: datetime
     finished_at: datetime
     timed_out: bool = False
     commit_sha: str | None = None
+    input_tokens: int | None = None   # None = unmetered (executor reported no usage)
+    output_tokens: int | None = None
+    # Of the input tokens, how many were prompt-cache reads / writes. Kept apart
+    # from the totals (input_tokens still includes them) so reports can show how
+    # much of the repeated context actually went through the cache (P1).
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None

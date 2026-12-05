@@ -7,9 +7,11 @@ Independence rules
   the test report. Never the Developer's stdout, reasoning or session id.
 
 Veto power
-The model's verdict is then passed through deterministic guardrails that can only make it
-stricter, never looser: failing tests, an empty diff, deleted tests, critical/major
-findings or a low score all block a PASS.
+The Reviewer has two layers. Before the model is called, a deterministic preflight
+(including the requirement-contract check) must pass; otherwise the task is sent straight
+to REWORK. The model's verdict is then passed through deterministic guardrails that can
+only make it stricter, never looser: failing tests, an empty diff, deleted tests,
+critical/major findings or a low score all block a PASS.
 """
 from __future__ import annotations
 
@@ -21,6 +23,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .contract import RequirementContract
+from .contract_verifier import ContractReport, ContractVerifier
 from .domain import ReviewFinding, ReviewResult, TaskSpec
 from .gitdiff import DiffBundle
 from .tester import TestReport
@@ -30,6 +34,9 @@ PASS_MIN_SCORE = 70
 
 class ReviewInput(BaseModel):
     task: TaskSpec
+    original_request: str = ""
+    contract: RequirementContract | None = None
+    contract_report: dict | None = None
     previous_fixes: list[str] = Field(default_factory=list)
     diff_files: list[str]
     diff_patch: str
@@ -56,10 +63,12 @@ class ReviewOutput(BaseModel):
     model: str
     input_tokens: int = 0
     output_tokens: int = 0
+    calls: list[dict] = []  # each model call's prompt and reply, recorded by the pipeline
 
 
 def build_input(task: TaskSpec, previous_fixes: list[str], diff: DiffBundle,
-                tests: TestReport) -> ReviewInput:
+                tests: TestReport, contract: RequirementContract | None = None,
+                contract_report: dict | None = None) -> ReviewInput:
     warnings = []
     if diff.deleted_tests:
         warnings.append(f"test files deleted: {diff.deleted_tests}")
@@ -69,8 +78,19 @@ def build_input(task: TaskSpec, previous_fixes: list[str], diff: DiffBundle,
         warnings.append("diff truncated; request smaller tasks if you cannot judge")
     if tests.detected:
         warnings.append("test commands were auto-detected (project has no .ai-dev-team.yaml)")
+    if not tests.is_full_run:
+        warnings.append(
+            "tests were scoped to this task's files (targeted run, not the full suite); "
+            "the full regression runs at integration/acceptance. Judge this task on its "
+            "own change, but do NOT pass a diff that visibly breaks behaviour outside the "
+            "tests that ran — request targeted coverage for it instead.")
+    if contract_report and not contract_report.get("passed"):
+        warnings.append("deterministic contract checks failed: " + "; ".join(
+            c.get("name", "") for c in contract_report.get("checks", []) if not c.get("passed")))
     files = [f"{f.status} {f.path} (+{f.added}/-{f.removed})" for f in diff.files]
-    return ReviewInput(task=task, previous_fixes=previous_fixes, diff_files=files,
+    return ReviewInput(task=task, original_request=contract.request if contract else "",
+                       contract=contract, contract_report=contract_report,
+                       previous_fixes=previous_fixes, diff_files=files,
                        diff_patch=diff.patch, diff_truncated=diff.truncated,
                        test_summary=tests.summary(), tests_passed=tests.passed,
                        warnings=warnings)
@@ -80,12 +100,32 @@ def render_prompt(inp: ReviewInput) -> str:
     crit = "\n".join(f"{i + 1}. {c}" for i, c in enumerate(inp.task.acceptance_criteria))
     prev = "\n".join(f"- {f}" for f in inp.previous_fixes) or "(first attempt)"
     warn = "\n".join(f"- {w}" for w in inp.warnings) or "(none)"
+    contract_lines: list[str] = []
+    if inp.contract:
+        contract_lines.append("Original request: " + inp.contract.request.strip())
+        if inp.contract.artifacts:
+            contract_lines.append("Exact files: " + ", ".join(inp.contract.artifacts))
+        for art, names in inp.contract.symbols.items():
+            contract_lines.append(f"Exact symbols in {art}: " + ", ".join(names))
+        for cmd in inp.contract.commands:
+            contract_lines.append("Exact command: " + " ".join(cmd))
+        if inp.contract.constraints:
+            contract_lines.append("Constraints: " + "; ".join(inp.contract.constraints))
+    if inp.contract_report:
+        for check in inp.contract_report.get("checks", []):
+            state = "PASS" if check.get("passed") else "FAIL"
+            contract_lines.append(f"Contract check [{state}] {check.get('name', '')}"
+                                  + (f": {check.get('detail')}" if check.get("detail") else ""))
+    contract_text = "\n".join(contract_lines) or "(no explicit contract)"
     return f"""# Task {inp.task.id}: {inp.task.title}
 
 {inp.task.description}
 
 ## Acceptance criteria
 {crit}
+
+## Immutable requirement contract
+{contract_text}
 
 ## Fixes required in earlier reviews (verify each is resolved)
 {prev}
@@ -126,6 +166,8 @@ def apply_guardrails(task_id: str, v: ModelVerdict, inp: ReviewInput, model: str
             reasons.append("test files were deleted")
         if any(f.severity in ("critical", "major") for f in findings):
             reasons.append("critical/major findings present")
+        if inp.contract_report and not inp.contract_report.get("passed"):
+            reasons.append("deterministic contract checks failed")
         if v.score < PASS_MIN_SCORE:
             reasons.append(f"score {v.score} < {PASS_MIN_SCORE}")
         if reasons:
@@ -146,13 +188,50 @@ def apply_guardrails(task_id: str, v: ModelVerdict, inp: ReviewInput, model: str
 
 
 class Reviewer:
-    """Runs the review in a separate process and applies the guardrails."""
+    """Runs deterministic preflight checks, then the review in a separate process.
 
-    def __init__(self, config_path: Path, timeout_s: int = 600,
-                 python: str = sys.executable):
+    The preflight is the Reviewer's own hard-rule stage: it runs before any model
+    call, so a contract failure never reaches the LLM. The model only sees work
+    that already passed those checks.
+    """
+
+    def __init__(self, config_path: Path, timeout_s: int = 900,
+                 python: str = sys.executable, verifier: ContractVerifier | None = None):
         self.config_path = config_path
         self.timeout_s = timeout_s
         self.python = python
+        self.verifier = verifier or ContractVerifier()
+
+    def preflight_git(self, workspace: Path, task: TaskSpec, attempt=None) -> dict:
+        """Reviewer's independent Git-state check.
+
+        The Reviewer must see the attempt's full base commit, unresolved conflicts and
+        untracked files outside the task's owned scope. Tracked modifications are
+        allowed: the merge queue commits them, so they are not a review failure.
+        """
+        from .baseline import is_full_sha
+        from .gates import git_state
+
+        problems: list[str] = []
+        if attempt is not None and not is_full_sha(attempt.base_commit):
+            problems.append(f"attempt {attempt.id} has no full base commit")
+        state = git_state(workspace, task.owned_files)
+        if state["error"]:
+            problems.append(f"cannot read Git state: {state['error']}")
+        if state["conflicts"]:
+            problems.append("unresolved conflicts: " + ", ".join(state["conflicts"]))
+        if state["outside_scope"]:
+            problems.append("untracked files outside owned files: "
+                            + ", ".join(state["outside_scope"]))
+        return {"passed": not problems, "problems": problems, "state": state}
+
+    def preflight(self, workspace: Path, task: TaskSpec,
+                  contract: RequirementContract, *,
+                  diff_files: list[str] | None = None,
+                  base_ref: str | None = None) -> ContractReport:
+        """Deterministic checks that must pass before the Reviewer model is called."""
+        return self.verifier.verify_task(
+            workspace, task, contract, diff_files=diff_files, base_ref=base_ref)
 
     def review(self, inp: ReviewInput, diff_empty: bool) -> tuple[ReviewResult, ReviewOutput]:
         env = dict(os.environ)
