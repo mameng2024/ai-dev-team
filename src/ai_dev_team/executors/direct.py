@@ -19,6 +19,7 @@ route in the first place.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 import uuid
@@ -29,6 +30,8 @@ from ..domain import ExecutionResult, TaskSpec
 from ..llm import LLMError, _proxy_kwargs, usage_cache
 from ..tester import Tester
 from .opencode import _existing_inventory
+
+log = logging.getLogger(__name__)
 
 MAX_FILE_CHARS = 32_000          # per spec: bigger files are not sent whole
 FAILURE_TAIL_CHARS = 2_000       # test output tail in a repair prompt
@@ -202,8 +205,8 @@ class DirectExecutor:
                 duration_ms=int((time.monotonic() - t0) * 1000),
                 task_id=task.id, project_id=self.project_id,
                 **({"call_id": call_id} if call_id is not None else {}))
-        except Exception:  # noqa: BLE001 - logging must never break a run
-            pass
+        except Exception as exc:  # noqa: BLE001 - logging must never break a run
+            log.debug("direct trace sink failed for task %s: %s", task.id, exc)
 
     # -- execution ----------------------------------------------------------
     async def execute(self, task: TaskSpec, workspace: Path, model: str,
@@ -265,8 +268,9 @@ class DirectExecutor:
                                     task_id=task.id,
                                     cache_read_tokens=usage.get("cache_read_tokens"),
                                     cache_write_tokens=usage.get("cache_write_tokens"))
-                except Exception:  # noqa: BLE001 - accounting must not break a run
-                    pass
+                except Exception as exc:  # noqa: BLE001 - accounting must not break a run
+                    log.debug("direct usage sink failed for task %s: %s",
+                              task.id, exc)
             files, error = parse_file_blocks(text)
             if error is None:
                 outside = [p for p in files if p not in owned]

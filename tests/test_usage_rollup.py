@@ -6,7 +6,8 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from ai_dev_team.domain import TaskSpec, TaskStatus as S
+from ai_dev_team.domain import TaskSpec
+from ai_dev_team.domain import TaskStatus as S
 from ai_dev_team.executors.opencode import parse_json_output
 from ai_dev_team.flow import flow_state
 from ai_dev_team.settings_server import make_handler
@@ -16,13 +17,7 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def test_parse_json_output_sums_steps_and_cache():
-    raw = "\n".join([
-        '{"type":"text","part":{"text":"working"}}',
-        '{"type":"step_finish","part":{"tokens":{"input":100,"output":40,'
-        '"reasoning":10,"cache":{"read":900,"write":0}}}}',
-        '{"type":"step_finish","part":{"tokens":{"input":50,"output":20,'
-        '"reasoning":0,"cache":{"read":1000,"write":5}}}}',
-    ])
+    raw = '{"type":"text","part":{"text":"working"}}\n{"type":"step_finish","part":{"tokens":{"input":100,"output":40,"reasoning":10,"cache":{"read":900,"write":0}}}}\n{"type":"step_finish","part":{"tokens":{"input":50,"output":20,"reasoning":0,"cache":{"read":1000,"write":5}}}}'
     text, in_t, out_t, errors = parse_json_output(raw)
     assert text == "working"
     assert in_t == 100 + 900 + 50 + 1000 + 5

@@ -9,10 +9,13 @@ its own errors and keeps polling.
 """
 from __future__ import annotations
 
+import logging
 import platform
 import shutil
 import subprocess
 import threading
+
+log = logging.getLogger(__name__)
 
 WAITING_STATUSES = ("AWAITING_HUMAN", "GAPS")
 
@@ -30,7 +33,8 @@ def count_pending(repo) -> int:
                 total += 1
             if acceptance_state(repo, pid).get("status") in WAITING_STATUSES:
                 total += 1
-        except Exception:  # noqa: BLE001 - one bad project must not mute the rest
+        except Exception as exc:  # noqa: BLE001 - one bad project must not mute the rest
+            log.debug("count_pending: project %s failed: %s", pid, exc)
             continue
     return total
 

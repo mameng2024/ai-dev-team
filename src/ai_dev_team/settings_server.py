@@ -805,7 +805,7 @@ def _start_acceptance_if_needed(jobs, project_id, db_path) -> bool:
             return False
         jobs.start("acceptance", {"project": project_id})
         return True
-    except Exception:  # noqa: BLE001 - the trigger must never break job completion
+    except Exception:  # the trigger must never break job completion
         log.warning("auto acceptance trigger failed for project %s",
                     project_id, exc_info=True)
         return False
@@ -843,7 +843,7 @@ def _sweep_pending_acceptance(jobs, db_path) -> None:
         repo = TaskRepository(Database(Path(db_path)))
         for p in repo.dashboard().get("projects", []):
             _start_acceptance_if_needed(jobs, p["id"], db_path)
-    except Exception:  # noqa: BLE001 - a sweep problem must not block startup
+    except Exception:  # a sweep problem must not block startup
         log.warning("pending acceptance sweep failed", exc_info=True)
 
 

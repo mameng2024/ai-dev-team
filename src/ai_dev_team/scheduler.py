@@ -380,8 +380,8 @@ class DurableScheduler:
         if callable(fn):
             try:
                 return fn(worker_id)
-            except Exception:  # noqa: BLE001 - logging must never break a run
-                pass
+            except Exception as exc:  # noqa: BLE001 - logging must never break a run
+                log.debug("call_kind_for(%s) failed: %s", worker_id, exc)
         return getattr(self.executor, "CALL_KIND", "opencode")
 
     def _self_records(self, worker_id: str) -> bool:
