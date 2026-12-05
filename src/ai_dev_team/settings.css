@@ -123,7 +123,13 @@ th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); }
 .row-flash td { background: var(--warn-soft); transition: background .3s; }
 
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--card); padding: 10px 16px; border-radius: 10px; display: none; z-index: 30; }
-body.embed header { display: none; }
+/* Embedded in the app shell, only the .pagenav row of the header
+   survives as a slim nav row at the top of the content: the shell
+   already owns the page title and the display selects. Its clicks are
+   routed to the parent window by settings.js instead of navigating
+   this frame. */
+body.embed header { padding: 8px 16px; }
+body.embed header h1, body.embed header .theme-select, body.embed #saveStateTop { display: none; }
 
 .picker { position: absolute; z-index: 20; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-md); max-height: 360px; overflow: auto; font-size: var(--text-base); }
 .picker .pi { padding: 6px 10px; cursor: pointer; border-bottom: 1px solid var(--line); }

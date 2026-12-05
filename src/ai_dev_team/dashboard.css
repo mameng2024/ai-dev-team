@@ -123,7 +123,11 @@ th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); white-spac
 .review-warn { color: var(--warn); }
 
 select { font: inherit; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; background: var(--card); max-width: 180px; }
-body.embed header h1, body.embed nav, body.embed .theme-select { display: none; }
+body.embed header h1, body.embed .theme-select { display: none; }
+/* The .pagenav stays visible in embed mode as the slim nav row at the
+   top of the content (the shell's own header owns the page title and
+   the display selects, so those stay hidden). Its clicks are routed to
+   the parent window by dashboard.js instead of navigating this frame. */
 /* Embedded in the app shell, the header is the page's head row: page title,
    live-sync stamp and the table/cards toggle on one line. Standalone it
    keeps the full app header instead. */

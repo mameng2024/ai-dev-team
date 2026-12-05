@@ -5,6 +5,22 @@ document.getElementById("navRun").href = "/?token=" + encodeURIComponent(TOKEN);
 document.getElementById("navBoard").href = "/dashboard?token=" + encodeURIComponent(TOKEN);
 document.getElementById("navIssues").href = "/?token=" + encodeURIComponent(TOKEN) + "&view=issues";
 document.getElementById("navSettings").href = "/settings?token=" + encodeURIComponent(TOKEN);
+// Embedded in the app shell, the page nav must not navigate this frame:
+// ask the parent window to switch views instead, over the same aidt-*
+// message channel the parent uses to talk to this frame. The current
+// page's item swallows the click (no navigation, no message).
+if (IN_IFRAME) {
+  const VIEWS = { navRun: "run", navBoard: "board", navIssues: "issues", navSettings: "settings" };
+  for (const [id, view] of Object.entries(VIEWS)) {
+    const a = document.getElementById(id);
+    if (!a) continue;
+    a.addEventListener("click", e => {
+      e.preventDefault();
+      if (!a.classList.contains("on"))
+        window.parent.postMessage({ type: "aidt-goto", view }, location.origin);
+    });
+  }
+}
 function isPageVisible(){
   return document.visibilityState === "visible" && (!window.frameElement || window.frameElement.offsetParent !== null);
 }
