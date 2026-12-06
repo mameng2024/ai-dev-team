@@ -195,7 +195,11 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 from .config_service import load_raw, probe_provider
 
                 name = (q.get("provider") or [""])[0]
-                return self._send(200, probe_provider(load_raw(config_path), name))
+                # ?refresh=1 is the card's 重新检测 button: an explicit
+                # re-check must fetch fresh, never re-serve a cached failure.
+                force = (q.get("refresh") or [""])[0] in ("1", "true")
+                return self._send(200, probe_provider(
+                    load_raw(config_path), name, force=force))
             if route == "/api/provider-models":
                 from .config_service import load_raw, provider_models
 

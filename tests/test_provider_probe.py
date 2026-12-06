@@ -288,6 +288,87 @@ def test_provider_models_shares_probe_cache(fake_models_http, monkeypatch):
     assert opener.calls == 1  # one upstream /models request served both
 
 
+class _FlakyOpener:
+    """A /models endpoint that refuses connections until flipped healthy —
+    a local router that is still starting when the app first probes it."""
+
+    def __init__(self):
+        self.calls = 0
+        self.healthy = False
+
+    def open(self, req, timeout=None):
+        import urllib.error
+
+        self.calls += 1
+        if not self.healthy:
+            raise urllib.error.URLError("connection refused")
+        return _FakeResp({"data": [{"id": "a"}, {"id": "b"}]})
+
+
+@pytest.fixture()
+def flaky_http(monkeypatch):
+    import urllib.request
+
+    from ai_dev_team import config_service
+
+    config_service._probe_cache.clear()
+    opener = _FlakyOpener()
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: opener)
+    yield opener
+    config_service._probe_cache.clear()
+
+
+def _age_cache(seconds: float) -> None:
+    from ai_dev_team import config_service
+
+    for key, (ts, res, raw) in list(config_service._probe_cache.items()):
+        config_service._probe_cache[key] = (ts - seconds, res, raw)
+
+
+def test_probe_failure_not_cached_for_success_ttl(flaky_http, monkeypatch):
+    monkeypatch.setenv("PROBE_TEST_KEY", "secret")
+    cfg = _cfg("http://127.0.0.1:20128/v1")
+    assert probe_provider(cfg, "router")["status"] == "unreachable"
+    assert flaky_http.calls == 1
+    # Within the short failure TTL the cached failure is still served, so
+    # polling cannot hammer a service that is genuinely down.
+    assert probe_provider(cfg, "router")["status"] == "unreachable"
+    assert flaky_http.calls == 1
+    # Once the service is up, ageing past the *failure* TTL (far below the
+    # 20 s success TTL) is enough for the next probe to fetch fresh and
+    # report the router as connected.
+    flaky_http.healthy = True
+    _age_cache(2.1)
+    out = probe_provider(cfg, "router")
+    assert out["status"] == "ok" and out["models"] == 2
+    assert flaky_http.calls == 2
+
+
+def test_probe_success_keeps_long_ttl(flaky_http, monkeypatch):
+    monkeypatch.setenv("PROBE_TEST_KEY", "secret")
+    cfg = _cfg("http://127.0.0.1:20128/v1")
+    flaky_http.healthy = True
+    assert probe_provider(cfg, "router")["status"] == "ok"
+    _age_cache(3.0)  # past the failure TTL, well within the success TTL
+    assert probe_provider(cfg, "router")["status"] == "ok"
+    assert flaky_http.calls == 1
+
+
+def test_probe_force_bypasses_cached_failure(flaky_http, monkeypatch):
+    monkeypatch.setenv("PROBE_TEST_KEY", "secret")
+    cfg = _cfg("http://127.0.0.1:20128/v1")
+    assert probe_provider(cfg, "router")["status"] == "unreachable"
+    flaky_http.healthy = True
+    # The 重新检测 button path: force must fetch fresh immediately, with no
+    # ageing and no waiting for any TTL to expire.
+    out = probe_provider(cfg, "router", force=True)
+    assert out["status"] == "ok"
+    assert flaky_http.calls == 2
+    # The fresh success also replaces the cache entry for plain probes.
+    assert probe_provider(cfg, "router")["status"] == "ok"
+    assert flaky_http.calls == 2
+
+
 def test_registry_listing_and_factory():
     entries = {e["name"]: e for e in list_executors("definitely-not-a-real-binary-xyz")}
     assert entries["opencode"]["available"] is False

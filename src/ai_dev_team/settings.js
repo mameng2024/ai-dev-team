@@ -148,11 +148,16 @@ function providerSiblings(name){
     .filter(([,q])=>q.api_base===p.api_base && q.api_key_env===p.api_key_env)
     .map(([n])=>n);
 }
+// Bumped on every renderRouterCards() run: probe closures from an older
+// render (including their pending auto-retry timers) must not touch the
+// DOM or the check list once a newer render exists.
+let routerGen=0;
 async function renderRouterCards(){
   const wrap=document.getElementById("routerCards"); if(!wrap) return;
   const groups=routerGroups();
   wrap.innerHTML="";
   extraChecks=[];
+  const gen=++routerGen;
   for (const g of groups) {
     const first=g.names[0];
     const k=(S.keys||{})[first]||{};
@@ -172,10 +177,32 @@ async function renderRouterCards(){
     const status=el("span",{class:"hint"},"检测中…");
     const dot=el("span",{class:"sdot"});
     const steps=el("ul",{class:"router-steps"});
-    const probe=async()=>{
+    // This group's line in the check list lives in extraChecks and must
+    // track the LATEST probe result — a failure adds it, a later success
+    // removes it — so the checks and this card can never disagree.
+    const downMsg=usedBy.length
+      ? `本地路由 ${g.names.join(" / ")} 未连接，使用它的角色将无法运行：${usedBy.join("、")}` : null;
+    const syncDownCheck=(down)=>{
+      if(!downMsg) return;
+      const i=extraChecks.findIndex(x=>x.text===downMsg);
+      if(down && i<0){ extraChecks.push({text:downMsg, cls:"err"});
+        renderChecks(S.errors||[], S.warnings||[]); }
+      if(!down && i>=0){ extraChecks.splice(i,1);
+        renderChecks(S.errors||[], S.warnings||[]); }
+    };
+    // A local service that is still starting when the page loads gets a
+    // few automatic retries instead of pinning the first failure on
+    // screen until the user happens to click 重新检测.
+    let retries=0, retryTimer=null;
+    const probe=async(manual)=>{
+      if(gen!==routerGen) return;
+      if(retryTimer){ clearTimeout(retryTimer); retryTimer=null; }
+      if(manual) retries=0;
       status.textContent="检测中…";
       try {
-        const r=await api("/api/router-status?provider="+encodeURIComponent(first));
+        const r=await api("/api/router-status?provider="+encodeURIComponent(first)
+                          +(manual?"&refresh=1":""));
+        if(gen!==routerGen) return;
         const map={ok:["ok","已连接"+(r.models!=null?` · ${r.models} 个模型可用`:"")],
                    unreachable:["err","未连接（服务未启动或地址不对）"],
                    auth:["err","Key 被拒绝（401/403）"],
@@ -194,10 +221,10 @@ async function renderRouterCards(){
         step(hasKey,"填写 API Key（"+g.keyEnv+"）");
         step(r.status==="ok","启动本地服务并保持连接");
         step(r.status==="ok" && (r.models==null || r.models>0),"在服务控制台里添加模型");
-        if(r.status!=="ok" && usedBy.length){
-          const msg=`本地路由 ${g.names.join(" / ")} 未连接，使用它的角色将无法运行：${usedBy.join("、")}`;
-          if(!extraChecks.some(x=>x.text===msg)){ extraChecks.push({text:msg, cls:"err"}); renderChecks(S.errors||[], S.warnings||[]); }
-        }
+        syncDownCheck(r.status!=="ok");
+        if(r.status==="ok") retries=0;
+        else if(retries<3){ retries++;
+          retryTimer=setTimeout(()=>probe(),3000); }
         const consoleBtn=card.querySelector("[data-console]");
         if(consoleBtn && r.console_url){ consoleBtn.href=r.console_url; consoleBtn.style.display=""; }
       } catch(e){ dot.className="sdot err"; status.textContent="检测失败："+e.message; }
@@ -212,7 +239,7 @@ async function renderRouterCards(){
         el("span",{style:"flex:1"}),
         el("a",{href:"#",target:"_blank",rel:"noopener","data-console":"",style:"text-decoration:none;display:none"},
           el("button",{class:"btn-sm",type:"button"},"打开控制台")),
-        el("button",{class:"btn-sm",onclick:probe},"重新检测")));
+        el("button",{class:"btn-sm",onclick:()=>probe(true)},"重新检测")));
     if(usedBy.length){
       card.append(...lower);
       probe();

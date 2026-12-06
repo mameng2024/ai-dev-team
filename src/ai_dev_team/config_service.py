@@ -377,6 +377,13 @@ def write_opencode_provider(data: dict, provider_name: str) -> dict:
 
 _probe_cache: dict[str, tuple[float, dict, list | None]] = {}
 _PROBE_TTL_S = 20.0
+# A failed probe must not poison the status for the whole success TTL: a
+# local service that is still starting (or briefly slow) would otherwise
+# read as "down" for 20 s and every re-check in that window would just
+# re-serve the stale failure. Only "ok" earns the long cache; anything
+# else is re-fetched after a couple of seconds — still long enough that
+# page polling cannot hammer a sick service.
+_PROBE_FAIL_TTL_S = 2.0
 
 
 def is_local_base(api_base: str | None) -> bool:
@@ -402,7 +409,8 @@ def console_url_for(provider: dict) -> str | None:
     return base
 
 
-def _fetch_models(data: dict, name: str, timeout_s: float):
+def _fetch_models(data: dict, name: str, timeout_s: float,
+                  force: bool = False):
     """One GET <api_base>/models for a provider, shared by the probe and the
     model-list endpoint.
 
@@ -410,7 +418,9 @@ def _fetch_models(data: dict, name: str, timeout_s: float):
     model count); raw is the payload's `data` list when the request succeeded
     with one, else None. Key resolution, the no_proxy opener and the cache
     key/TTL are exactly the ones the liveness probe has always used, so the
-    two callers share one upstream request.
+    two callers share one upstream request. force=True skips the cache read
+    (an explicit user re-check must always fetch fresh); the fresh result
+    still replaces the cache entry.
     """
     import urllib.error
     import urllib.request
@@ -433,8 +443,10 @@ def _fetch_models(data: dict, name: str, timeout_s: float):
     cache_key = f"{name}|{base}|{p.get('api_key_env')}"
     now = time.monotonic()
     hit = _probe_cache.get(cache_key)
-    if hit is not None and now - hit[0] < _PROBE_TTL_S:
-        return hit[1], hit[2]
+    if hit is not None and not force:
+        ttl = _PROBE_TTL_S if hit[1].get("status") == "ok" else _PROBE_FAIL_TTL_S
+        if now - hit[0] < ttl:
+            return hit[1], hit[2]
     req = urllib.request.Request(
         base + "/models", headers={"Authorization": f"Bearer {key}",
                                    "User-Agent": "ai-dev-team"})
@@ -459,13 +471,16 @@ def _fetch_models(data: dict, name: str, timeout_s: float):
     return result, raw
 
 
-def probe_provider(data: dict, name: str, timeout_s: float = 2.5) -> dict:
+def probe_provider(data: dict, name: str, timeout_s: float = 2.5,
+                   force: bool = False) -> dict:
     """Liveness of one provider's /models endpoint.
 
     Returns {"status": ok|unreachable|auth|no_key|error|unknown_provider, ...}.
-    Cached for a few seconds so page polling cannot hammer a sick local service.
+    Successes are cached for a few seconds so page polling cannot hammer a
+    sick local service; failures only briefly (see _PROBE_FAIL_TTL_S), and
+    force=True bypasses the cache read entirely for an explicit re-check.
     """
-    result, raw = _fetch_models(data, name, timeout_s)
+    result, raw = _fetch_models(data, name, timeout_s, force=force)
     if result.get("status") == "ok":
         return {**result, "models": len(raw) if raw is not None else None}
     return result
