@@ -204,7 +204,13 @@ _WAITING_ACCEPTANCE = ("AWAITING_HUMAN", "GAPS")
 #: Strong references for the status item objects; AppKit does not retain
 #: a menu's delegate or an item's target for us.
 _STATUS_ITEM_REFS: list = []
-_status_target_class = None
+# The built _StatusTarget class, cached by _status_target_class() below.
+# The cache must NOT share the factory's name: a module-level variable and
+# a def of the same name collide — the def rebinds the global to the
+# function itself, the factory's `is not None` guard then sees the function
+# and returns it, and the real assignment never runs (v10.17: this shipped
+# and the status item died on `'function' object has no attribute 'alloc'`).
+_status_target_cls_cache = None
 
 
 def _status_counts(config_path, db_path) -> tuple[int, int] | None:
@@ -303,9 +309,9 @@ def _status_target_class():
     its own errors, because an exception escaping into AppKit's event
     loop would take the whole shell down with it.
     """
-    global _status_target_class
-    if _status_target_class is not None:
-        return _status_target_class
+    global _status_target_cls_cache
+    if _status_target_cls_cache is not None:
+        return _status_target_cls_cache
     import Foundation
 
     class _StatusTarget(Foundation.NSObject):
@@ -341,7 +347,7 @@ def _status_target_class():
             except Exception:  # noqa: BLE001, S110
                 pass
 
-    _status_target_class = _StatusTarget
+    _status_target_cls_cache = _StatusTarget
     return _StatusTarget
 
 

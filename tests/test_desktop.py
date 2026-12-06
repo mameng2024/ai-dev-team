@@ -322,3 +322,41 @@ def test_top_strip_reserves_room_and_whole_top_edge_drags():
     assert "body.mac-app .main-topspace" in css
     assert "--titlebar-h: 38px" in css
     assert css.count("height: var(--titlebar-h)") == 2
+
+
+def test_status_target_factory_returns_a_class_not_itself(monkeypatch):
+    """v10.17 regression: the factory's cache variable originally shared
+    the factory's own name — the module-level `_status_target_class = None`
+    was rebound by the def to the function itself, so the `is not None`
+    guard returned the function on the very first call and the install
+    died on `'function' object has no attribute 'alloc'`. Only a real Mac
+    ever reached that line (everywhere else the AppKit import fails
+    first), so this test injects a fake Foundation and runs the factory
+    path for real."""
+    import sys
+    import types
+
+    class FakeNSObject:
+        @classmethod
+        def alloc(cls):
+            return object.__new__(cls)
+
+        def init(self):
+            return self
+
+    fake_foundation = types.ModuleType("Foundation")
+    fake_foundation.NSObject = FakeNSObject
+    monkeypatch.setitem(sys.modules, "Foundation", fake_foundation)
+    monkeypatch.setattr(desktop, "_status_target_cls_cache", None)
+
+    cls = desktop._status_target_class()
+    # A real class built on the NSObject stand-in — never the factory
+    # function itself (the v10.17 bug returned exactly that).
+    assert isinstance(cls, type)
+    assert cls is not desktop._status_target_class
+    assert issubclass(cls, FakeNSObject)
+    # The cache works: a second call returns the very same class object.
+    assert desktop._status_target_class() is cls
+    # And it instantiates the way _install_macos_status_item drives it.
+    target = cls.alloc().init()
+    assert isinstance(target, cls)
