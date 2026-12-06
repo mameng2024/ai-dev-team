@@ -202,6 +202,106 @@ def test_status_item_install_is_best_effort():
     assert desktop._install_macos_status_item(object(), lambda: (0, 0)) is False
 
 
+class _FakeEvent:
+    """pywebview's Event dispatch, mirrored from webview/event.py (6.2.1):
+    the backends fire before_show/closing with no arguments of their own
+    (cocoa.py calls `events.before_show.set()`), and Event.set picks the
+    call shape from the handler's signature — no arguments for a
+    zero-parameter handler, the window for one whose parameter is
+    literally named "window", the event's own arguments otherwise.
+    Handler exceptions are collected instead of raised: pywebview logs
+    them and carries on, which is exactly how v10.14's dead lambda hid,
+    so the tests assert on the collection."""
+
+    def __init__(self, window):
+        self._window = window
+        self.items = []
+        self.errors = []
+
+    def __iadd__(self, func):
+        self.items.append(func)
+        return self
+
+    def fire(self):
+        import inspect
+
+        return_values = set()
+        for func in self.items:
+            try:
+                if len(inspect.signature(func).parameters.values()) == 0:
+                    value = func()
+                elif "window" in inspect.signature(func).parameters:
+                    value = func(self._window)
+                else:
+                    value = func()
+                return_values.add(value)
+            except Exception as exc:  # noqa: BLE001 - collected for assertion
+                self.errors.append(exc)
+        return any(v is False for v in return_values)
+
+
+class _FakeWindow:
+    def __init__(self):
+        import types
+
+        self.events = types.SimpleNamespace(
+            before_show=_FakeEvent(self), closing=_FakeEvent(self))
+        self.native = None
+        self.hidden = 0
+
+    def hide(self):
+        self.hidden += 1
+
+
+def _open_with_fake_webview(monkeypatch, provider):
+    import sys
+    import types
+
+    window = _FakeWindow()
+    fake_webview = types.SimpleNamespace(
+        create_window=lambda *a, **kw: window, start=lambda: None)
+    monkeypatch.setitem(sys.modules, "webview", fake_webview)
+    monkeypatch.setattr(desktop.platform, "system", lambda: "Darwin")
+    assert desktop._open_window("http://127.0.0.1:8765/",
+                                status_provider=provider) is True
+    return window
+
+
+def test_open_window_handlers_survive_pywebview_dispatch(monkeypatch):
+    """v10.16 regression: every handler _open_window registers must be
+    callable the way pywebview actually calls it. v10.14's status item
+    lambda named its parameter "w", so before_show invoked it with zero
+    arguments, pywebview logged a TypeError, and the menu bar icon never
+    appeared on a real Mac."""
+    installed = []
+    monkeypatch.setattr(
+        desktop, "_install_macos_status_item",
+        lambda w, provider: installed.append((w, provider)) or True)
+    monkeypatch.setitem(desktop._SHELL, "quitting", False)
+
+    def provider():
+        return (0, 0)
+
+    window = _open_with_fake_webview(monkeypatch, provider)
+    # before_show: title bar fusion and the status item install both run.
+    assert window.events.before_show.fire() is False
+    assert window.events.before_show.errors == []
+    assert installed == [(window, provider)]
+    # closing: the veto handler receives the window and hides it.
+    assert window.events.closing.fire() is True
+    assert window.events.closing.errors == []
+    assert window.hidden == 1
+
+
+def test_open_window_without_provider_registers_no_close_veto(monkeypatch):
+    """No status provider (browser-fallback callers) means no status item
+    and no close veto — only the title bar fusion is registered."""
+    window = _open_with_fake_webview(monkeypatch, None)
+    assert window.events.closing.items == []
+    assert window.events.before_show.fire() is False
+    assert window.events.before_show.errors == []
+
+
 def test_top_strip_reserves_room_and_whole_top_edge_drags():
     """The rail reserves a clearance strip for the native traffic lights
     (shown only in the macOS shell) and the whole window top edge — rail

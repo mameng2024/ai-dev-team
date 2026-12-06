@@ -416,11 +416,19 @@ def _open_window(url: str, status_provider=None) -> bool:
         window = webview.create_window(APP_NAME, url, width=1280, height=860,
                                        min_size=(900, 600))
         if platform.system() == "Darwin":
+            # pywebview dispatches event handlers by parameter name
+            # (webview/event.py): the backends fire before_show/closing
+            # with no arguments of their own, and a handler receives the
+            # window only when its parameter is literally named "window".
+            # Any other name gets the handler called with zero arguments
+            # and a TypeError pywebview merely logs — v10.14's status
+            # item lambda named its parameter "w" and never ran on a real
+            # Mac. Keep the name "window" on every handler here.
             window.events.before_show += _fuse_macos_titlebar
             if status_provider is not None:
                 window.events.closing += _veto_close
                 window.events.before_show += (
-                    lambda w: _install_macos_status_item(w, status_provider))
+                    lambda window: _install_macos_status_item(window, status_provider))
         webview.start()
         return True
     except Exception as exc:  # noqa: BLE001 - no GUI backend on this machine
