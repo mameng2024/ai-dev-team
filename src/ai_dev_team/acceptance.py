@@ -430,16 +430,7 @@ class ManagerAcceptance:
 
     def _covers(self, tested_sha: str | None, integration_sha: str | None) -> bool:
         """True when ``integration_sha`` equals or descends from ``tested_sha``."""
-        if not tested_sha or not integration_sha:
-            return False
-        if tested_sha == integration_sha:
-            return True
-        try:
-            r = git(self.wt.repo, "merge-base", "--is-ancestor", tested_sha,
-                    integration_sha, check=False)
-        except Exception:  # noqa: BLE001 - an unreadable history is not proof
-            return False
-        return r.returncode == 0
+        return _covers_sha(self.wt, tested_sha, integration_sha)
 
     def _step(self, project_id: str, step: str) -> None:
         """Report progress so the page can say what acceptance is doing right now."""
@@ -472,6 +463,81 @@ class ManagerAcceptance:
 def integration_sha(wt: WorktreeManager) -> str | None:
     r = git(wt.repo, "rev-parse", "--verify", "--quiet", wt.integration_branch, check=False)
     return r.stdout.strip() or None
+
+
+def _covers_sha(wt: WorktreeManager, tested_sha: str | None,
+                integration_sha: str | None) -> bool:
+    """True when ``integration_sha`` equals or descends from ``tested_sha``."""
+    if not tested_sha or not integration_sha:
+        return False
+    if tested_sha == integration_sha:
+        return True
+    try:
+        r = git(wt.repo, "merge-base", "--is-ancestor", tested_sha,
+                integration_sha, check=False)
+    except Exception:  # noqa: BLE001 - an unreadable history is not proof
+        return False
+    return r.returncode == 0
+
+
+def covering_report(repo: TaskRepository, project_id: str,
+                    wt: WorktreeManager | None) -> TestReport | None:
+    """Stored full-suite report that covers the current integration HEAD and passed.
+
+    Read-only mirror of ``ManagerAcceptance._verified_full_suite``'s lookup, shared
+    by the auto-start gate and the state flag. Returns None when there is no plan,
+    no covering report, or the covering report failed; never raises.
+    """
+    try:
+        if wt is None:
+            return None
+        rec = repo.latest_plan(project_id)
+        if rec is None:
+            return None
+        sha = integration_sha(wt)
+        if not sha:
+            return None
+        for task_id in rec.get("task_ids") or []:
+            stored = repo.latest_artifact(task_id, "TEST_REPORT")
+            if stored is None:
+                continue
+            try:
+                report = TestReport.model_validate(stored["metadata"])
+            except (ValueError, TypeError, KeyError):
+                continue
+            if not report.is_full_run:
+                continue
+            if not _covers_sha(wt, report.commit_sha, sha):
+                continue
+            return report if report.passed else None
+        return None
+    except Exception:  # noqa: BLE001 - a probe failure must not break callers
+        return None
+
+
+def find_verification_task_id(repo: TaskRepository, project_id: str) -> str | None:
+    """Task id that owns the full-suite evidence: the plan's verification task,
+    else the first plan task (acceptance reads reports from any plan task)."""
+    rec = repo.latest_plan(project_id)
+    if rec is None:
+        return None
+    task_ids = rec.get("task_ids") or []
+    if not task_ids:
+        return None
+    from .contract_verifier import is_verification_task
+    from .domain import TaskSpec
+
+    rows = {t["id"]: t for t in repo.list_tasks(project_id)}
+    for tid in task_ids:
+        row = rows.get(tid)
+        if row is None:
+            continue
+        spec = TaskSpec(id=row["id"], project_id=project_id,
+                        title=row.get("title") or "",
+                        description=row.get("description") or "")
+        if is_verification_task(spec):
+            return tid
+    return task_ids[0]
 
 
 def state(repo: TaskRepository, project_id: str, wt: WorktreeManager | None = None) -> dict:
@@ -519,6 +585,8 @@ def state(repo: TaskRepository, project_id: str, wt: WorktreeManager | None = No
             "checks": checks, "check_results": results,
             "contract": rec.get("contract") or None,
             "stale": stale, "manager": manager, "human": human,
+            "needs_reverify": status == "NEEDS_MANAGER_CHECK"
+            and covering_report(repo, project_id, wt) is None,
             "progress": repo.acceptance_progress(project_id)}
 
 

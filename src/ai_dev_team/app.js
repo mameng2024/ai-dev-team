@@ -62,6 +62,7 @@ function gotoSetting(hash){
   if(!fresh) setTimeout(()=>f.contentWindow?.postMessage({type:"aidt-nav",hash},location.origin),80);
 }
 let issueScope = localStorage.getItem("aidt.issueScope") || "current";
+const issuesExpanded = new Set(); // queue items the person opened; kept across live re-renders
 const issueTasksCache = new Map();
 async function fetchIssueTasks(pid){
   const hit = issueTasksCache.get(pid);
@@ -159,39 +160,47 @@ function renderIssues(){
     const item = el("div",{class:"queue-item"});
     const actLabel = a.status === "NEEDS_MANAGER_CHECK" ? "查看并启动验收"
       : a.status === "GAPS" ? "查看验收缺口" : "查看验收";
+    const buildDetail = async ()=>{
+      if(detail.dataset.built) return;
+      detail.dataset.built = "1";
+      detail.append(el("div",{class:"hint"},"正在读取任务数据…"));
+      const tasks = await fetchIssueTasks(p.id);
+      detail.innerHTML = "";
+      if(tasks.length){
+        const {lines, blockers} = readiness(tasks);
+        const list = el("div",{class:"ready-list"});
+        for(const [ok, txt] of lines)
+          list.append(el("div",{class:"ready-line"}, el("span",{class: ok ? "c-ok" : "c-warn"}, ok ? "✓" : "○"), txt));
+        detail.append(list);
+        if(blockers.length)
+          detail.append(el("div",{class:"hint",style:"color:var(--warn)"},"未就绪：" + blockers.join("；")));
+        const card = acceptanceCard(p, busy(), true);
+        if(blockers.length){
+          const btn = [...card.querySelectorAll("button")].find(b => b.textContent.includes("验收通过"));
+          if(btn){ btn.disabled = true; btn.title = "未就绪：" + blockers[0]; }
+        }
+        detail.append(card);
+      } else {
+        detail.append(el("div",{class:"empty"},"读不到该项目的任务数据。"));
+        detail.append(acceptanceCard(p, busy(), true));
+      }
+    };
+    const toggleBtn = el("button",{class:"btn btn-sm primary",onclick:async e=>{
+        const open = detail.hidden;
+        detail.hidden = !open; e.target.textContent = open ? "收起" : actLabel;
+        if(open){ issuesExpanded.add(p.id); await buildDetail(); }
+        else issuesExpanded.delete(p.id);
+      }}, actLabel);
     item.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
       el("span",{class:"hint"}, a.status === "GAPS" ? "验收发现缺口"
         : a.status === "NEEDS_MANAGER_CHECK" ? "Manager 验收待进行" : "等你人工验收"),
       el("span",{style:"flex:1"}),
-      el("button",{class:"btn btn-sm primary",onclick:async e=>{
-        const open = detail.hidden;
-        detail.hidden = !open; e.target.textContent = open ? "收起" : actLabel;
-        if(open && !detail.dataset.built){
-          detail.dataset.built = "1";
-          detail.append(el("div",{class:"hint"},"正在读取任务数据…"));
-          const tasks = await fetchIssueTasks(p.id);
-          detail.innerHTML = "";
-          if(tasks.length){
-            const {lines, blockers} = readiness(tasks);
-            const list = el("div",{class:"ready-list"});
-            for(const [ok, txt] of lines)
-              list.append(el("div",{class:"ready-line"}, el("span",{class: ok ? "c-ok" : "c-warn"}, ok ? "✓" : "○"), txt));
-            detail.append(list);
-            if(blockers.length)
-              detail.append(el("div",{class:"hint",style:"color:var(--warn)"},"未就绪：" + blockers.join("；")));
-            const card = acceptanceCard(p, busy(), true);
-            if(blockers.length){
-              const btn = [...card.querySelectorAll("button")].find(b => b.textContent.includes("验收通过"));
-              if(btn){ btn.disabled = true; btn.title = "未就绪：" + blockers[0]; }
-            }
-            detail.append(card);
-          } else {
-            detail.append(el("div",{class:"empty"},"读不到该项目的任务数据。"));
-            detail.append(acceptanceCard(p, busy(), true));
-          }
-        }}}, actLabel)));
+      toggleBtn));
     item.append(detail);
     sec1.append(item);
+    if(issuesExpanded.has(p.id)){
+      detail.hidden = false; toggleBtn.textContent = "收起"; buildDetail();
+    }
   }
   if(!qCount) sec1.append(el("div",{class:"empty"},"没有等你处理的事。"));
   if(otherN > 0) sec1.append(el("div",{class:"hint"},`另有 ${otherN} 个项目也在等你处理，切到「全部项目」查看。`));
@@ -239,7 +248,7 @@ function renderIssues(){
   const curName = (ov.projects.find(p=>p.id===current) || {}).name;
   const rows = lastErrRows.filter(r => issueScope === "all" || !r.proj
     || r.proj === current || r.proj === curName || !projKeys.has(r.proj));
-  const sec3 = el("div",{class:"card"}, el("h3",{},"最近错误与警告"));
+  const sec3 = el("div",{class:"card",id:"issuesErrors"}, el("h3",{},"最近错误与警告"));
   if(rows.length){ const list = el("div",{class:"col err-list err-list-full"});
     renderErrGroups(rows, list, {openFirst: false});
     sec3.append(list); }
@@ -482,6 +491,11 @@ function renderAll(force){
   const keepScroll = (!force && scroller) ? scroller.scrollTop : null;
   renderDetail();
   renderFlowAcc();
+  // The issues page used to freeze at the moment it was opened: a running
+  // acceptance never showed up and its button stayed clickable. Re-draw it
+  // with the rest, inside the same scroll save/restore; expanded queue items
+  // are kept open by issuesExpanded.
+  if($("issuesView")?.classList.contains("on")) renderIssues();
   if(keepScroll !== null && scroller) scroller.scrollTop = keepScroll;
 }
 let ovLoaded = false;
@@ -783,7 +797,11 @@ function slimAcceptance(p, acc){
   else if(acc.status === "NEEDS_MANAGER_CHECK")
     card.append(el("div",{class:"row",style:"margin-top:8px"},
       el("button",{class:"btn primary",disabled:busy()?"":null,onclick:()=>start("acceptance",{project:p.id})},"开始 Manager 验收"),
-      el("span",{class:"hint"},"报告出来后，在问题页的队列里看就绪清单并做决定")));
+      ...(acc.needs_reverify
+        ? [el("button",{class:"btn",disabled:busy()?"":null,onclick:()=>start("reverify",{project:p.id}),
+              title:"测试证据过期或缺失：重跑验证任务，生成一份带当前版本号的报告"},"重新验证")] : []),
+      el("span",{class:"hint"}, acc.needs_reverify ? "测试证据过期，先重新验证"
+        : "报告出来后，在问题页的队列里看就绪清单并做决定")));
   else if(acc.status === "NO_PLAN")
     card.append(el("div",{class:"hint",style:"margin-top:6px"},"还没有计划。"));
   return card;
@@ -811,7 +829,11 @@ function acceptanceCard(p, running, planned){
   }
   card.append(el("div",{class:"row",style:"margin:8px 0"},
     el("button",{class:"btn"+(acc.status==="NEEDS_MANAGER_CHECK"?" primary":""),disabled:running?"":null,onclick:()=>start("acceptance",{project:p.id})},
-      acc.manager ? "重新做 Manager 验收" : "开始 Manager 验收")));
+      acc.manager ? "重新做 Manager 验收" : "开始 Manager 验收"),
+    ...(acc.status==="NEEDS_MANAGER_CHECK" && acc.needs_reverify
+      ? [el("button",{class:"btn",disabled:running?"":null,onclick:()=>start("reverify",{project:p.id}),
+            title:"测试证据过期或缺失：重跑验证任务，生成一份带当前版本号的报告"},"重新验证"),
+         el("span",{class:"hint"},"测试证据过期，先重新验证")] : [])));
   const m = acc.manager?.payload;
   if(acc.check_results?.length){
     const det=el("details",{class:"more","data-det-key":"acc-results:"+p.id},el("summary",{},"验收命令执行结果（输出）"));
@@ -902,6 +924,11 @@ function renderFlowAcc(){
       card.append(el("div",{class:"hint"},"Manager 验收进行中："+(STEP[acc.progress.step] || "准备中")));
     } else if(busy("acceptance")){
       card.append(el("div",{class:"hint"},"Manager 验收进行中…"));
+    } else if(acc.needs_reverify){
+      card.append(el("div",{class:"row",style:"margin-top:6px"},
+        el("button",{class:"btn",disabled:busy()?"":null,onclick:()=>start("reverify",{project:p.id}),
+          title:"测试证据过期或缺失：重跑验证任务，生成一份带当前版本号的报告"},"重新验证"),
+        el("span",{class:"hint"},"测试证据过期，验收无法自动开始；重新验证后会自动验收。")));
     } else {
       card.append(el("div",{class:"hint"},"任务已全部完成，Manager 验收将自动进行，不用你点；结果出来后直接在这里人工验收。"));
     }
@@ -1749,12 +1776,19 @@ function updateStatusBar(){
     const nIss = pending.length + nBlk;  // badge = items waiting on the user, not the error count
     issBadge.hidden = !nIss; issBadge.textContent = nIss; }
   const errEl = $("sbErr");
+  const jumpToErrors = ()=>{ showTab("issues");
+    setTimeout(()=>document.querySelector("#issuesErrors")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); };
   if(errorsState.loaded && (errorsState.errs || 0) > 0){ errEl.hidden = false;
     errEl.innerHTML = "";
-    errEl.append(el("span",{class:"sb-err-t"}, `错误 ${errorsState.errs}`));
-    if(errorsState.warns) errEl.append(el("span",{class:"sb-warn-t"}, ` · 警告 ${errorsState.warns}`)); }
+    const b = el("button",{class:"btn btn-sm",title:"点此查看最近错误与警告",onclick:jumpToErrors});
+    b.append(el("span",{class:"sb-err-t"}, `错误 ${errorsState.errs}`));
+    if(errorsState.warns) b.append(el("span",{class:"sb-warn-t"}, ` · 警告 ${errorsState.warns}`));
+    errEl.append(b); }
   else if(errorsState.loaded && (errorsState.warns || 0) > 0){ errEl.hidden = false;
-    errEl.innerHTML = ""; errEl.append(el("span",{class:"sb-warn-t"}, `警告 ${errorsState.warns}`)); }
+    errEl.innerHTML = "";
+    const b = el("button",{class:"btn btn-sm",title:"点此查看最近错误与警告",onclick:jumpToErrors});
+    b.append(el("span",{class:"sb-warn-t"}, `警告 ${errorsState.warns}`));
+    errEl.append(b); }
   else errEl.hidden = true;
   const cst = flowData && flowData.cost;
   $("sbCost").textContent = cst && cst.calls

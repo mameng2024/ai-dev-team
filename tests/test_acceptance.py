@@ -368,3 +368,179 @@ def test_resolve_command_falls_back_to_python3(tmp_path):
         [str(py3), "-m", "pytest"]
     assert resolve_command(["python"], tmp_path / "ws", {"PATH": str(tmp_path / "none")}) == \
         ["python"]
+
+
+# ---- v10.21: reverify (the unblock for stale test evidence) ----
+
+def test_job_argv_for_reverify():
+    assert build_argv("reverify", {"project": "minitot"}) == (["reverify", "minitot"],
+                                                              "minitot")
+    from ai_dev_team.jobs import LABELS, MUTATING, RUN_KINDS
+    assert "reverify" in MUTATING and "reverify" in RUN_KINDS
+    assert LABELS["reverify"] == "重新验证"
+    with pytest.raises(JobError):
+        build_argv("reverify", {"project": ""})
+
+
+def _complete_without_report(repo):
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE tasks SET status='COMPLETED' WHERE id='p1:T1'")
+
+
+def test_covering_report_probe(proj):
+    from ai_dev_team.acceptance import covering_report
+    from ai_dev_team.tester import TestReport
+
+    repo, wt, _ = proj
+    _save(repo, [PASS])
+    wt.ensure_integration()
+    # No report at all: nothing covers the integration HEAD.
+    assert covering_report(repo, "p1", wt) is None
+    # A pre-gate report with no commit (the aidt-demo case): "unknown", never covers.
+    repo.add_artifact("p1:T1", "TEST_REPORT",
+                      TestReport(passed=True, scope="full", commit_sha=None).model_dump())
+    assert covering_report(repo, "p1", wt) is None
+    # A full report stamped with the current HEAD covers it.
+    head = _store_full_suite(repo)
+    found = covering_report(repo, "p1", wt)
+    assert found is not None and found.commit_sha == head and found.passed
+    # A covering report that failed is not usable evidence either.
+    repo.add_artifact("p1:T1", "TEST_REPORT",
+                      TestReport(passed=False, scope="full", commit_sha=head).model_dump())
+    assert covering_report(repo, "p1", wt) is None
+    # A report for an unrelated commit does not cover the HEAD.
+    repo.add_artifact("p1:T1", "TEST_REPORT",
+                      TestReport(passed=True, scope="full",
+                               commit_sha="0" * 40).model_dump())
+    assert covering_report(repo, "p1", wt) is None
+
+
+def test_state_flags_needs_reverify(proj):
+    repo, wt, _ = proj
+    _save(repo, [PASS])
+    wt.ensure_integration()
+    _complete_without_report(repo)
+    st = state(repo, "p1", wt)
+    assert st["status"] == "NEEDS_MANAGER_CHECK" and st["needs_reverify"] is True
+    _store_full_suite(repo)
+    assert state(repo, "p1", wt)["needs_reverify"] is False
+
+
+def test_find_verification_task_id(proj):
+    from ai_dev_team.acceptance import find_verification_task_id
+
+    repo, _, _ = proj
+    repo.create_tasks([TaskSpec(id="p1:T2", project_id="p1",
+                                title="Verify the whole thing end to end",
+                                description="d", acceptance_criteria=["ok"])])
+    repo.save_plan("p1", "smoke", plan_with([PASS]).model_dump(), ["p1:T1", "p1:T2"])
+    assert find_verification_task_id(repo, "p1") == "p1:T2"
+    repo.save_plan("p1", "smoke", plan_with([PASS]).model_dump(), ["p1:T1"])
+    assert find_verification_task_id(repo, "p1") == "p1:T1"
+
+
+def test_reverify_cli_repairs_stale_evidence(proj, tmp_path, monkeypatch):
+    """The aidt-demo unblock: a pre-gate report (commit unknown) refuses acceptance
+    until reverify stamps a fresh one on the integration HEAD."""
+    from typer.testing import CliRunner
+
+    from ai_dev_team.acceptance import covering_report, state
+    from ai_dev_team.cli import app
+    from ai_dev_team.tester import TestReport
+
+    repo, wt, _ = proj
+    _save(repo, [PASS])
+    _complete_without_report(repo)
+    repo.add_artifact("p1:T1", "TEST_REPORT",
+                      TestReport(passed=True, scope="full", commit_sha=None).model_dump())
+    assert state(repo, "p1", wt)["needs_reverify"] is True
+    monkeypatch.setenv("AI_DEV_TEAM_DB", str(tmp_path / "test.sqlite3"))
+    result = CliRunner().invoke(app, ["reverify", "p1"])
+    assert result.exit_code == 0, result.output
+    assert "PASS" in result.output
+    found = covering_report(repo, "p1", wt)
+    assert found is not None and found.passed
+    assert found.commit_sha == git(wt.repo, "rev-parse", "--verify", "--quiet",
+                                   wt.integration_branch).stdout.strip()
+    assert state(repo, "p1", wt)["needs_reverify"] is False
+
+
+def test_reverify_cli_fails_when_suite_fails(proj, tmp_path, monkeypatch):
+    """A failing suite still stores its report (so acceptance can say the suite
+    failed instead of complaining about missing evidence), but exits 1."""
+    from typer.testing import CliRunner
+
+    from ai_dev_team.acceptance import covering_report
+    from ai_dev_team.cli import app
+
+    repo, wt, project = proj
+    _save(repo, [PASS])
+    _complete_without_report(repo)
+    (project / ".ai-dev-team.yaml").write_text(
+        f"test_commands:\n  - [{PY!r}, -m, pytest, -q, -p, no:cacheprovider, tests/test_fail.py]\n")
+    sh(project, "add", ".ai-dev-team.yaml")
+    sh(project, "commit", "-qm", "run the failing test")
+    monkeypatch.setenv("AI_DEV_TEAM_DB", str(tmp_path / "test.sqlite3"))
+    result = CliRunner().invoke(app, ["reverify", "p1"])
+    assert result.exit_code == 1, result.output
+    assert "FAIL" in result.output
+    stored = repo.latest_artifact("p1:T1", "TEST_REPORT")
+    assert stored is not None and stored["metadata"]["passed"] is False
+    assert covering_report(repo, "p1", wt) is None
+
+
+class _FakeJobs:
+    def __init__(self):
+        self.started = []
+
+    def start(self, kind, args):
+        self.started.append((kind, args))
+
+
+def _db_path(tmp_path):
+    return tmp_path / "test.sqlite3"
+
+
+def test_auto_acceptance_gate(proj, tmp_path):
+    """The startup sweep and the completion hook must not auto-start an acceptance
+    that is certain to refuse for stale evidence (the ×10 CRASH pile-up)."""
+    from ai_dev_team.settings_server import _maybe_start_acceptance, _start_acceptance_if_needed
+
+    repo, wt, _ = proj
+    _save(repo, [PASS])
+    wt.ensure_integration()
+    _complete_without_report(repo)
+    db = _db_path(tmp_path)
+    jobs = _FakeJobs()
+    assert _start_acceptance_if_needed(jobs, "p1", db) is False
+    assert jobs.started == []
+    _store_full_suite(repo)
+    assert _start_acceptance_if_needed(jobs, "p1", db) is True
+    assert jobs.started == [("acceptance", {"project": "p1"})]
+
+
+def test_maybe_start_acceptance_fires_after_reverify(proj, tmp_path):
+    from ai_dev_team.settings_server import _maybe_start_acceptance
+
+    repo, wt, _ = proj
+    _save(repo, [PASS])
+    wt.ensure_integration()
+    _complete_without_report(repo)
+    _store_full_suite(repo)
+    db = _db_path(tmp_path)
+
+    class _Job:
+        kind = "reverify"
+        status = "succeeded"
+        project = "p1"
+
+    jobs = _FakeJobs()
+    assert _maybe_start_acceptance(jobs, _Job(), db) is True
+    assert jobs.started == [("acceptance", {"project": "p1"})]
+
+    class _AcceptanceJob(_Job):
+        kind = "acceptance"
+
+    jobs2 = _FakeJobs()
+    assert _maybe_start_acceptance(jobs2, _AcceptanceJob(), db) is False
+    assert jobs2.started == []

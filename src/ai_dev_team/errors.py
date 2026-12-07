@@ -19,6 +19,7 @@ Code = Literal[
     "ENVIRONMENT",      # missing binary, unreadable repo, OS-level failure
     "PROGRAMMING",      # TypeError/KeyError/AttributeError...: never retried
     "STATE",            # illegal transition, lost lease, concurrent write
+    "STALE_EVIDENCE",   # test evidence does not cover the current code: re-verify, don't retry
     "CRASH",            # unclassified
 ]
 
@@ -28,6 +29,7 @@ HINTS: dict[str, str] = {
     "ENVIRONMENT": "检查本机环境：命令是否存在、仓库是否可读、磁盘是否可写。",
     "PROGRAMMING": "这是程序缺陷，重试不会成功；请保留日志并修复。",
     "STATE": "任务状态或租约发生冲突；先运行「恢复租约」，再重试。",
+    "STALE_EVIDENCE": "测试证据过期或缺失：点「重新验证」重跑验证任务，再做 Manager 验收。",
     "CRASH": "未分类的错误；请查看日志中的 traceback。",
 }
 
@@ -83,6 +85,10 @@ def classify_text(text: str) -> Code:
         return "ENVIRONMENT"
     if any(m in text for m in ("Illegal task transition", "lease lost", "concurrent")):
         return "STATE"
+    if any(m in text for m in ("does not cover integration",
+                               "no stored full-suite test report",
+                               "re-run the verification task")):
+        return "STALE_EVIDENCE"
     if any(m in text for m in ("Invalid model", "api_key", "API key", "Unauthorized",
                                "401", "403", "models.yaml", "agents.yaml")):
         return "CONFIG"

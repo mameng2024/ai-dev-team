@@ -706,6 +706,41 @@ def acceptance(project_id: str):
 
 
 @app.command()
+def reverify(project_id: str):
+    """Re-run the full test suite on the integration branch and store the report.
+
+    The unblock for an acceptance that refuses with stale evidence: the stored
+    full-suite report has no commit (or one the current integration HEAD does not
+    descend from), so acceptance cannot trust it. Running the suite here, on the
+    integration worktree, stamps a fresh report with the current HEAD; the next
+    acceptance then has evidence it can use. Exits 1 when the suite itself fails
+    (the report is still stored, so acceptance can say so instead of complaining
+    about missing evidence).
+    """
+    from .acceptance import find_verification_task_id
+    from .tester import Tester
+    from .worktrees import git
+
+    _, repo = _repo()
+    wt = _worktrees(repo, project_id)
+    task_id = find_verification_task_id(repo, project_id)
+    if task_id is None:
+        print("[red]no saved plan for this project; plan (and save) first[/red]")
+        raise typer.Exit(1)
+    integ = wt.ensure_integration()
+    sha = git(integ, "rev-parse", "HEAD").stdout.strip()
+    report = Tester().run_checks(integ)
+    repo.add_artifact(task_id, "TEST_REPORT", report.model_dump())
+    print(f"Full suite on integration {sha[:10]}: "
+          f"{'PASS' if report.passed else '[red]FAIL[/red]'} "
+          f"(stored under {task_id})")
+    if not report.passed:
+        for f in report.failures()[:20]:
+            print(f"  - {f[:300]}")
+        raise typer.Exit(1)
+
+
+@app.command()
 def accept(project_id: str, note: str = typer.Option("", help="Optional note"),
            force: bool = typer.Option(False, "--force", help="Accept even with gaps")):
     """Final acceptance, step 2: you accept the result (still never merges into main)."""

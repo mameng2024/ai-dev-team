@@ -797,7 +797,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
 
 
 # Job kinds whose success can leave a project waiting for its Manager check.
-_AUTO_ACCEPTANCE_KINDS = {"run", "merge", "review"}
+_AUTO_ACCEPTANCE_KINDS = {"run", "merge", "review", "reverify"}
 
 
 def _start_acceptance_if_needed(jobs, project_id, db_path) -> bool:
@@ -824,6 +824,22 @@ def _start_acceptance_if_needed(jobs, project_id, db_path) -> bool:
             wt = None
         if acceptance_state(repo, project_id, wt).get("status") != "NEEDS_MANAGER_CHECK":
             return False
+        # Do not auto-start a check that is certain to refuse: without a
+        # full-suite report covering the current integration HEAD, acceptance
+        # fails with stale evidence every time, and the sweep + completion
+        # hook would pile up identical failures (the ×10 CRASH rows). The
+        # manual button stays as fallback and still fails loudly with the
+        # reason; a probe error fails open to the old behaviour.
+        try:
+            from .acceptance import covering_report
+
+            if covering_report(repo, project_id, wt) is None:
+                log.info("skip auto acceptance for project %s: "
+                         "no covering test report", project_id)
+                return False
+        except Exception:  # a broken probe must not block the check
+            log.warning("covering-report probe failed for project %s",
+                        project_id, exc_info=True)
         jobs.start("acceptance", {"project": project_id})
         return True
     except Exception:  # the trigger must never break job completion

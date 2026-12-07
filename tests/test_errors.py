@@ -37,6 +37,21 @@ def test_job_output_is_classified_without_an_exception():
     assert classify_text("nothing special") == "CRASH"
 
 
+def test_stale_evidence_is_not_a_crash():
+    """An acceptance that refuses for stale evidence is a handled refusal with
+    an action (re-run the verification task), not an unclassified CRASH with a
+    phantom traceback. (v10.21: the aidt-demo ×10 CRASH rows.)"""
+    from ai_dev_team.errors import HINTS
+
+    msg = ("the stored full-suite test report does not cover integration "
+           "bc7af4336 (stored: aidt-demo:T122@unknown, aidt-demo:T123@unknown); "
+           "re-run the verification task (UI09)")
+    assert classify_text(msg) == "STALE_EVIDENCE"
+    assert classify_text("no stored full-suite test report for this plan") == "STALE_EVIDENCE"
+    assert "重新验证" in HINTS["STALE_EVIDENCE"]
+    assert "traceback" not in HINTS["STALE_EVIDENCE"]
+
+
 def test_describe_has_a_hint_for_every_code():
     for exc in (TypeError("x"), RuntimeError("y")):
         row = describe(exc)

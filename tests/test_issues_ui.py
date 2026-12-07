@@ -1,0 +1,157 @@
+"""Issues page (v10.21).
+
+Three things used to be wrong here: the page froze at the moment it was opened
+(a running acceptance never showed up and its button stayed clickable), the
+status-bar error count was plain text, and a stale-evidence acceptance showed
+no way out (the only remedy, re-running the verification task, had no button).
+
+Same browser convention as tests/test_ui_smoke.py: real Chromium if available,
+installed Chrome next, skip (not fail) when neither exists.
+"""
+import json
+import shutil
+import threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("playwright.sync_api")
+from playwright.sync_api import sync_playwright
+
+from ai_dev_team.agents.planning import AcceptanceCheck, ProjectPlan
+from ai_dev_team.db import Database
+from ai_dev_team.domain import TaskSpec
+from ai_dev_team.repository import TaskRepository
+from ai_dev_team.settings_server import make_handler
+
+ROOT = Path(__file__).resolve().parents[1]
+TOKEN = "test-token"
+
+
+def _launch(p):
+    try:
+        return p.chromium.launch(headless=True)
+    except Exception:  # noqa: BLE001 - try the installed Chrome next
+        try:
+            return p.chromium.launch(channel="chrome", headless=True)
+        except Exception as exc:  # noqa: BLE001 - no browser on this machine
+            pytest.skip(f"Chrome/Chromium unavailable: {exc}")
+
+
+def _server(base, *, completed, seed_error=False):
+    """App server with a saved plan; the task is COMPLETED or still READY.
+
+    No TEST_REPORT is ever stored, so a completed plan sits in
+    NEEDS_MANAGER_CHECK with needs_reverify set.
+    """
+    base.mkdir(parents=True, exist_ok=True)
+    cfg = base / "agents.yaml"
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
+    db = Database(base / "ui.sqlite3")
+    db.initialize()
+    repo = TaskRepository(db)
+    repo_path = base / "repo"
+    repo_path.mkdir(exist_ok=True)
+    (repo_path / ".git").mkdir(exist_ok=True)
+    repo.create_project("p1", "Demo", str(repo_path))
+    repo.create_task(TaskSpec(id="p1:T1", project_id="p1", title="Smoke card",
+                              description="x", acceptance_criteria=["ok"]))
+    saved = ProjectPlan(
+        summary="smoke", milestones=[{"name": "m", "goal": "g"}],
+        completion_criteria=["ok"],
+        acceptance_checks=[AcceptanceCheck(
+            criterion="ok", kind="manual", how_to_verify="look")])
+    repo.save_plan("p1", "smoke", saved.model_dump(), ["p1:T1"])
+    if completed:
+        with repo.db.transaction() as conn:
+            conn.execute("UPDATE tasks SET status='COMPLETED' WHERE id='p1:T1'")
+    if seed_error:
+        (base / "errors.jsonl").write_text(json.dumps({
+            "ts": "2026-12-07T12:00:00Z", "level": "ERROR", "logger": "p1",
+            "message": "boom"}) + "\n", encoding="utf-8")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, TOKEN, db.path))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_port}", base / "ui.sqlite3"
+
+
+def _open_issues(page, url):
+    page.goto(f"{url}/?token={TOKEN}")
+    page.wait_for_selector("#detail .card")
+    page.click("button[data-tab='issues']")
+    page.wait_for_selector("#issuesWrap .card")
+
+
+def test_issues_shows_reverify_when_evidence_is_stale(tmp_path):
+    srv, url, _ = _server(tmp_path / "stale", completed=True)
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _open_issues(page, url)
+            page.wait_for_function(
+                "document.getElementById('issuesWrap').innerText.includes('Manager 验收待进行')")
+            page.locator("button:has-text('查看并启动验收')").first.click()
+            # Scope to the issues wrap: the run page holds the same card while
+            # its view is hidden, and a bare selector would wait on that one.
+            page.wait_for_selector("#issuesWrap button:has-text('重新验证')")
+            assert "重新验证" in page.locator("#issuesWrap").inner_text()
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_issues_page_updates_while_open(tmp_path):
+    srv, url, db_path = _server(tmp_path / "live", completed=False)
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _open_issues(page, url)
+            page.wait_for_function(
+                "document.getElementById('issuesWrap').innerText.includes('没有等你处理的事')")
+            # The task finishes elsewhere; the open issues page must follow.
+            repo = TaskRepository(Database(db_path))
+            with repo.db.transaction() as conn:
+                conn.execute("UPDATE tasks SET status='COMPLETED' WHERE id='p1:T1'")
+            page.wait_for_function(
+                "document.getElementById('issuesWrap').innerText.includes('Manager 验收待进行')",
+                # The overview's git snapshot is cached up to 10s, plus the 5s
+                # poll; allow a full cache + poll cycle to turn over.
+                timeout=30000)
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_status_bar_error_count_jumps_to_issues(tmp_path):
+    srv, url, _ = _server(tmp_path / "err", completed=True, seed_error=True)
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.goto(f"{url}/?token={TOKEN}")
+            page.wait_for_selector("#detail .card")
+            page.wait_for_function(
+                "document.getElementById('sbErr').innerText.includes('错误 1')",
+                timeout=20000)
+            page.locator("#sbErr button").click()
+            page.wait_for_function(
+                "document.getElementById('issuesView').classList.contains('on')")
+            page.wait_for_function(
+                "document.querySelector('#issuesErrors').innerText.includes('boom')")
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
