@@ -409,6 +409,45 @@ def console_url_for(provider: dict) -> str | None:
     return base
 
 
+# --- Vendor-reported model prices (automatic pricing) -----------------------
+# _fetch_models also harvests any pricing the provider returns with its
+# model list. Only OpenRouter's /models entries carry a `pricing` object
+# (prompt/completion in USD per token); the plain OpenAI shape
+# (id/object/created/owned_by) carries none, so 9Router, Agnes, Zhipu and
+# other OpenAI-compatible providers fall through to the built-in table.
+# Prices are kept in-process only, keyed by the lowercased model id as
+# returned, and are never written to the user's config: a failed fetch
+# leaves the last known price in place, and a restart simply re-reads them
+# on the next probe. price_for() applies them between manual overrides and
+# the built-in table.
+_auto_prices: dict[str, tuple[float, float]] = {}
+
+
+def auto_prices() -> dict[str, tuple[float, float]]:
+    """Vendor-reported prices harvested so far (model id -> USD/1M in/out)."""
+    return dict(_auto_prices)
+
+
+def _remember_auto_prices(raw: list | None) -> None:
+    """Store any pricing a fresh /models payload carries; never evict.
+
+    Entries without a parseable price are skipped, so a provider that
+    stops reporting prices (or a failed fetch, which never reaches here)
+    cannot wipe out prices learned earlier.
+    """
+    if not raw:
+        return
+    from .pricing import parse_model_pricing
+
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        mid = entry.get("id")
+        price = parse_model_pricing(entry)
+        if mid and price is not None:
+            _auto_prices[str(mid).lower()] = price
+
+
 def _fetch_models(data: dict, name: str, timeout_s: float,
                   force: bool = False):
     """One GET <api_base>/models for a provider, shared by the probe and the
@@ -446,6 +485,7 @@ def _fetch_models(data: dict, name: str, timeout_s: float,
     if hit is not None and not force:
         ttl = _PROBE_TTL_S if hit[1].get("status") == "ok" else _PROBE_FAIL_TTL_S
         if now - hit[0] < ttl:
+            _remember_auto_prices(hit[2])
             return hit[1], hit[2]
     req = urllib.request.Request(
         base + "/models", headers={"Authorization": f"Bearer {key}",
@@ -460,6 +500,7 @@ def _fetch_models(data: dict, name: str, timeout_s: float,
             payload = json.loads(r.read().decode("utf-8"))
         models = payload.get("data") if isinstance(payload, dict) else None
         raw = models if isinstance(models, list) else None
+        _remember_auto_prices(raw)
         result = {**result, "status": "ok"}
     except urllib.error.HTTPError as exc:
         result = {**result, "status": "auth" if exc.code in (401, 403) else "error",
@@ -513,6 +554,12 @@ def provider_models(data: dict, name: str, timeout_s: float = 5.0) -> dict:
             row = {"id": str(mid)}
             if label and str(label) != row["id"]:
                 row["name"] = str(label)
+            # Vendor-reported price, when the provider returned one with
+            # this entry (USD per 1M tokens) — the settings page can show
+            # it; the cost rollups read the same store via auto_prices().
+            price = _auto_prices.get(str(mid).lower())
+            if price is not None:
+                row["pricing"] = {"input": price[0], "output": price[1]}
             models.append(row)
             if len(models) >= _MODELS_LIMIT:
                 break

@@ -207,10 +207,12 @@ def fake_models_http(monkeypatch):
     from ai_dev_team import config_service
 
     config_service._probe_cache.clear()
+    config_service._auto_prices.clear()
     holder = {}
 
     def install(payload):
         config_service._probe_cache.clear()  # a new payload means a new upstream
+        config_service._auto_prices.clear()
         opener = _FakeOpener(payload)
         monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: opener)
         holder["opener"] = opener
@@ -218,6 +220,7 @@ def fake_models_http(monkeypatch):
 
     yield install
     config_service._probe_cache.clear()
+    config_service._auto_prices.clear()
 
 
 def _mcfg(base: str = "https://api.example.com/v1", env: str = "MODELS_TEST_KEY") -> dict:
@@ -312,10 +315,12 @@ def flaky_http(monkeypatch):
     from ai_dev_team import config_service
 
     config_service._probe_cache.clear()
+    config_service._auto_prices.clear()
     opener = _FlakyOpener()
     monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: opener)
     yield opener
     config_service._probe_cache.clear()
+    config_service._auto_prices.clear()
 
 
 def _age_cache(seconds: float) -> None:
@@ -382,3 +387,78 @@ def test_registry_listing_and_factory():
     assert entries["omp"]["planned"] is False
     with pytest.raises(KeyError):
         create_executor("no-such-executor")
+
+
+def test_provider_models_returns_vendor_pricing(fake_models_http, monkeypatch):
+    """OpenRouter-style /models entries: price rides along and is stored."""
+    from ai_dev_team.config_service import auto_prices, provider_models
+
+    monkeypatch.setenv("MODELS_TEST_KEY", "secret")
+    fake_models_http({"data": [
+        {"id": "nvidia/nemotron-3.5-super-vl", "name": "Nemotron 3.5 Super VL",
+         "pricing": {"prompt": "0.00000015", "completion": "0.00000047"}},
+        {"id": "nvidia/nemotron-3.5-super-vl:free",
+         "pricing": {"prompt": "0", "completion": "0"}},
+        {"id": "agnes-3.0-flash"}]})
+    out = provider_models(_mcfg(), "agnes")
+    assert out["status"] == "ok"
+    assert out["models"] == [
+        {"id": "nvidia/nemotron-3.5-super-vl", "name": "Nemotron 3.5 Super VL",
+         "pricing": {"input": pytest.approx(0.15), "output": pytest.approx(0.47)}},
+        {"id": "nvidia/nemotron-3.5-super-vl:free",
+         "pricing": {"input": 0.0, "output": 0.0}},
+        {"id": "agnes-3.0-flash"}]
+    # The same prices are stored for the cost rollups (free model prices 0).
+    stored = auto_prices()
+    assert stored["nvidia/nemotron-3.5-super-vl"] == pytest.approx((0.15, 0.47))
+    assert stored["nvidia/nemotron-3.5-super-vl:free"] == (0.0, 0.0)
+    assert "agnes-3.0-flash" not in stored
+
+
+def test_provider_models_plain_payload_no_prices(fake_models_http, monkeypatch):
+    """Plain OpenAI shape (id/object/created/owned_by) carries no price:
+    nothing is stored and the built-in table stays in charge."""
+    from ai_dev_team.config_service import auto_prices, provider_models
+
+    monkeypatch.setenv("MODELS_TEST_KEY", "secret")
+    fake_models_http({"data": [{"id": "glm-4-flash-250414", "object": "model",
+                                "created": 1, "owned_by": "zhipu"}]})
+    out = provider_models(_mcfg(), "agnes")
+    assert out["status"] == "ok"
+    assert out["models"] == [{"id": "glm-4-flash-250414"}]
+    assert auto_prices() == {}
+
+
+def test_auto_prices_survive_failed_fetch(fake_models_http, monkeypatch):
+    """A failed fetch must not wipe out prices learned earlier."""
+    from ai_dev_team import config_service
+    from ai_dev_team.config_service import auto_prices, provider_models
+
+    monkeypatch.setenv("MODELS_TEST_KEY", "secret")
+    opener = fake_models_http({"data": [{"id": "m-paid",
+                                         "pricing": {"prompt": "0.000001",
+                                                     "completion": "0.000002"}}]})
+    assert provider_models(_mcfg(), "agnes")["status"] == "ok"
+    assert auto_prices() == {"m-paid": pytest.approx((1.0, 2.0))}
+
+    # Same upstream, next fetch fails: swap the payload and drop only the
+    # probe cache (install() would clear the price store too, which is
+    # exactly what production must not do on a failure).
+    opener.payload = b"<html>not json</html>"
+    config_service._probe_cache.clear()
+    out = provider_models(_mcfg(), "agnes")
+    assert out["status"] != "ok"
+    assert auto_prices() == {"m-paid": pytest.approx((1.0, 2.0))}
+
+
+def test_probe_harvests_vendor_pricing(fake_models_http, monkeypatch):
+    """The liveness probe shares the fetch, so it harvests prices too."""
+    from ai_dev_team.config_service import auto_prices, probe_provider
+
+    monkeypatch.setenv("MODELS_TEST_KEY", "secret")
+    fake_models_http({"data": [{"id": "m-paid",
+                                "pricing": {"prompt": "0.000001",
+                                            "completion": "0.000002"}}]})
+    out = probe_provider(_mcfg(), "agnes")
+    assert out["status"] == "ok"
+    assert auto_prices() == {"m-paid": pytest.approx((1.0, 2.0))}

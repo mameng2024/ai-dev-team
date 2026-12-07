@@ -239,11 +239,12 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     from .pricing import call_cost
 
                     overrides = self._price_overrides()
+                    auto = self._auto_prices()
                     totals: dict[str, float] = {}
                     rows = repo.usage_by_task([t["id"] for t in snap.get("tasks", [])])
                     for row in rows:
                         c = call_cost(row["model"], row["input_tokens"],
-                                      row["output_tokens"], overrides)
+                                      row["output_tokens"], overrides, auto)
                         if c is not None:
                             totals[row["task_id"]] = totals.get(row["task_id"], 0.0) + c
                     for t in snap.get("tasks", []):
@@ -389,13 +390,14 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 repo = _repo()
                 if repo is not None:
                     overrides = self._price_overrides()
+                    auto = self._auto_prices()
                     usd, priced, calls, tin, tout = 0.0, 0, 0, 0, 0
                     for row in repo.usage_by_model((q.get("project") or [None])[0] or None):
                         calls += row["calls"] or 0
                         tin += row["input_tokens"] or 0
                         tout += row["output_tokens"] or 0
                         c = call_cost(row["model"], row["input_tokens"],
-                                      row["output_tokens"], overrides)
+                                      row["output_tokens"], overrides, auto)
                         if c is not None:
                             usd += c
                             priced += row["calls"] or 0
@@ -405,6 +407,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     # Per-role / per-Developer run cost, priced from the same
                     # parts the flow layer aggregated (R1: cost on the card).
                     overrides2 = self._price_overrides()
+                    auto2 = self._auto_prices()
                     holders = list(state.get("roles", {}).values()) + \
                         list(state.get("developers") or [])
                     for h in holders:
@@ -414,7 +417,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                         tot, any_priced = 0.0, False
                         for part in u.get("run_parts") or []:
                             c = call_cost(part["model"], part["input_tokens"],
-                                          part["output_tokens"], overrides2)
+                                          part["output_tokens"], overrides2, auto2)
                             if c is not None:
                                 tot += c
                                 any_priced = True
@@ -502,6 +505,19 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
             except Exception:  # noqa: BLE001 - pricing is cosmetic
                 return {}
 
+        def _auto_prices(self) -> dict:
+            """Vendor-reported prices harvested from /models lists so far.
+
+            Empty until some provider probe or model-list fetch returned a
+            price — the rollups fall back to the built-in table meanwhile.
+            """
+            try:
+                from .config_service import auto_prices
+
+                return auto_prices()
+            except Exception:  # noqa: BLE001 - pricing is cosmetic
+                return {}
+
         def _calls(self, route: str, q: dict):
             """Model call log: list (no full texts) or one call with its input and output."""
             import sqlite3
@@ -512,6 +528,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
             if repo is None:
                 return self._send(200, {"calls": []})
             overrides = self._price_overrides()
+            auto = self._auto_prices()
             try:
                 if route == "/api/calls":
                     rows = repo.model_calls(
@@ -522,7 +539,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                         run_id=(q.get("run") or [None])[0] or None)
                     for r in rows:
                         r["cost_usd"] = call_cost(r.get("model"), r.get("input_tokens"),
-                                                  r.get("output_tokens"), overrides)
+                                                  r.get("output_tokens"), overrides, auto)
                     return self._send(200, {"calls": rows})
                 tail = route.rsplit("/", 1)[-1]
                 call = repo.model_call(int(tail)) if tail.isdigit() else None
@@ -531,7 +548,7 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
             if call is None:
                 return self._send(404, {"error": "没有这条记录"})
             call["cost_usd"] = call_cost(call.get("model"), call.get("input_tokens"),
-                                         call.get("output_tokens"), overrides)
+                                         call.get("output_tokens"), overrides, auto)
             return self._send(200, call)
 
         def do_POST(self):
