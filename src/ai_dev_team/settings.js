@@ -122,7 +122,7 @@ async function autoSave(){
     S={...r, config:r.config}; setDirty(false);
     const dw=document.getElementById("diffWrap"); if(dw) dw.hidden=true;
     refreshBackups();
-    saveState("✓ 已自动保存 "+new Date().toLocaleTimeString("zh-CN",{hour12:false}),"ok"); }
+    saveState("✓ 已自动保存 "+new Date().toLocaleTimeString("zh-CN",{hour12:false})); }
   catch(e){ saveState("✕ 保存失败："+e.message,"err"); }
   finally{ saving=false; if(dirty) validateSoon(); } }
 function changed(){ setDirty(true); refreshDatalist();
@@ -170,7 +170,19 @@ function renderChecks(errors, warnings){
     ul.append(li); };
   errors.forEach(e=>add("err", e));
   warnings.forEach(w=>add(isBlockingCheck(w) ? "err" : "warn", w));
-  extraChecks.forEach(x=>{ const t = typeof x === "string" ? x : x.text;
+  extraChecks.forEach(x=>{
+    if(x && x.anchor){
+      // Router-down summary: one amber link row per down router that
+      // scrolls to the router card. The red flag lives only on the card
+      // itself, not twice (Opus ②-1).
+      if(seen.has(x.text)) return; seen.add(x.text); shown++;
+      const a=el("a",{href:"#"+x.anchor, onclick:(e)=>{ e.preventDefault();
+        document.getElementById(x.anchor)?.scrollIntoView({behavior:"smooth", block:"start"}); }},
+        x.text + " → 查看");
+      ul.append(el("li",{class:"warn"}, "！ ", a));
+      return;
+    }
+    const t = typeof x === "string" ? x : x.text;
     const c = typeof x === "string" ? "warn" : (x.cls || "warn"); add(c, t); });
   if(!shown) ul.append(el("li",{class:"ok"},"✓ 配置有效"));
 }
@@ -220,19 +232,20 @@ async function renderRouterCards(){
     }
     for (const [k,m] of Object.entries(cfg.developer_routing||{}))
       if(refsName(m)) usedBy.push("复杂度路由 "+k);
-    const card=el("div",{class:"card"});
+    const card=el("div",{class:"card", id:"router-card-"+first});
     const status=el("span",{class:"hint"},"检测中…");
     const dot=el("span",{class:"sdot"});
     const steps=el("ul",{class:"router-steps"});
     // This group's line in the check list lives in extraChecks and must
     // track the LATEST probe result — a failure adds it, a later success
-    // removes it — so the checks and this card can never disagree.
-    const downMsg=usedBy.length
-      ? `本地路由 ${g.names.join(" / ")} 未连接，使用它的角色将无法运行：${usedBy.join("、")}` : null;
+    // removes it — so the checks and this card can never disagree. The
+    // check-list entry is only a short summary link to this card; the red
+    // flag lives on the card's own status line, not twice (Opus ②-1).
+    const downSummary=usedBy.length ? `${g.names.join(" / ")} 未连接` : null;
     const syncDownCheck=(down)=>{
-      if(!downMsg) return;
-      const i=extraChecks.findIndex(x=>x.text===downMsg);
-      if(down && i<0){ extraChecks.push({text:downMsg, cls:"err"});
+      if(!downSummary) return;
+      const i=extraChecks.findIndex(x=>x.anchor===card.id);
+      if(down && i<0){ extraChecks.push({anchor:card.id, text:downSummary});
         renderChecks(S.errors||[], S.warnings||[]); }
       if(!down && i>=0){ extraChecks.splice(i,1);
         renderChecks(S.errors||[], S.warnings||[]); }
@@ -277,8 +290,9 @@ async function renderRouterCards(){
       } catch(e){ dot.className="sdot err"; status.textContent="检测失败："+e.message; }
     };
     const lower=[
-      el("div",{class:"row"},el("span",{class:"hint"},"服务地址"),el("span",{class:"mono"},g.base),
-        el("span",{class:"hint"},"Key（"+g.keyEnv+"）"),hasKey?el("span",{class:"ok"},"✓ 已设置"):el("span",{class:"warn"},"✕ 未设置，在下方厂商表里填写")),
+      el("div",{class:"kv"},el("span",{class:"hint"},"服务地址"),el("span",{class:"mono"},g.base)),
+      el("div",{class:"kv"},el("span",{class:"hint"},"Key（"+g.keyEnv+"）"),
+        hasKey?el("span",{class:"ok"},"✓ 已设置"):el("span",{class:"warn"},"✕ 未设置，在下方厂商表里填写")),
       el("div",{class:"row"},status),
       steps];
     card.append(
@@ -377,8 +391,13 @@ async function applyRecommended(a, out){
     out.className="result"; out.textContent=`正在读取 ${prov} 的在线模型列表…`;
     const res=await loadProviderModels(prov);
     if(res.status!=="ok"){
-      out.className="result err";
-      out.textContent=`✕ ${prov} 的在线列表暂时拉不到：${provFailText(res)}，请直接输入 ID`;
+      // Human words in UI type; the raw failure stays one click away in
+      // "详情" instead of being pasted into the sentence (3-1).
+      out.className="hint err";
+      out.innerHTML="";
+      out.append(document.createTextNode(`${prov} 未连接，暂时拉不到模型列表，可直接输入模型 ID`));
+      const det=el("details",{},el("summary",{},"详情"),el("div",{class:"result"},provFailText(res)));
+      out.append(det);
       return;
     }
     const used=new Set();
@@ -386,8 +405,8 @@ async function applyRecommended(a, out){
     Object.values(cfg.developer_routing||{}).forEach(m=>{ if(m) used.add(m); });
     const hit=pickProviderRecommendation(prov, res.models, used);
     if(!hit){
-      out.className="result err";
-      out.textContent=`✕ ${prov} 的在线列表里没有可用的对话模型，请直接输入 ID`;
+      out.className="hint err";
+      out.textContent=`${prov} 的在线列表里没有可用的对话模型，请直接输入 ID`;
       return;
     }
     a.model=hit; a.provider=prov; changed();
@@ -506,7 +525,7 @@ function attachPicker(input, roleFn, provFn, set, onProv){
           if(!online.length && !leftover.length)
             box.append(el("div",{class:"pi meta"},"没有匹配的模型；可以直接输入 ID"));
         } else {
-          box.append(el("div",{class:"sec err"},`${s} 的在线列表拉不到：${provFailText(res)}`));
+          box.append(el("div",{class:"sec err",title:provFailText(res)},`${s} 的在线列表拉不到，可直接输入模型 ID`));
           const shown=usedHere.filter(matchQ);
           if(shown.length) box.append(el("div",{class:"sec"},"配置里已用过"));
           shown.forEach(m=>box.append(rowFor(s,m)));
@@ -564,7 +583,7 @@ function renderAgents(){
     // concurrency cap) — the call itself follows the model id's prefix
     // (config.provider_of_model). When the two disagree the call silently
     // uses the prefix's provider, so say so on the card (v10.20).
-    const provWarn=el("div",{class:"hint warn",role:"status"});
+    const provWarn=el("div",{class:"hint warn ctrl-note",role:"status"});
     const syncProvWarn=()=>{
       const prefix=(a.model||"").split("/")[0];
       const mismatch=!!prefix && !!(cfg.providers||{})[prefix] && prefix!==a.provider;
@@ -600,10 +619,14 @@ function renderAgents(){
       const sel=el("select",{onchange:e=>{a.executor=e.target.value; changed(); renderAgents();}},
         names.map(n=>{const t=((EXECS||[]).find(e=>e.name===n)||{}).title;
           const o=el("option",{value:n},n==="llm"?"内置（LiteLLM 直连）":(t||n)); if(n===(a.executor||"llm")) o.selected=true; return o;}));
-      execRow=el("div",{class:"row"},el("label",{},"执行器"),sel,
-        el("span",{class:"hint"},executorBlurb(a.executor)));
+      execRow=el("div",{class:"row"},el("label",{},"执行器"),sel);
     }
     const cnRole=((AIDT.words.role||{})[a.role.toLowerCase()]||"").split(" ")[0];
+    // The subtitle drops the leading role name ("经理 · 拆需求…" →
+    // "拆需求…"): the role is already the card title, repeating it in the
+    // subtitle reads as a stutter (Opus ②-5). A hint without " · " is
+    // left untouched.
+    const roleDesc=(ROLE_CN[a.role]||"").replace(/^[^·]+·\s*/,"");
     // Subtitle and executor note follow the current executor (v10.20):
     // the old text said "(经 OpenCode)" for every Developer even when the
     // agent ran through omp or direct.
@@ -611,30 +634,45 @@ function renderAgents(){
     const execNote=a.role==="DEVELOPER"
       ?(a.executor==="opencode"?"；模型通过 OpenCode --model 传入"
         :a.executor==="omp"?"；模型原样传入 omp CLI":""):"";
+    // The delete action reads as a grey trash icon at rest and only turns
+    // red on hover (3-5); the display-name input is the first form row
+    // and the role badge is gone — the title keeps the mono id (2-6).
+    const namein=el("input",{class:"namein",value:a.name||"",placeholder:"显示名（可选）",
+      oninput:e=>{a.name=e.target.value; changed();}});
+    const delBtn = a.role==="DEVELOPER"
+      ? el("button",{class:"btn-sm icon-del",title:"删除 "+id,onclick:()=>removeDeveloper(id)}) : null;
+    if(delBtn) delBtn.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
+    // The executor note sits on its own line under the executor row,
+    // aligned to the control column like the provider warning (3-2).
+    const execNoteRow = a.role==="DEVELOPER"
+      ? el("div",{class:"hint ctrl-note"}, executorBlurb(a.executor)) : null;
     box.append(el("div",{class:"card",id:"ag-card-"+id},
       el("div",{class:"title"},el("b",{title:a.name || cnRole || id},a.name || cnRole || id),
         (a.name || cnRole) && (a.name || cnRole) !== id ? el("span",{class:"hint mono",title:id},id) : "",
-        el("input",{class:"namein",value:a.name||"",placeholder:"显示名（可选）",
-          oninput:e=>{a.name=e.target.value; changed();}}),
-        el("span",{class:"badge "+a.role},a.role),
-        ...(a.role==="DEVELOPER"?[el("span",{style:"flex:1"}),
-          el("button",{class:"btn-sm danger",onclick:()=>removeDeveloper(id)},"删除")]:[])),
-      el("div",{class:"hint"},(ROLE_CN[a.role]||"")+execSuffix, execNote),
+        ...(delBtn ? [el("span",{style:"flex:1"}), delBtn] : [])),
+      el("div",{class:"hint"},roleDesc+execSuffix, execNote),
+      el("div",{class:"row"},el("label",{},"显示名"),namein),
       // v10.20: provider and reasoning each get their own row — sharing
       // one flex-wrap row left the reasoning label stranded at the end
       // of the line with its select dropped below on narrow cards.
       el("div",{class:"row"},el("label",{},"厂商"),prov),
       el("div",{class:"row"},el("label",{},"推理强度"),reas),
-      provWarn,
       ...(execRow?[execRow]:[]),
+      ...(execNoteRow?[execNoteRow]:[]),
       // v10.20: the model input takes a whole row; test / recommend sit
       // on the next row, both plain buttons at one height.
       el("div",{class:"row"},el("label",{},"主模型（优先）"),model),
-      el("div",{class:"row"},el("span",{style:"flex:1"}),
-        el("button",{onclick:()=>testModel(a.model,a.reasoning,out)},"测试"),
-        el("button",{title:"从当前厂商里挑一个能力最强的模型",onclick:()=>applyRecommended(a,out)},"推荐模型")),
+      // Warnings and results sit directly under the main-model input,
+      // aligned to the control column (3-1). The result div keeps its
+      // own class (testModel/applyRecommended restyle it per call), so
+      // the alignment wrapper sits outside it.
+      provWarn,
+      el("div",{class:"ctrl-note"},out),
+      el("div",{class:"row ctrl-note"},
+        el("button",{class:"btn-sm",onclick:()=>testModel(a.model,a.reasoning,out)},"测试"),
+        el("button",{class:"btn-sm",title:"从当前厂商里挑一个能力最强的模型",onclick:()=>applyRecommended(a,out)},"推荐模型")),
       fbRow,
-      el("div",{class:"row"},el("button",{onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out);}},"依次测试全部"),out)
+      el("div",{class:"row ctrl-note"},el("button",{class:"btn-sm",onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out);}}, "依次测试全部"))
     ));
     syncProvWarn();
   }
@@ -681,7 +719,7 @@ function renderRouting(){
       oninput:e=>{cfg.developer_routing[k]=e.target.value.trim(); changed();}});
     attachPicker(inp, ()=>"DEVELOPER", ()=>(cfg.developer_routing[k]||"openrouter/").split("/")[0], v=>{cfg.developer_routing[k]=v; changed();});
     box.append(el("div",{class:"row"},el("label",{},k==="simple"?"简单任务":"复杂任务"),inp,
-      el("button",{onclick:()=>testModel(cfg.developer_routing[k],"medium",out)},"测试"),out));
+      el("button",{class:"btn-sm",onclick:()=>testModel(cfg.developer_routing[k],"medium",out)},"测试"),out));
   }
   box.append(el("div",{class:"hint"},"任务被规划为 simple / complex 时，这里配置的模型会覆盖 Developer 主模型；留空则使用主模型。看板会显示实际使用的模型。"));
 }

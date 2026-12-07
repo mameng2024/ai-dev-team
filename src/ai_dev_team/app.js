@@ -147,7 +147,7 @@ function renderIssues(){
   const queue = pendP.filter(p => inScope(p.id));
   const otherN = pendP.length - queue.length;
   let qCount = queue.length + ((draftState && inScope(current)) ? 1 : 0);
-  const sec1 = el("div",{class:"card"}, el("h3",{},`待你处理（${qCount}）`));
+  const sec1 = el("div",{class:"card"+((!qCount && !otherN) ? " card-slim" : "")}, el("h3",{},`待你处理（${qCount}）`));
   if(draftState && inScope(current)){
     sec1.append(el("div",{class:"row"}, el("span",{},(ov.projects.find(p=>p.id===current)||{}).name || current),
       el("span",{class:"hint"},"计划草稿待你批准"),
@@ -203,7 +203,7 @@ function renderIssues(){
       detail.hidden = false; toggleBtn.textContent = "收起"; buildDetail();
     }
   }
-  if(!qCount) sec1.append(el("div",{class:"empty"},"没有等你处理的事。"));
+  if(!qCount) sec1.append(el("span",{class:"hint"},"没有等你处理的事。"));
   if(otherN > 0) sec1.append(el("div",{class:"hint"},`另有 ${otherN} 个项目也在等你处理，切到「全部项目」查看。`));
   box.append(sec1);
   // ---- blocked / failed ----
@@ -249,11 +249,11 @@ function renderIssues(){
   const curName = (ov.projects.find(p=>p.id===current) || {}).name;
   const rows = lastErrRows.filter(r => issueScope === "all" || !r.proj
     || r.proj === current || r.proj === curName || !projKeys.has(r.proj));
-  const sec3 = el("div",{class:"card",id:"issuesErrors"}, el("h3",{},"最近错误与警告"));
+  const sec3 = el("div",{class:"card"+(rows.length ? "" : " card-slim"),id:"issuesErrors"}, el("h3",{},"最近错误与警告"));
   if(rows.length){ const list = el("div",{class:"col err-list err-list-full"});
     renderErrGroups(rows, list, {openFirst: false});
     sec3.append(list); }
-  else sec3.append(el("div",{class:"empty"},"目前没有错误或警告记录，有新的会显示在这里。"));
+  else sec3.append(el("span",{class:"hint"},"目前没有错误或警告记录，有新的会显示在这里。"));
   box.append(sec3);
 }
 document.addEventListener("keydown", e => {
@@ -869,7 +869,7 @@ function acceptanceCard(p, running, planned){
         el("b",{class:ok?"c-ok":"c-err"},(ok?"✓ ":"✗ ")+r.command),
         el("span",{class:"c-mute"},r.refused?` · 未执行：${r.refused}`
           :` · 退出码 ${r.exit_code}${r.timed_out?" · 超时":""} · ${(r.duration_s||0).toFixed(1)}s`),
-        (!ok && r.output_tail) ? el("pre",{class:"out"},r.output_tail) : ""));
+        (!ok && r.output_tail) ? codeBlock(r.output_tail) : ""));
     }
     card.append(det);
   }
@@ -927,7 +927,7 @@ function flowAccCheckResults(acc){
       el("b",{class:ok?"c-ok":"c-err"},(ok?"✓ ":"✗ ")+r.command),
       el("span",{class:"c-mute"},r.refused?` · 未执行：${r.refused}`
         :` · 退出码 ${r.exit_code}${r.timed_out?" · 超时":""} · ${(r.duration_s||0).toFixed(1)}s`),
-      (!ok && r.output_tail) ? el("pre",{class:"out"},r.output_tail) : ""));
+      (!ok && r.output_tail) ? codeBlock(r.output_tail) : ""));
   }
   return box;
 }
@@ -1021,14 +1021,69 @@ async function start(kind, args={}){
   try { const j = await api("/api/jobs",{kind,args}); selectJob(j.id); await loadJobs(); return j; }
   catch(e){ toast(e.message); return null; }
 }
+// Rich-style tracebacks arrive as plain text with box-drawing frames
+// (│ ❱ └──) around every line. Render them as a real code block instead
+// of echoing the frame: frame-only lines are dropped, leading/trailing
+// box chars are stripped, line numbers sit right-aligned in grey, the
+// failing source line (❱) and the final exception line get a light-red
+// highlight, and the exception line is bold as the conclusion.
+const BOX_CHARS = "│┃┆┊║├└╰╭╮╯╰─━┄┅┈┉┊┋┌┐┘┤┬┴┼═║╒╓╕╖╘╙╛╜╞╟╡╢╤╥╦╧╨╩╪╫╬";
+function codeBlock(text){
+  const raw = String(text || "").split("\n");
+  const rows = [];
+  for(const ln of raw){
+    // One frame char + one space at the front (Rich prints "│ <content>");
+    // then an optional ❱ error marker; trailing frame the same way.
+    // Plain lines have no frame char, so their indentation is untouched.
+    let stripped = ln.replace(new RegExp(`^[${BOX_CHARS}]+ ?`), "")
+      .replace(/^❱ ?/, "")
+      .replace(new RegExp(`\\s*[${BOX_CHARS}]+\\s*$`), "");
+    if(ln.trim() && !stripped){
+      continue;  // pure-frame line (╭─…─╮, │, ╰─…─╯): drop it entirely
+    }
+    rows.push({text: stripped,
+      err: new RegExp(`^[${BOX_CHARS}\\s]*❱`).test(ln)});
+  }
+  while(rows.length && !rows[rows.length - 1].text) rows.pop();
+  const box = el("div",{class:"codeblock"});
+  const errRe = /\b\w*(Error|Exception|Warning)\b\s*:/;
+  let concl = -1;
+  for(let i = rows.length - 1; i >= 0; i--){
+    if(rows[i].text && errRe.test(rows[i].text)){ concl = i; break; }
+  }
+  rows.forEach((r, i)=>{
+    const row = el("div",{class:"cb-row" + (r.err ? " err" : "") + (i === concl ? " concl" : "")});
+    row.append(el("span",{class:"cb-no"}, String(i + 1)),
+      el("span",{class:"cb-tx"}, r.text || " "));
+    box.append(row);
+  });
+  return box;
+}
+// Error-code taxonomy (errors.py): the tag shows the Chinese short name;
+// the raw code stays reachable as a tooltip. Unknown codes (JOB_FAIL, log
+// levels like ERROR) fall back to the raw code (Opus ①-3).
+const ERR_CODE_CN = {
+  TRANSIENT: "临时故障", CONFIG: "配置错误", ENVIRONMENT: "环境问题",
+  PROGRAMMING: "程序缺陷", STATE: "状态冲突", STALE_EVIDENCE: "验证证据过期",
+  CRASH: "未分类错误",
+};
+function errCodeTag(code){
+  return el("span",{class:"err-code", title: code}, ERR_CODE_CN[code] || code);
+}
 function errRow(r){
+  const det = r.detail ? el("details",{"data-det-key":"err:"+r.label}) : null;
+  if(det){
+    const sum = el("summary",{},"查看详情");
+    det.append(sum, codeBlock(r.detail));
+    det.addEventListener("toggle", ()=>{ sum.textContent = det.open ? "收起详情" : "查看详情"; });
+  }
   return el("div",{class:"err-row"+(r.warn?" warn":"")},
     el("div",{class:"err-row-head"},
-      el("span",{class:"err-code"},r.code),
+      errCodeTag(r.code),
       r.proj ? el("span",{class:"err-proj"},r.proj) : ""),
-    el("div",{class:"err-msg"},r.label),
-    r.detail ? el("details",{"data-det-key":"err:"+r.label},
-      el("summary",{},"查看详情"), el("pre",{},r.detail)) : "");
+    el("div",{class:"err-msg"},r.label,
+      r.exitCode != null ? el("span",{class:"c-mute"}," · 退出码 " + r.exitCode) : ""),
+    det || "");
 }
 // Fingerprint for grouping repeated errors: namespace + code + the label with
 // volatile parts (paths, hex ids, numbers) stripped, so the same failure
@@ -1071,7 +1126,7 @@ function renderErrGroups(rows, box, {openFirst = true} = {}){
     // newest occurrence's original text so no "#路径" internals leak into UI.
     const det=el("details",{class:"err-group err-agg"+(first.warn ? " warn" : ""),"data-det-key":"errfp:"+fp},
       el("summary",{},
-        el("span",{class:"err-code"}, first.code),
+        errCodeTag(first.code),
         first.proj ? el("span",{class:"err-proj"}, first.proj) : "",
         el("span",{class:"err-msg"}, first.label),
         el("span",{class:"err-count"}, "×"+rs.length),
@@ -1083,6 +1138,11 @@ function renderErrGroups(rows, box, {openFirst = true} = {}){
   });
   return groups;
 }
+// Plain-text form of a row's label for one-line summaries (the row itself
+// renders the exit code as a separate grey span — see errRow).
+function errLabelText(r){
+  return r.label + (r.exitCode != null ? " · 退出码 " + r.exitCode : "");
+}
 async function loadErrors(){
   let d; try { d = await api("/api/errors"); } catch(e){ return; }
   const rows=[...(d.failed_jobs||[]).map(j=>({
@@ -1092,7 +1152,8 @@ async function loadErrors(){
       code: j.error?.code || "JOB_FAIL",
       warn: false,
       proj: j.project || "",
-      label:`${j.label} 失败（退出码 ${j.exit_code}）`,
+      label:`${j.label}失败`,
+      exitCode: j.exit_code,
       detail:(j.error?.hint?j.error.hint+"\n\n":"")+(j.tail||[]).join("\n")})),
     ...(d.errors||[]).map(e=>({
       ns: "log",
@@ -1122,7 +1183,7 @@ async function loadErrors(){
   if(nWarn) parts.push(`${nWarn} 条警告`);
   box.append(el("div",{class:"err-summary"},
     el("span",{}, parts.join(" · ")),
-    rows[0] ? el("span",{class:"err-latest",title:rows[0].label}, "最近一条：" + rows[0].label) : "",
+    rows[0] ? el("span",{class:"err-latest",title:errLabelText(rows[0])}, "最近一条：" + errLabelText(rows[0])) : "",
     el("span",{style:"flex:1"}),
     el("button",{class:"btn btn-sm primary",onclick:()=>showTab("issues")},"去问题页处理")));
   // The issues page reads lastErrRows, but renderAll skips when only the
@@ -1431,8 +1492,7 @@ function renderDevelopers(d){
     const nsig = (dev.name || "") + "|" + dev.id;
     if(box.dataset.nsig !== nsig){ box.dataset.nsig = nsig;
       name.replaceChildren(roleIcon("developer"), document.createTextNode(dev.name || dev.id),
-        el("small",{},"Developer"),
-        ...(dev.name ? [el("span",{class:"devid"}, dev.id)] : []));
+        ...(dev.name ? [el("small",{},"Developer"), el("span",{class:"devid"}, dev.id)] : []));
       name.title = dev.id; }
     const st = box.querySelector(".state");
     const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}` : "空闲";

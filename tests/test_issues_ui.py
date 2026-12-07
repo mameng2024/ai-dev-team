@@ -138,6 +138,86 @@ def test_issues_page_updates_while_open(tmp_path):
         srv.server_close()
 
 
+def test_code_block_strips_traceback_frames(tmp_path):
+    # v10.23 1-1: Rich-style tracebacks arrive with box-drawing frames
+    # (│ ❱ └──). codeBlock strips them, numbers the lines, and bolds the
+    # final exception line as the conclusion.
+    srv, url, _ = _server(tmp_path / "codeblock", completed=True)
+    tb = (
+        "╭─ Traceback (most recent call last) ─╮\n"
+        "│ File \"cli.py\", line 466, in <module> │\n"
+        "│   RoutingExecutor(routes, dev_exec, default=\"opencode\") │\n"
+        "│ ❱ raise ValueError(\"boom\") │\n"
+        "│ ValueError: default executor 'opencode' has no route │\n"
+        "╰──────────────────────────────────────╯"
+    )
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.goto(f"{url}/?token={TOKEN}")
+            page.wait_for_selector("#detail .card")
+            text = page.evaluate(
+                "(tb) => { const b = codeBlock(tb); document.body.append(b);"
+                " return b.innerText; }", tb)
+            for ch in ("│", "❱", "╭", "╰", "─"):
+                assert ch not in text, f"frame char {ch!r} survived: {text!r}"
+            assert "ValueError: default executor 'opencode' has no route" in text
+            assert "RoutingExecutor(routes, dev_exec" in text
+            assert page.locator(".cb-row.err").count() >= 1
+            weight = page.locator(".cb-row.concl .cb-tx").evaluate(
+                "el => getComputedStyle(el).fontWeight")
+            assert int(weight) >= 700, weight
+            assert page.locator(".cb-no").first.inner_text() == "1"
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_err_code_tag_shows_chinese_name(tmp_path):
+    # Opus ①-3: the tag shows the Chinese short name in sans 12pt Medium,
+    # the raw enum code only as a tooltip; unknown codes fall back to raw.
+    srv, url, _ = _server(tmp_path / "errcode", completed=True)
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.goto(f"{url}/?token={TOKEN}")
+            page.wait_for_selector("#detail .card")
+            got = page.evaluate(
+                "() => { const box = document.createElement('div');"
+                " box.append(errRow({ns:'job', code:'STALE_EVIDENCE', warn:false,"
+                "  proj:'p1', label:'证据过期', exitCode:null, detail:''}),"
+                "  errRow({ns:'job', code:'PROGRAMMING', warn:false, proj:'p1',"
+                "  label:'程序缺陷', exitCode:1, detail:''}),"
+                "  errRow({ns:'job', code:'JOB_FAIL', warn:false, proj:'p1',"
+                "  label:'失败', exitCode:1, detail:''}));"
+                " document.body.append(box);"
+                " return [...box.querySelectorAll('.err-code')].map(t => ({"
+                "  text: t.textContent, title: t.getAttribute('title'),"
+                "  font: getComputedStyle(t).fontFamily,"
+                "  size: getComputedStyle(t).fontSize,"
+                "  weight: getComputedStyle(t).fontWeight })); }")
+            assert got[0]["text"] == "验证证据过期", got[0]
+            assert got[0]["title"] == "STALE_EVIDENCE", got[0]
+            assert got[0]["size"] == "12px", got[0]
+            assert got[0]["weight"] == "500", got[0]
+            assert "monospace" not in got[0]["font"].lower(), got[0]["font"]
+            assert got[1]["text"] == "程序缺陷" and got[1]["title"] == "PROGRAMMING"
+            assert got[2]["text"] == "JOB_FAIL" and got[2]["title"] == "JOB_FAIL"
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_status_bar_error_count_jumps_to_issues(tmp_path):
     srv, url, _ = _server(tmp_path / "err", completed=True, seed_error=True)
     try:

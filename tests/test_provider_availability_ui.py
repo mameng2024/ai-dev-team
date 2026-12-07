@@ -185,6 +185,51 @@ def test_provider_down_greys_card_and_disables_start(tmp_path, monkeypatch):
         stub.server_close()
 
 
+def test_router_down_checks_summary_is_a_link(tmp_path, monkeypatch):
+    # Opus ②-1: a down router appears in the checks list as one amber
+    # summary link ("deadprov 未连接 → 查看") that scrolls to the router
+    # card; the red flag lives only on the card's own status line.
+    monkeypatch.setenv("DEAD_KEY", "x")
+    monkeypatch.setenv("STUB_KEY", "y")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    srv, stub, url = _server(tmp_path / "downlink")
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.goto(f"{url}/settings?token={TOKEN}")
+            page.wait_for_selector("#router-card-deadprov", timeout=20000)
+            page.wait_for_selector("#router-card-deadprov span.err", timeout=30000)
+            page.wait_for_selector(
+                "#checks li a[href='#router-card-deadprov']", timeout=30000)
+            link = page.locator("#checks li a[href='#router-card-deadprov']")
+            assert link.count() == 1
+            assert link.inner_text() == "deadprov 未连接 → 查看"
+            assert "err" not in (link.locator("xpath=ancestor::li[1]")
+                                 .get_attribute("class") or "")
+            assert page.locator("#checks li.err", has_text="deadprov").count() == 0
+            # The link scrolls the router card into view.
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            page.wait_for_timeout(300)
+            link.click()
+            page.wait_for_timeout(600)
+            top = page.evaluate(
+                "() => document.getElementById('router-card-deadprov')"
+                ".getBoundingClientRect().top")
+            # scrollIntoView lands the card top at the viewport edge; allow
+            # a couple of pixels of sub-pixel rounding either way.
+            assert -2 <= top < page.viewport_size["height"], top
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        stub.shutdown()
+        stub.server_close()
+
+
 def test_approve_disabled_when_manager_model_failed(tmp_path, monkeypatch):
     monkeypatch.setenv("DEAD_KEY", "x")
     monkeypatch.setenv("STUB_KEY", "y")

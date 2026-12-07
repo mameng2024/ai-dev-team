@@ -14,6 +14,7 @@
   <h1>AI Dev Team · 模型设置</h1>
   <nav class="pagenav" aria-label="页面导航"><a id="navRun" href="#">项目与运行</a><a id="navBoard" href="#">看板</a><a id="navIssues" href="#">问题</a><a id="navSettings" class="on" href="#" aria-current="page">模型设置</a></nav>
   <span class="spacer"></span>
+  <span id="saveStateTop" class="hint" role="status"></span>
   <select class="theme-select" id="themeMode" data-theme-select aria-label="显示模式">
     <option value="system">跟随系统</option>
     <option value="light">浅色</option>
@@ -28,7 +29,6 @@
     <option value="comfortable">舒适密度</option>
     <option value="compact">紧凑密度</option>
   </select>
-  <span id="saveStateTop" class="hint" role="status"></span>
 </header>
 <main>
   <nav id="sideNav" aria-label="设置分区">
@@ -48,7 +48,7 @@
   <div class="card" id="liveCard" style="display:none"><div class="title"><b>当前运行</b><span class="hint">实时</span></div><div class="row" id="liveModels"></div></div>
 
   <h2 id="sec-agents">Agent 模型</h2>
-  <div class="hint" style="margin:-4px 0 10px">Manager / Architect / Reviewer 失败后按备用模型顺序降级。Developer 主模型是默认值；若下方配置了 simple / complex 复杂度路由，会覆盖对应任务的主模型，看板显示实际运行模型。</div>
+  <div class="hint sec-desc" style="margin:-4px 0 10px">Manager / Architect / Reviewer 失败后按备用模型顺序降级。Developer 主模型是默认值；若下方配置了 simple / complex 复杂度路由，会覆盖对应任务的主模型，看板显示实际运行模型。</div>
   <div class="grid" id="agents"></div>
 
   <div class="settings-pair">

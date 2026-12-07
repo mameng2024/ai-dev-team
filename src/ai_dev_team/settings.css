@@ -12,13 +12,12 @@ main { max-width: 1360px; margin: 0 auto; padding: 16px 20px 72px;
 /* Section nav is one step smaller than body text, and its selected state
    is deliberately blue: blue marks the SECONDARY (section) nav, while the
    app rail uses grey for the primary nav — two levels, two treatments. */
-#sideNav a { padding: 6px 10px; border-radius: 8px; color: var(--mute); text-decoration: none;
+#sideNav a { padding: 6px 10px; border-radius: 8px; color: var(--ink); text-decoration: none;
   font-size: var(--text-sm); white-space: nowrap; }
 #sideNav a:hover { color: var(--ink); background: var(--surface-2); }
 #sideNav a.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
-/* In the app shell the rail sits directly left of this nav: a thin rule
-   between the two keeps the levels apart. Standalone has no rail, so no rule. */
-body.embed #sideNav { border-left: 1px solid var(--line); padding-left: 12px; }
+/* The in-app rail sits directly left of this nav; no rule between the
+   two — the selected item's own highlight carries the separation. */
 @media (max-width: 900px) {
   main { grid-template-columns: 1fr; }
   /* The row nav sticks under the sticky header (53px) instead of
@@ -33,9 +32,9 @@ body.embed #sideNav { top: 12px; }
 body.embed #checkbox, body.embed h2[id] { scroll-margin-top: 16px; }
 .nav-flash { animation: navflash 1.7s ease; border-radius: var(--r-lg, 10px); }
 @keyframes navflash { 0%, 55% { outline: 2px solid var(--accent); outline-offset: 3px; } 100% { outline: 2px solid transparent; outline-offset: 3px; } }
-/* Section titles align with the card text inside them (cards pad 14px),
-   not with the card's outer edge. */
-h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 14px; }
+/* Section titles align with the card's outer edge (and the description
+   under them), not with the card's inner text. */
+h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 0; }
 .textbtn { border: 0; background: none; color: var(--accent); padding: 5px 6px; text-decoration: underline; }
 .textbtn:hover { border: 0; color: var(--accent-ink); }
 
@@ -62,9 +61,11 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 14px; }
 /* Agent cards: equal height within a row is a requirement, not a grid
    default to rely on — pin stretch at container and item level so a
    future align change cannot silently bring back uneven rows. A card
-   with less content simply leaves the slack at its bottom. */
+   with less content simply leaves the slack at its bottom. The "add
+   Developer" placeholder is a single short row, not a stretched card. */
 #agents { align-items: stretch; }
-#agents > .card, #agents > .adddev { align-self: stretch; }
+#agents > .card { align-self: stretch; }
+#agents > .adddev { align-self: start; }
 /* v10.20: cards are vertical flex, and the bottom action row ("依次测试
    全部") pins itself to the bottom with margin-top:auto — cards in one
    row share a height, so their action rows line up instead of floating
@@ -78,6 +79,17 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 14px; }
    72px of arithmetic is not enough. 88px leaves a margin and still
    covers the large-font mode (6 x 13px = 78px). */
 #agents .row > label { min-width: 88px; }
+/* Dropdowns share one fixed width so the control column reads as a
+   column instead of a staircase (2-7). The display-name input is the
+   exception: it takes the rest of its row. */
+#agents .row > select { width: 180px; flex: none; }
+#agents .row .namein { flex: 1; width: auto; min-width: 0; }
+/* Notes aligned to the control column (label 88px + 8px gap): the
+   executor note, the provider warning and the card's action rows (3-2/3-4). */
+.ctrl-note { margin-left: 96px; font-size: var(--text-sm); }
+/* Section descriptions wrap at a readable measure instead of running
+   the full card width (2-9). */
+.sec-desc { max-width: 600px; }
 
 .settings-pair { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; margin-top: 8px; }
 .settings-pair h2 { margin-top: 12px; }
@@ -163,6 +175,11 @@ th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); }
    .err/.warn/.ok classes); the default list bullet would double the mark. */
 #checks { list-style: none; padding-left: 0; }
 #checks li { margin: 2px 0; }
+/* Check rows read as one-line banners: the icon leads, the text is one
+   line, and only the severity colour differs (2-2). */
+#checks li.err { background: var(--err-soft); border-radius: 8px; padding: 10px 12px; }
+#checks li.warn { background: var(--warn-soft); border-radius: 8px; padding: 10px 12px; }
+#checks li a { color: var(--accent); }
 
 .row-flash td { background: var(--warn-soft); transition: background .3s; }
 
@@ -190,8 +207,16 @@ body.embed header { display: none; }
 .step-ic svg { width: 14px; height: 14px; }
 .router-steps li.done .step-ic { color: var(--ok); }
 .router-steps li.todo .step-ic { color: var(--warn); }
-.router-steps li.done { color: var(--ok); }
-.router-steps li.todo { color: var(--warn); }
+/* Router service facts as a two-column key-value grid (2-4): one fact
+   per row, the value in label-size type. */
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; align-items: center; margin: 8px 0; }
+.kv .hint { white-space: nowrap; }
+.kv .mono { font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Step text stays body ink — only the icon carries the colour — and
+   completed steps dim instead of shouting green (2-3). The card's own
+   "未连接" status keeps its red; it is not part of this list. */
+.router-steps li { color: var(--ink); }
+.router-steps li.done { color: var(--mute); }
 .prov-sub td { background: var(--surface-2); color: var(--mute); font-size: var(--text-sm); }
 .prov-sub td input { width: 100%; min-width: 0; }
 .exec-block { padding: 10px 0 4px; }
@@ -203,7 +228,11 @@ body.embed header { display: none; }
 .exec-head > .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .exec-head > .badge, .exec-head > .ok, .exec-head > .err { flex: none; }
 .namein { width: 128px; padding: 3px 7px; font-size: var(--text-sm); }
-button.adddev { border: 1px dashed var(--line-strong); border-radius: var(--r-lg, 10px); color: var(--mute); font-size: var(--text-base); min-height: 120px; }
+/* Icon-only delete: grey at rest, red only on hover (3-5). */
+button.icon-del { color: var(--mute); border-color: var(--line); padding: 3px 7px; }
+button.icon-del svg { width: 14px; height: 14px; display: block; }
+button.icon-del:hover { color: var(--err); border-color: var(--err); background: var(--err-soft); }
+button.adddev { border: 1px solid var(--line-strong); border-radius: var(--r-lg, 10px); color: var(--mute); font-size: var(--text-base); min-height: 56px; }
 button.adddev:hover { color: var(--ink); border-color: var(--accent); }
 
 .diffbox { margin-top: 8px; }

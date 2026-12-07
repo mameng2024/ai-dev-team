@@ -180,7 +180,7 @@ _MEASURE_V1020_JS = """
       recH: recBtn ? Math.round(recBtn.getBoundingClientRect().height) : null,
       recIsTextBtn: recBtn ? recBtn.classList.contains('textbtn') : null,
       subtitle: subtitle ? subtitle.textContent : null,
-      execHint: execRow ? execRow.querySelector('.hint')?.textContent : null,
+      execHint: execRow && execRow.nextElementSibling?.classList.contains('ctrl-note') ? execRow.nextElementSibling.textContent : null,
       warnVisible: !!warn && warn.offsetParent !== null && warn.textContent.includes('主模型前缀'),
       lastRowY: lastRow ? Math.round(lastRow.getBoundingClientRect().top) : null,
       labelWidths: labels.map(l => l.offsetWidth),
@@ -256,7 +256,8 @@ def test_recommend_is_a_real_button_at_test_height(settings_url_v1020):
 def test_executor_wording_follows_executor(settings_url_v1020):
     """2-5: the subtitle suffix and the executor hint follow the agent's
     current executor — omp says oh-my-pi (a CLI executor), opencode says
-    OpenCode, and roles without an executor carry no suffix."""
+    OpenCode, and roles without an executor carry no suffix. The hint sits
+    on its own line under the executor row (v10.23 3-2), not inside it."""
     p, browser, page = _v1020_page(settings_url_v1020, 1150)
     try:
         res = page.evaluate(_MEASURE_V1020_JS)
@@ -265,10 +266,15 @@ def test_executor_wording_follows_executor(settings_url_v1020):
     dev_b = res["cards"]["ag-card-developer-b"]
     assert "oh-my-pi" in (dev_b["subtitle"] or ""), f"omp subtitle: {dev_b['subtitle']!r}"
     assert "oh-my-pi CLI" in (dev_b["execHint"] or ""), f"omp hint: {dev_b['execHint']!r}"
+    # Opus ②-5: the subtitle no longer repeats the role name up front —
+    # the role is already the card title.
+    assert not (dev_b["subtitle"] or "").startswith("开发"), dev_b["subtitle"]
+    assert "写代码" in (dev_b["subtitle"] or ""), dev_b["subtitle"]
+    mgr = res["cards"]["ag-card-manager"]
+    assert mgr["subtitle"] == "拆需求/排优先级", mgr["subtitle"]
     dev_a = res["cards"]["ag-card-developer-a"]
     assert "OpenCode" in (dev_a["subtitle"] or ""), f"opencode subtitle: {dev_a['subtitle']!r}"
     assert "oh-my-pi" not in (dev_a["subtitle"] or "")
-    assert res["cards"]["ag-card-manager"]["subtitle"] == "经理 · 拆需求/排优先级"
 
 
 def test_provider_mismatch_warns_on_the_card(settings_url_v1020):
@@ -321,8 +327,8 @@ def test_label_column_is_one_width_and_unwrapped(settings_url_v1020):
 def test_nav_width_breakpoint_and_divider(settings_url_v1020):
     """2-4 + 2-7: the nav stays 172px (120px would clip '厂商与 API Key');
     the agent grid goes single-column at 1100px and two-column at 1150px;
-    nav links are one size smaller; in embed mode a rule separates the
-    section nav from the app rail."""
+    nav links are one size smaller; in embed mode the orphan divider is
+    gone (v10.23 2-10 removed the lone left rule)."""
     p, browser, page = _v1020_page(settings_url_v1020, 1150)
     try:
         res = page.evaluate(_MEASURE_V1020_JS)
@@ -341,6 +347,6 @@ def test_nav_width_breakpoint_and_divider(settings_url_v1020):
         page.wait_for_timeout(400)
         divider = page.evaluate(
             "() => getComputedStyle(document.querySelector('#sideNav')).borderLeftWidth")
-        assert divider == "1px", f"embed nav divider missing: {divider}"
+        assert divider == "0px", f"embed nav divider should be gone (v10.23 2-10): {divider}"
     finally:
         browser.close(); p.stop()
