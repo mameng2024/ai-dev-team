@@ -113,7 +113,17 @@ details.adv > summary:hover { color: var(--ink); }
 details.adv .card { margin-top: 10px; border: none; background: transparent; padding: 0; }
 .settings-pair details.adv { margin-top: 0; }
 
-.title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; min-width: 0; }
+/* Narrow-width title rows (v10.18): flex items default to min-width:auto,
+   so at 2-column grid widths the role label shrank to its min-content
+   ("开/发" stacked, "developer-"/"a" split) and still pushed the delete
+   button past the card edge. Labels and ids never break mid-word — they
+   ellipsize instead; the display-name input shrinks; badge and buttons
+   never shrink and stay inside the card. */
+.title > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title > .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title > .namein { min-width: 0; }
+.title > .badge, .title > button, .title > a { flex: none; }
 .title b { font-size: var(--text-md); }
 .hint { color: var(--mute); font-size: var(--text-sm); }
 .ok { color: var(--ok); }
@@ -161,8 +171,12 @@ body.embed header { display: none; }
 .prov-sub td input { width: 100%; min-width: 0; }
 .exec-block { padding: 10px 0 4px; }
 .exec-block + .exec-block { border-top: 1px solid var(--line); margin-top: 8px; }
-.exec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
-.exec-head b { font-size: var(--text-base); }
+.exec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; min-width: 0; }
+.exec-head b { font-size: var(--text-base); white-space: nowrap; }
+/* Same narrow-width guard as .title (v10.18): the detail hint ellipsizes
+   instead of pushing the status out of the block. */
+.exec-head > .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.exec-head > .badge, .exec-head > .ok, .exec-head > .err { flex: none; }
 .namein { width: 128px; padding: 3px 7px; font-size: var(--text-sm); }
 button.adddev { border: 1px dashed var(--line-strong); border-radius: var(--r-lg, 10px); color: var(--mute); font-size: var(--text-base); min-height: 120px; }
 button.adddev:hover { color: var(--ink); border-color: var(--accent); }

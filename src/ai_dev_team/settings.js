@@ -235,7 +235,7 @@ async function renderRouterCards(){
       el("div",{class:"row"},status),
       steps];
     card.append(
-      el("div",{class:"title"},dot,el("b",{},g.names.join(" / ")),el("span",{class:"hint"},"本地路由服务"),
+      el("div",{class:"title"},dot,el("b",{title:g.names.join(" / ")},g.names.join(" / ")),el("span",{class:"hint"},"本地路由服务"),
         el("span",{style:"flex:1"}),
         el("a",{href:"#",target:"_blank",rel:"noopener","data-console":"",style:"text-decoration:none;display:none"},
           el("button",{class:"btn-sm",type:"button"},"打开控制台")),
@@ -540,8 +540,8 @@ function renderAgents(){
     }
     const cnRole=((AIDT.words.role||{})[a.role.toLowerCase()]||"").split(" ")[0];
     box.append(el("div",{class:"card",id:"ag-card-"+id},
-      el("div",{class:"title"},el("b",{},a.name || cnRole || id),
-        (a.name || cnRole) && (a.name || cnRole) !== id ? el("span",{class:"hint mono"},id) : "",
+      el("div",{class:"title"},el("b",{title:a.name || cnRole || id},a.name || cnRole || id),
+        (a.name || cnRole) && (a.name || cnRole) !== id ? el("span",{class:"hint mono",title:id},id) : "",
         el("input",{class:"namein",value:a.name||"",placeholder:"显示名（可选）",
           oninput:e=>{a.name=e.target.value; changed();}}),
         el("span",{class:"badge "+a.role},a.role),
