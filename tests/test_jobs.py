@@ -279,8 +279,11 @@ def _done_job(kind="run", project="p1", exit_code=0):
 
 
 def _plan_with_completed_task(repo, complete=True):
+    from ai_dev_team.acceptance import integration_sha
     from ai_dev_team.agents.planning import ProjectPlan
     from ai_dev_team.domain import TaskSpec
+    from ai_dev_team.tester import TestReport
+    from ai_dev_team.worktrees import WorktreeManager, git
 
     repo.create_tasks([TaskSpec(id="p1:T1", project_id="p1", title="t",
                                 description="d", acceptance_criteria=["ok"])])
@@ -290,6 +293,26 @@ def _plan_with_completed_task(repo, complete=True):
     if complete:
         with repo.db.transaction() as conn:
             conn.execute("UPDATE tasks SET status='COMPLETED' WHERE id='p1:T1'")
+    # The auto-acceptance gate refuses to start without a covering
+    # full-suite report on the current integration HEAD — so the fixture
+    # must provide one, the same way tests/test_acceptance.py does
+    # (_store_full_suite): a real git repo, the integration branch created,
+    # and a passing full-suite report stamped with its HEAD. The gate
+    # itself is never loosened.
+    project = Path(repo.db.path).parent / "repo"
+    if not (project / ".git").exists():
+        project.mkdir(parents=True, exist_ok=True)
+        git(project, "init", "-q", "-b", "main")
+        (project / "README").write_text("x\n", encoding="utf-8")
+        git(project, "add", ".")
+        git(project, "commit", "-qm", "base")
+        with repo.db.transaction() as conn:
+            conn.execute("UPDATE projects SET repo_path=? WHERE id='p1'", (str(project),))
+    wt = WorktreeManager(project, "p1", "main")
+    wt.ensure_integration()
+    repo.add_artifact("p1:T1", "TEST_REPORT",
+                      TestReport(passed=True, scope="full",
+                                 commit_sha=integration_sha(wt)).model_dump())
 
 
 def test_auto_acceptance_starts_when_plan_waits_for_manager_check(repo):

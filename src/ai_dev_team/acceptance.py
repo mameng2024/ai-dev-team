@@ -350,6 +350,7 @@ class ManagerAcceptance:
 
         self._step(project_id, "manager")
         judgement, model_ok = None, True
+        model_error = ""
         try:
             judgement = self.llm.complete_json(
                 self.manager_id, MANAGER_ACCEPT_SYSTEM,
@@ -358,6 +359,7 @@ class ManagerAcceptance:
         except LLMError as exc:  # program checks still count; the rest goes to the person
             log.warning("manager acceptance model failed: %s", exc)
             model_ok = False
+            model_error = str(exc)
 
         criteria = apply_guardrails(plan, judgement, outcomes)
         follow_ups = list(judgement.follow_ups) if judgement else []
@@ -374,7 +376,15 @@ class ManagerAcceptance:
             failed = [c["name"] for c in contract_report.get("checks", [])
                       if not c.get("passed")]
             follow_ups.append("Requirement contract check failed: " + " | ".join(failed))
-        gaps = (not tests.passed) or contract_failed \
+        if not model_ok:
+            # A check the Manager model never judged is not ready for the
+            # person to approve: the verdict is GAPS, and the follow-up
+            # carries the provider's own words (e.g. "余额不足，请充值")
+            # so the fix is visible without opening a log.
+            follow_ups.insert(0, "Manager 模型没有响应"
+                              + (f"（{model_error}）" if model_error else "")
+                              + "：请先充值或更换 Manager 模型，再重新做 Manager 验收。")
+        gaps = (not model_ok) or (not tests.passed) or contract_failed \
             or any(c.status == "unmet" for c in criteria)
         report = AcceptanceReport(
             verdict="GAPS" if gaps else "READY_FOR_HUMAN", criteria=criteria,
@@ -601,6 +611,14 @@ def decide(repo: TaskRepository, project_id: str, wt: WorktreeManager | None, ap
             "NEEDS_MANAGER_CHECK": "run the Manager acceptance check first "
                                    "(the integration branch changed or was never checked)",
         }[st["status"]])
+    if approve:
+        # The Manager model never judged this check: approving it would
+        # bless program checks alone. No --force override — fix the model
+        # (recharge or switch it) and re-run the acceptance first.
+        manager_payload = ((st.get("manager") or {}).get("payload") or {})
+        if manager_payload.get("manager_model_ok") is False:
+            raise AcceptanceError("Manager 模型没有响应：先充值或更换 Manager 模型，"
+                                  "再重新做 Manager 验收")
     if approve and st["status"] == "GAPS" and not force:
         raise AcceptanceError("the Manager check found gaps; fix them or approve with --force")
     if not approve and not note.strip():

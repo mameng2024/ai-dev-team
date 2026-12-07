@@ -22,6 +22,7 @@ from playwright.sync_api import sync_playwright
 from ai_dev_team.agents.planning import AcceptanceCheck, ProjectPlan
 from ai_dev_team.db import Database
 from ai_dev_team.domain import TaskSpec
+from ai_dev_team.obs import RING
 from ai_dev_team.repository import TaskRepository
 from ai_dev_team.settings_server import make_handler
 
@@ -46,6 +47,11 @@ def _server(base, *, completed, seed_error=False):
     NEEDS_MANAGER_CHECK with needs_reverify set.
     """
     base.mkdir(parents=True, exist_ok=True)
+    # /api/errors merges the process-wide RING (WARNING+ log records) with
+    # this server's errors.jsonl. Any earlier test that called start_server
+    # attached RING to the root logger, so without this the error count here
+    # depends on whatever other tests logged before us (full suite only).
+    RING.rows.clear()
     cfg = base / "agents.yaml"
     shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
     db = Database(base / "ui.sqlite3")
@@ -142,14 +148,22 @@ def test_status_bar_error_count_jumps_to_issues(tmp_path):
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.goto(f"{url}/?token={TOKEN}")
             page.wait_for_selector("#detail .card")
+            # Do not assert the exact count: a WARNING logged mid-test by
+            # anything in this process also lands in the shared RING and
+            # inflates it. The test is about the jump, not the number.
             page.wait_for_function(
-                "document.getElementById('sbErr').innerText.includes('错误 1')",
+                "document.getElementById('sbErr').innerText.includes('错误')",
                 timeout=20000)
             page.locator("#sbErr button").click()
             page.wait_for_function(
                 "document.getElementById('issuesView').classList.contains('on')")
+            # The status bar ("错误 1") is filled by loadOverview while the
+            # issues list is filled by loadErrors; the click can land between
+            # the two, so wait for the container first, then for the row.
+            page.wait_for_selector("#issuesErrors", timeout=30000)
             page.wait_for_function(
-                "document.querySelector('#issuesErrors').innerText.includes('boom')")
+                "document.querySelector('#issuesErrors').innerText.includes('boom')",
+                timeout=30000)
             assert not errors
             browser.close()
     finally:

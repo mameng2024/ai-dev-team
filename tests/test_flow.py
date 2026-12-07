@@ -264,6 +264,14 @@ def test_flow_api(tmp_path, repo):
         reg = ModelRegistry.load(cfg)
         assert d["roles"]["manager"]["model"] == reg.get("manager").model
         assert not d["roles"]["manager"]["thinking"]
+        # The vendor-availability gating reads the currently configured
+        # model per role, not the last model a role ran with: /api/flow
+        # echoes the configured map the flow layer already computed.
+        assert d["configured"] == {
+            "manager": reg.get("manager").model,
+            "architect": reg.get("architect").model,
+            "developer": reg.get("developer-a").model,
+            "reviewer": reg.get("reviewer").model}
         edges = {(e["from"], e["to"]): e for e in d["edges"]}
         assert edges[("developer", "reviewer")]["active"]  # reviewer is reviewing
         assert edges[("reviewer", "manager")]["label"]

@@ -463,7 +463,13 @@ def run(project_id: str,
         else:
             from .executors.routing import RoutingExecutor
 
-            executor = RoutingExecutor(routes, dev_exec, default="opencode")
+            # Default to the first Developer's executor when it has a
+            # route (RoutingExecutor itself falls back to the first route
+            # if it does not); never hard-code an executor nobody uses.
+            first_dev = next(iter(dev_exec.values()), "opencode")
+            executor = RoutingExecutor(routes, dev_exec,
+                                       default=first_dev if first_dev in routes
+                                       else next(iter(routes)))
         def workspace_fn(claim):
             # Verification-only tasks have no attempt; they read the legacy workspace.
             path = wt.ensure_task(claim.task.id)

@@ -283,7 +283,25 @@ def test_model_failure_keeps_program_results(proj):
     assert not report.manager_model_ok
     assert {c.criterion: c.status for c in report.criteria} == {
         "greets": "met", "dark mode looks right": "needs_human"}
-    assert report.verdict == "READY_FOR_HUMAN"
+    # The program checks passed, but the Manager model never judged the
+    # rest: the verdict is GAPS, never READY_FOR_HUMAN, so the person
+    # cannot approve program checks alone.
+    assert report.verdict == "GAPS"
+    assert report.follow_ups and "Manager 模型没有响应" in report.follow_ups[0]
+    assert "all models failed" in report.follow_ups[0]
+    assert state(repo, "p1", wt)["status"] == "GAPS"
+
+
+def test_model_failure_cannot_be_approved_even_with_force(proj):
+    repo, wt, _ = proj
+    _save(repo, [PASS, LOOK])
+    _complete(repo)
+    report = ManagerAcceptance(FakeLLM(fail=True), repo, wt).run("p1")
+    assert report.verdict == "GAPS"
+    with pytest.raises(AcceptanceError, match="Manager 模型没有响应"):
+        decide(repo, "p1", wt, approve=True, force=True)
+    st = decide(repo, "p1", wt, approve=False, note="模型挂了，先修模型")
+    assert st["status"] == "REJECTED"
 
 
 def test_refused_command_goes_to_person(proj):
@@ -504,7 +522,7 @@ def _db_path(tmp_path):
 def test_auto_acceptance_gate(proj, tmp_path):
     """The startup sweep and the completion hook must not auto-start an acceptance
     that is certain to refuse for stale evidence (the ×10 CRASH pile-up)."""
-    from ai_dev_team.settings_server import _maybe_start_acceptance, _start_acceptance_if_needed
+    from ai_dev_team.settings_server import _start_acceptance_if_needed
 
     repo, wt, _ = proj
     _save(repo, [PASS])

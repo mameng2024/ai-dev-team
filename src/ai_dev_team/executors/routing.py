@@ -18,8 +18,14 @@ from .opencode import build_prompt
 class RoutingExecutor:
     def __init__(self, routes: dict[str, CodeExecutor],
                  worker_executor: dict[str, str], default: str = "opencode"):
+        # The default used to be a hard-coded executor name, so a config
+        # that never uses it (e.g. developer-a=omp, developer-b=direct)
+        # crashed every run with "has no route" before any task started.
+        # Fall back to the first route that actually exists instead.
         if default not in routes:
-            raise ValueError(f"default executor '{default}' has no route")
+            if not routes:
+                raise ValueError("no executor routes configured")
+            default = next(iter(routes))
         self.routes = routes
         self.worker_executor = worker_executor
         self.default = default

@@ -384,6 +384,12 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                                role_map=role_map, configured=configured,
                                developers=roster)
             state["effort"] = effort
+            # The board's roles[].model is the last model actually run, which
+            # goes stale when the config changes; the vendor-availability
+            # gating needs the currently configured model per role, so echo
+            # the map the flow layer already computed (same payload, no new
+            # endpoint).
+            state["configured"] = configured
             try:  # display-time cost rollup for the flow header (estimates)
                 from .pricing import call_cost
 

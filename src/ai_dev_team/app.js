@@ -126,6 +126,7 @@ function readiness(tasks){
 }
 function renderIssues(){
   const box = $("issuesWrap"); if(!box) return;
+  refreshProviderStatus();  // the queue's start/approve buttons follow vendor health too
   box.innerHTML = "";
   const jump = pid => { if(pid !== current){ current = pid;
       localStorage.setItem("aidt.project", pid); renderAll(true); syncBoardProject(); } showTab("run"); };
@@ -592,11 +593,24 @@ function renderDetail(){
     }
     panel.append(list);
     const keptCount = d.tasks.length - draftRemoved.size;
+    // A run needs at least one reachable Developer: with none, the
+    // approve-and-run button is disabled; with some down, it stays usable
+    // but names the ones whose tasks would fail. "仅批准" saves only, so
+    // it never needs a Developer. No flow data yet fails open.
+    const devs = flowData?.developers || [];
+    const downDevs = devs.filter(dev => !devAvail(dev).ok);
+    const noDevAv = !!flowData && devs.length > 0 && downDevs.length >= devs.length;
     panel.append(el("div",{class:"row",style:"margin-top:10px"},
-      el("button",{class:"btn primary",disabled:running||!keptCount?"":null,onclick:()=>approveDraft(true)},"批准并开始开发"),
+      el("button",{class:"btn primary",disabled:(running||!keptCount||noDevAv)?"":null,
+        title: noDevAv ? "没有可用的开发角色：全部开发者的厂商都未连接" : "",
+        onclick:()=>approveDraft(true)},"批准并开始开发"),
       el("button",{class:"btn",disabled:running||!keptCount?"":null,onclick:()=>approveDraft(false)},"仅批准"),
       el("button",{class:"btn danger",onclick:()=>{ if(confirm("丢弃这份计划草稿？")) discardDraft(); }},"丢弃草稿"),
       el("span",{class:"hint"},`批准后保存 ${keptCount} 个任务`)));
+    if(downDevs.length)
+      panel.append(el("div",{class:"c-warn",style:"margin-top:6px;font-size:var(--text-sm)"},
+        `⚠ 以下开发角色不可用：${downDevs.map(dev => { const a = devAvail(dev);
+          return `${dev.id}（${a.provider} ${a.label}）`; }).join("、")}，他们的任务会失败。`));
     box.append(panel);
   }
 
@@ -794,14 +808,19 @@ function slimAcceptance(p, acc){
     card.append(el("div",{class:"row",style:"margin-top:8px"},
       el("button",{class:"btn primary",onclick:()=>showTab("issues")},"去验收 →"),
       el("span",{class:"hint"},"就绪清单、验收报告和决定都在问题页的队列里")));
-  else if(acc.status === "NEEDS_MANAGER_CHECK")
+  else if(acc.status === "NEEDS_MANAGER_CHECK"){
+    const mAv = roleAvail("manager");
     card.append(el("div",{class:"row",style:"margin-top:8px"},
-      el("button",{class:"btn primary",disabled:busy()?"":null,onclick:()=>start("acceptance",{project:p.id})},"开始 Manager 验收"),
+      el("button",{class:"btn primary",disabled:(busy()||!mAv.ok)?"":null,
+        title: mAv.ok ? "" : `Manager 不可用：${mAv.provider} ${mAv.label}`,
+        onclick:()=>start("acceptance",{project:p.id})},"开始 Manager 验收"),
       ...(acc.needs_reverify
         ? [el("button",{class:"btn",disabled:busy()?"":null,onclick:()=>start("reverify",{project:p.id}),
               title:"测试证据过期或缺失：重跑验证任务，生成一份带当前版本号的报告"},"重新验证")] : []),
-      el("span",{class:"hint"}, acc.needs_reverify ? "测试证据过期，先重新验证"
+      el("span",{class:"hint"}, !mAv.ok ? `Manager 不可用：${mAv.provider} ${mAv.label}`
+        : acc.needs_reverify ? "测试证据过期，先重新验证"
         : "报告出来后，在问题页的队列里看就绪清单并做决定")));
+  }
   else if(acc.status === "NO_PLAN")
     card.append(el("div",{class:"hint",style:"margin-top:6px"},"还没有计划。"));
   return card;
@@ -812,6 +831,11 @@ const CRIT = Object.fromEntries(Object.entries(AIDT.colors).map(([k,v])=>[k,[AID
 const BY = AIDT.words.decidedBy;
 function acceptanceCard(p, running, planned){
   const acc = p.acceptance || {status:"NO_PLAN"};
+  // The Manager model failed this check and assigned no tasks: approving
+  // would bless program checks alone, so the button is not clickable.
+  const modelDown = acc.manager?.payload?.manager_model_ok === false;
+  const mAv = roleAvail("manager");
+  const rejDown = downReason(["manager", "architect"]);
   const card = el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"③ 整体验收", planned?"":lockBadge()),
     el("div",{class:"mini"}, el("span",{},ACC[acc.status]||acc.status), acc.stale? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收"):""));
   if(acc.progress?.running){
@@ -828,7 +852,9 @@ function acceptanceCard(p, running, planned){
     card.append(det);
   }
   card.append(el("div",{class:"row",style:"margin:8px 0"},
-    el("button",{class:"btn"+(acc.status==="NEEDS_MANAGER_CHECK"?" primary":""),disabled:running?"":null,onclick:()=>start("acceptance",{project:p.id})},
+    el("button",{class:"btn"+(acc.status==="NEEDS_MANAGER_CHECK"?" primary":""),disabled:(running||!mAv.ok)?"":null,
+      title: mAv.ok ? "" : `Manager 不可用：${mAv.provider} ${mAv.label}`,
+      onclick:()=>start("acceptance",{project:p.id})},
       acc.manager ? "重新做 Manager 验收" : "开始 Manager 验收"),
     ...(acc.status==="NEEDS_MANAGER_CHECK" && acc.needs_reverify
       ? [el("button",{class:"btn",disabled:running?"":null,onclick:()=>start("reverify",{project:p.id}),
@@ -875,11 +901,15 @@ function acceptanceCard(p, running, planned){
     note.oninput = () => localStorage.setItem("aidt.accnote."+p.id, note.value);
     card.append(el("label",{},"你的验收意见"), note,
       el("div",{class:"row",style:"margin-top:8px"},
-        el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>{
+        el("button",{class:"btn primary",disabled:(running||modelDown)?"":null,
+          title: modelDown ? "Manager 模型没有响应：先充值或更换 Manager 模型，再重新做 Manager 验收" : "",
+          onclick:()=>{
           const force = acc.status==="GAPS";
           if(force && !confirm("Manager 发现了缺口，仍然验收通过？")) return;
           start("accept",{project:p.id,note:note.value,force}); }},"验收通过"),
-        el("button",{class:"btn danger",disabled:running?"":null,onclick:()=>{
+        el("button",{class:"btn danger",disabled:(running||rejDown)?"":null,
+          title: rejDown || "",
+          onclick:()=>{
           if(note.value.trim().length<2){ toast("请先写下哪里不对"); return; }
           if(confirm("打回并让 Manager 和 Architect 规划新任务？")) start("reject",{project:p.id,note:note.value,replan:true}); }},"打回并生成新任务")));
     if(acc.human) card.append(el("div",{class:"hint"},`上次决定：${acc.human.verdict==="APPROVED"?"通过":"打回"}${acc.human.payload?.note?"（"+acc.human.payload.note+"）":""}`));
@@ -942,6 +972,8 @@ function renderFlowAcc(){
   const m = acc.manager?.payload;
   if(m)
     card.append(el("div",{class:"mini"}, el("span",{},`测试 ${m.tests_passed?"通过":"未通过"}`), m.manager_model_ok? "" : el("span",{class:"c-warn"},"Manager 模型没有响应，只有程序检查结果")));
+  const modelDown = m?.manager_model_ok === false;
+  const rejDown = downReason(["manager", "architect"]);
   if(acc.check_results?.length) card.append(flowAccCheckResults(acc));
   if(m?.criteria?.length){
     card.append(el("div",{class:"col",style:"gap:6px;margin-top:6px"}, m.criteria.map(c=>{
@@ -962,11 +994,15 @@ function renderFlowAcc(){
   note.oninput = () => localStorage.setItem("aidt.accnote."+p.id, note.value);
   card.append(el("label",{},"你的验收意见"), note,
     el("div",{class:"row",style:"margin-top:8px"},
-      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>{
+      el("button",{class:"btn primary",disabled:(running||modelDown)?"":null,
+        title: modelDown ? "Manager 模型没有响应：先充值或更换 Manager 模型，再重新做 Manager 验收" : "",
+        onclick:()=>{
         const force = acc.status==="GAPS";
         if(force && !confirm("Manager 发现了缺口，仍然验收通过？")) return;
         start("accept",{project:p.id,note:note.value,force}); }},"验收通过"),
-      el("button",{class:"btn danger",disabled:running?"":null,onclick:()=>{
+      el("button",{class:"btn danger",disabled:(running||rejDown)?"":null,
+        title: rejDown || "",
+        onclick:()=>{
         if(note.value.trim().length<2){ toast("请先写下哪里不对"); return; }
         if(confirm("打回并让 Manager 和 Architect 规划新任务？")) start("reject",{project:p.id,note:note.value,replan:true}); }},"打回并生成新任务")));
   box.append(card);
@@ -1089,6 +1125,12 @@ async function loadErrors(){
     rows[0] ? el("span",{class:"err-latest",title:rows[0].label}, "最近一条：" + rows[0].label) : "",
     el("span",{style:"flex:1"}),
     el("button",{class:"btn btn-sm primary",onclick:()=>showTab("issues")},"去问题页处理")));
+  // The issues page reads lastErrRows, but renderAll skips when only the
+  // errors changed (its key covers ov + running jobs). Without this, a
+  // click that lands after loadOverview filled the status bar but before
+  // the first loadErrors round leaves the issues page empty until some
+  // job or overview change happens to re-render it.
+  if($("issuesView")?.classList.contains("on")) renderIssues();
 }
 function dayLabel(ts){
   const d=new Date(ts*1000), now=new Date();
@@ -1208,17 +1250,94 @@ function acceptanceWaiting(){
   const a = p && p.acceptance;
   return !!(a && (a.status === "AWAITING_HUMAN" || a.status === "GAPS") && !a.stale);
 }
+// ---------- provider availability (v10.22): a role whose vendor is down
+// cannot run. The board greys its card and the actions that need that role
+// disable themselves; the probes reuse /api/router-status (the same endpoint
+// the settings page uses) and are throttled — the server caches probe
+// failures for 2s and successes for 20s.
+let providerStatus = {};
+let providerProbeAt = 0, providerProbeSet = "";
+const PROBE_CN = {ok:"已连接", unreachable:"未连接", auth:"Key 被拒绝",
+  no_key:"未设置 Key", error:"检测失败", unknown_provider:"厂商不存在"};
+function providerOf(model){ return (model || "").split("/")[0] || ""; }
+async function refreshProviderStatus(){
+  const names = new Set();
+  const cfg = flowData?.configured || {};
+  for(const m of Object.values(cfg)) if(providerOf(m)) names.add(providerOf(m));
+  for(const d of flowData?.developers || []) if(providerOf(d.model)) names.add(providerOf(d.model));
+  const key = [...names].sort().join(",");
+  const now = Date.now();
+  if(key === providerProbeSet && now - providerProbeAt < 30000) return;
+  providerProbeSet = key; providerProbeAt = now;
+  const next = {};
+  await Promise.all([...names].map(async n => {
+    try { const r = await api("/api/router-status?provider=" + encodeURIComponent(n));
+      next[n] = {ok: r.status === "ok", label: PROBE_CN[r.status] || "检测失败"}; }
+    catch(e){ next[n] = {ok: false, label: "检测失败"}; }
+  }));
+  providerStatus = next;
+  if(flowData){
+    // renderEdges can throw on odd flow data (fixed: last_at is an ISO
+    // string, not epoch seconds); the button states below must update
+    // even when the edge redraw fails, so never let it swallow renderAll.
+    try{ renderFlow(flowData); }catch(e){ console.error(e); }
+    renderAll(true);
+  }
+}
+// Availability of one role's primary-model vendor. No model configured, or
+// the probe has not answered yet, fails open — the config checks flag a
+// missing model separately, and nothing greys out on first paint.
+function roleAvail(role){
+  const model = (flowData?.configured || {})[role] || "";
+  const prov = providerOf(model);
+  if(!prov) return {ok: true, provider: "", label: ""};
+  const st = providerStatus[prov];
+  if(!st) return {ok: true, provider: prov, label: ""};
+  return {ok: st.ok, provider: prov, label: st.label};
+}
+function devAvail(dev){
+  const prov = providerOf(dev?.model || "");
+  if(!prov) return {ok: true, provider: "", label: ""};
+  const st = providerStatus[prov];
+  if(!st) return {ok: true, provider: prov, label: ""};
+  return {ok: st.ok, provider: prov, label: st.label};
+}
+function downReason(roles){
+  const CN = {manager:"Manager", architect:"Architect", reviewer:"审核"};
+  for(const r of roles){ const a = roleAvail(r);
+    if(!a.ok) return `${CN[r] || r} 不可用：${a.provider} ${a.label}`; }
+  return "";
+}
+// Grey the card and show why, or clear it. The note sits under the model
+// line so it never collides with the status capsule at the top right.
+function paintUnavail(box, av){
+  box.classList.toggle("unavail", !av.ok);
+  let note = box.querySelector(".unavail-note");
+  if(!av.ok){
+    if(!note){ note = el("div",{class:"meta unavail-note"});
+      box.querySelector(".model")?.after(note); }
+    note.textContent = `不可用：${av.provider} ${av.label}`;
+  } else if(note) note.remove();
+}
 function paintLastDone(box, info){
   const ld = box.querySelector(".lastdone");
   if(!ld) return;
   const done = info.last_done;
   if(done && !info.thinking){
-    const when = new Date(done.finished_at).toLocaleTimeString("zh-CN",{hour12:false, hour:"2-digit", minute:"2-digit"});
+    const d = new Date(done.finished_at), now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear()
+      && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    const when = sameDay
+      ? d.toLocaleTimeString("zh-CN",{hour12:false, hour:"2-digit", minute:"2-digit"})
+      : fmtMDHM(done.finished_at);
     const what = done.task_title || (done.task_id ? "任务 " + done.task_id.split(":").pop() : "");
     const dur = done.duration_ms != null ? flowSecs(Math.round(done.duration_ms/1000)) : "";
-    ld.textContent = `上次 ${when}${what ? " · " + what : ""}${dur ? " · 用时 " + dur : ""}`;
-    ld.title = ld.textContent;
-  } else { ld.textContent = ""; ld.title = ""; }
+    // Fixed first line "time · duration"; the task title gets its own line
+    // below it (omitted when there is none).
+    const l1 = el("div",{class:"ld-when"}, `上次 ${when}${dur ? " · 用时 " + dur : ""}`);
+    ld.replaceChildren(l1, ...(what ? [el("div",{class:"ld-task"}, what)] : []));
+    ld.title = `上次 ${when}${what ? " · " + what : ""}${dur ? " · 用时 " + dur : ""}`;
+  } else { ld.replaceChildren(); ld.title = ""; }
 }
 function bindMetaActions(box, info){
   const t = box.querySelector(".task");
@@ -1275,6 +1394,7 @@ function renderAgents(d){
       : waiting ? (r === "manager" ? "计划草稿待你批准" : "整体验收待你处理") : "";
     t.title = t.textContent;
     paintLastDone(box, info);
+    paintUnavail(box, roleAvail(r));
     bindMetaActions(box, info);
   }
   renderDevelopers(d);
@@ -1333,6 +1453,7 @@ function renderDevelopers(d){
     const tText = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "";
     if(t.textContent !== tText){ t.textContent = tText; t.title = tText; }
     paintLastDone(box, dev);
+    paintUnavail(box, devAvail(dev));
     bindMetaActions(box, dev);
   }
 }
@@ -1453,7 +1574,7 @@ function renderEdges(d){
       marker.append(mk("path",{d:"M0,0 L10,5 L0,10 z", fill:color})); defs.append(marker);
       const line = mk("path",{d:geo.d, class:"edge"+(active?" on":""), "marker-end":`url(#${mid})`, "data-edge":rk});
       line.style.stroke = color;
-      const title = mk("title",{}); title.textContent = `${e.label}${e.last_at?" · 上次 "+fmtMDHM(new Date(e.last_at * 1000).toISOString()):""}`; line.append(title);
+      const title = mk("title",{}); title.textContent = `${e.label}${e.last_at?" · 上次 "+fmtMDHM(e.last_at):""}`; line.append(title);
       g.append(line);
       if(labelled) continue;
       if(geo.hideNarrow && flow.offsetWidth < 320) continue;
@@ -1501,6 +1622,7 @@ function renderEdges(d){
   }
 }
 function renderFlow(d){ if(!d) return; flowData = d; $("flowLoad")?.remove(); renderAgents(d); renderEdges(d); syncInspector(false); updateTopStat();
+  refreshProviderStatus();
   const fc=$("flowCost");
   if(fc){ const cst=d.cost;
     fc.textContent = cst && cst.calls ? `累计估算 ${fmtUsd(cst.usd)} · 令牌 ${((cst.input_tokens||0)+(cst.output_tokens||0)).toLocaleString("en-US")}` : "";

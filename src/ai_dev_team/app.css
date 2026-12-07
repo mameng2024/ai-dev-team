@@ -427,6 +427,11 @@ textarea { min-height: 96px; resize: vertical; }
 .agent.thinking { border: 1.5px solid var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: breathe 2.6s ease-in-out infinite; }
 @keyframes breathe { 50% { box-shadow: 0 0 0 5px var(--accent-soft); } }
 .agent.blocked { border: 1.5px solid var(--err); background: var(--err-soft); }
+/* Vendor down (v10.22): the card greys out and names the reason under the
+   model line; the status capsule keeps its own colour so the state stays
+   readable. */
+.agent.unavail { opacity: .55; }
+.agent .meta.unavail-note { color: var(--err); }
 .agent .body { position: relative; flex: 1; min-width: 0; padding: 8px 10px; }
 .agent .name { font-weight: 600; font-size: var(--text-base); display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 5px; line-height: 1.35; }
 .agent .name small { font-weight: 400; color: var(--mute); font-size: var(--text-xs); }
@@ -473,7 +478,8 @@ textarea { min-height: 96px; resize: vertical; }
 .agent .meta { font-size: var(--text-xs); color: var(--mute); margin-top: 2px; }
 .agent .meta, .mini, .ov-counts, .callrow .r1 { font-variant-numeric: tabular-nums; }
 .agent .meta.mono.expanded { white-space: normal; overflow: visible; text-overflow: clip; word-break: break-all; }
-.agent .meta.lastdone { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent .meta.lastdone { white-space: normal; }
+.agent .meta.lastdone .ld-when, .agent .meta.lastdone .ld-task { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent .meta.lastdone:empty { display: none; }
 .agent .meta.exec:empty { display: none; }
 .agent .meta.mono { font-family: var(--font-mono, ui-monospace, Menlo, monospace); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

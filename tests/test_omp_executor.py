@@ -122,6 +122,36 @@ def test_routing_delegates_by_worker_and_cancels_owner():
     assert "Implement only this task" in router.prepare_prompt(task)
 
 
+def test_routing_falls_back_when_default_has_no_route():
+    """The 002036-class crash: developer-a=omp, developer-b=direct, and the
+    hard-coded default "opencode" had no route, so every run died in
+    RoutingExecutor.__init__ before any task started. The default now
+    falls back to the first route that actually exists."""
+    seen: list[str] = []
+
+    class Stub(DryRunExecutor):
+        def __init__(self, tag):
+            super().__init__(delay=0)
+            self.tag = tag
+
+        async def execute(self, task, workspace, model, worker_id, **kw):
+            seen.append(self.tag)
+            return await super().execute(task, workspace, model, worker_id, **kw)
+
+    a, b = Stub("A"), Stub("B")
+    router = RoutingExecutor({"omp": a, "direct": b},
+                             {"developer-a": "omp", "developer-b": "direct"},
+                             default="opencode")
+    assert router.default == "omp"
+    task = _task()
+    asyncio.run(router.execute(task, Path("."), "m", "developer-a"))
+    assert seen == ["A"]
+    asyncio.run(router.execute(task, Path("."), "m", "developer-zzz"))  # unknown -> default
+    assert seen == ["A", "A"]
+    with pytest.raises(ValueError, match="no executor routes"):
+        RoutingExecutor({}, {}, default="opencode")
+
+
 def test_registry_creates_omp_and_lists_availability(tmp_path):
     binary = _fake_omp(tmp_path)
     assert isinstance(create_executor("omp", binary=str(binary)), OmpExecutor)
