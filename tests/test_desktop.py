@@ -130,6 +130,49 @@ def test_status_line_wording():
     assert desktop._status_line(2, 0) == "待你处理 2"
     assert desktop._status_line(0, 3) == "运行中 3"
     assert desktop._status_line(2, 3) == "待你处理 2 · 运行中 3"
+    # v10.20: Manager-waiting projects join the line, with names — the
+    # status bar already calls them out while the menu hid them entirely.
+    assert desktop._status_line(0, 0, [("p1", "Demo")]) == "待 Manager 验收 1（Demo）"
+    assert desktop._status_line(1, 2, [("p1", "Demo"), ("p2", "Other")]) == (
+        "待你处理 1 · 待 Manager 验收 2（Demo、Other） · 运行中 2")
+    # More than three names: only the first two, with an ellipsis.
+    assert desktop._status_line(0, 0, [("p1", "A"), ("p2", "B"),
+                                       ("p3", "C"), ("p4", "D")]) == "待 Manager 验收 4（A、B…）"
+
+
+def test_status_todos_lists_waiting_projects_with_names(monkeypatch):
+    """Todo rows for the menu (v10.20): user-waiting projects and
+    Manager-waiting projects, with names. Filters mirror _status_counts
+    and the status bar — except Manager-waiting, where the status bar's
+    anyMgr check has no stale filter, so a stale NEEDS_MANAGER_CHECK
+    still shows (p5 below)."""
+    from ai_dev_team import board_service
+
+    def fake_overview(config_path, db_path, repo=None):
+        return {"projects": [
+            {"id": "p1", "name": "Alpha", "acceptance": {"status": "AWAITING_HUMAN", "stale": False}},
+            {"id": "p2", "name": "Beta", "acceptance": {"status": "GAPS", "stale": False}},
+            {"id": "p3", "name": "Gamma", "acceptance": {"status": "GAPS", "stale": True}},
+            {"id": "p4", "name": "Delta", "acceptance": {"status": "NEEDS_MANAGER_CHECK", "stale": False}},
+            {"id": "p5", "name": "Epsilon", "acceptance": {"status": "NEEDS_MANAGER_CHECK", "stale": True}},
+            {"id": "p6", "name": "Zeta", "acceptance": {"status": "APPROVED", "stale": False}},
+            {"id": "p7", "name": "Eta"},
+        ]}
+
+    monkeypatch.setattr(board_service, "overview", fake_overview)
+    assert desktop._status_todos("cfg.yaml", "app.db") == (
+        [("p1", "Alpha"), ("p2", "Beta")],
+        [("p4", "Delta"), ("p5", "Epsilon")])
+
+
+def test_status_todos_failure_reads_as_unavailable(monkeypatch):
+    from ai_dev_team import board_service
+
+    def boom(config_path, db_path, repo=None):
+        raise RuntimeError("db gone")
+
+    monkeypatch.setattr(board_service, "overview", boom)
+    assert desktop._status_todos("cfg.yaml", "app.db") is None
 
 
 def test_status_counts_use_status_bar_definitions(monkeypatch):
@@ -276,7 +319,7 @@ def test_open_window_handlers_survive_pywebview_dispatch(monkeypatch):
     installed = []
     monkeypatch.setattr(
         desktop, "_install_macos_status_item",
-        lambda w, provider: installed.append((w, provider)) or True)
+        lambda w, provider, todos=None: installed.append((w, provider, todos)) or True)
     monkeypatch.setitem(desktop._SHELL, "quitting", False)
 
     def provider():
@@ -286,7 +329,7 @@ def test_open_window_handlers_survive_pywebview_dispatch(monkeypatch):
     # before_show: title bar fusion and the status item install both run.
     assert window.events.before_show.fire() is False
     assert window.events.before_show.errors == []
-    assert installed == [(window, provider)]
+    assert installed == [(window, provider, None)]
     # closing: the veto handler receives the window and hides it.
     assert window.events.closing.fire() is True
     assert window.events.closing.errors == []

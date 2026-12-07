@@ -247,12 +247,48 @@ def _status_counts(config_path, db_path) -> tuple[int, int] | None:
         return None
 
 
-def _status_line(pending: int, running: int) -> str:
+def _status_todos(config_path, db_path) -> tuple[list, list] | None:
+    """Projects waiting on someone, for the menu's todo rows (v10.20):
+    ([(id, name)] waiting on the user, [(id, name)] waiting on Manager).
+    Same filters as _status_counts and the status bar: user-waiting is
+    AWAITING_HUMAN/GAPS and not stale; Manager-waiting is
+    NEEDS_MANAGER_CHECK (the status bar's anyMgr check has no stale
+    filter). None when the read fails."""
+    try:
+        from .board_service import overview
+
+        ov = overview(Path(config_path), Path(db_path) if db_path else None)
+        pending, manager = [], []
+        for proj in ov.get("projects") or []:
+            acc = proj.get("acceptance") or {}
+            pid = proj.get("id") or ""
+            name = proj.get("name") or pid
+            if acc.get("status") in _WAITING_ACCEPTANCE and not acc.get("stale"):
+                pending.append((pid, name))
+            elif acc.get("status") == "NEEDS_MANAGER_CHECK":
+                manager.append((pid, name))
+        return pending, manager
+    except Exception as exc:  # noqa: BLE001 - a broken read must not break the menu
+        print(f"status todos unavailable: {exc}", file=sys.stderr)
+        return None
+
+
+def _status_line(pending: int, running: int, manager_projects=()) -> str:
     """The menu's status line, phrased like the status bar: a count only
-    appears when it is non-zero, and both zero reads as idle."""
+    appears when it is non-zero, and both zero reads as idle.
+
+    Manager-waiting projects are listed too, with names — the status bar
+    already calls them out ("待 Manager 验收") while the menu used to
+    hide them entirely (v10.20). They never count toward the icon badge:
+    the badge is the pending count only, set in menuNeedsUpdate_."""
     parts = []
     if pending:
         parts.append(f"待你处理 {pending}")
+    names = [n for _, n in (manager_projects or [])]
+    if names:
+        shown = names if len(names) <= 3 else names[:2]
+        suffix = "…" if len(names) > 3 else ""
+        parts.append(f"待 Manager 验收 {len(names)}（{'、'.join(shown)}{suffix}）")
     if running:
         parts.append(f"运行中 {running}")
     return " · ".join(parts) if parts else "空闲"
@@ -328,6 +364,56 @@ def _status_target_class():
             except Exception:  # noqa: BLE001, S110
                 pass
 
+        def openIssues_(self, sender):
+            # A menu todo row: show the window on the issues queue, where
+            # both user-pending and Manager-waiting projects sit with
+            # their actions. showTab switches in place (no reload); if
+            # the page has not defined it yet, fall back to the ?view=
+            # deep link. The project id rides on the item for a future
+            # per-project focus; the queue itself is the destination.
+            try:
+                window = self._window
+                window.show()
+                window.evaluate_js(
+                    "(function(){"
+                    "if(typeof showTab==='function'){showTab('issues');return;}"
+                    "var u=new URL(location.href);"
+                    "u.searchParams.set('view','issues');"
+                    "location.href=u.toString();})()")
+            except Exception:  # noqa: BLE001, S110
+                pass
+
+        def _rebuild_todos(self, menu, todos):
+            # Todo rows live right under the status line and are rebuilt
+            # on every open (v10.20): the waiting set changes between
+            # opens, and stale rows would send the user to settled work.
+            # No todos at all means no rows — not an empty placeholder.
+            for item in getattr(self, "_todo_items", []):
+                try:
+                    menu.removeItem_(item)
+                except Exception:  # noqa: BLE001, S110
+                    pass
+            self._todo_items = []
+            if not todos:
+                return
+            pending, manager = todos
+            rows = ([("待验收 · " + name, pid) for pid, name in pending]
+                    + [("Manager 验收 · " + name, pid) for pid, name in manager])
+            try:
+                import AppKit
+            except Exception:  # noqa: BLE001
+                return
+            for i, (title, pid) in enumerate(rows):
+                try:
+                    item = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                        title, "openIssues:", "")
+                    item.setTarget_(self)
+                    item.setRepresentedObject_(pid)
+                    menu.insertItem_atIndex_(item, 1 + i)
+                    self._todo_items.append(item)
+                except Exception:  # noqa: BLE001, S110
+                    pass
+
         def menuNeedsUpdate_(self, menu):
             # The menu refreshes its numbers each time it opens (the
             # NSMenuDelegate hook) — no polling anywhere.
@@ -336,14 +422,21 @@ def _status_target_class():
             except Exception:  # noqa: BLE001
                 counts = None
             try:
+                todos = self._todos_provider() if self._todos_provider else None
+            except Exception:  # noqa: BLE001
+                todos = None
+            try:
                 if counts is None:
                     self._status_item.setTitle_("状态读取失败")
                     badge = ""
+                    mgr = ()
                 else:
                     pending, running = counts
-                    self._status_item.setTitle_(_status_line(pending, running))
+                    mgr = todos[1] if todos else ()
+                    self._status_item.setTitle_(_status_line(pending, running, mgr))
                     badge = f" {pending}" if pending else ""
                 self._button.setTitle_(badge)
+                self._rebuild_todos(menu, todos)
             except Exception:  # noqa: BLE001, S110
                 pass
 
@@ -351,14 +444,16 @@ def _status_target_class():
     return _StatusTarget
 
 
-def _install_macos_status_item(window, provider) -> bool:
+def _install_macos_status_item(window, provider, todos_provider=None) -> bool:
     """Create the menu bar status item; True when it is up.
 
     Called from before_show like the title bar fusion: the GUI thread,
     with NSApplication already running. provider() returns
-    (pending, running) or None. Any failure — no AppKit, no status bar,
-    an AppKit error — is logged in one line and the app runs without
-    the icon; it must never block startup.
+    (pending, running) or None; todos_provider() returns
+    (pending, manager) project lists or None (v10.20 todo rows — omit it
+    and the menu simply has no rows, as before). Any failure — no AppKit,
+    no status bar, an AppKit error — is logged in one line and the app
+    runs without the icon; it must never block startup.
     """
     try:
         import AppKit
@@ -366,6 +461,8 @@ def _install_macos_status_item(window, provider) -> bool:
         target = _status_target_class().alloc().init()
         target._window = window
         target._provider = provider
+        target._todos_provider = todos_provider
+        target._todo_items = []
 
         menu = AppKit.NSMenu.alloc().init()
         menu.setDelegate_(target)
@@ -402,7 +499,7 @@ def _install_macos_status_item(window, provider) -> bool:
         return False
 
 
-def _open_window(url: str, status_provider=None) -> bool:
+def _open_window(url: str, status_provider=None, todos_provider=None) -> bool:
     """Show the page in a native window; False when no webview backend works.
 
     The window is a normal titled window. On macOS its title bar is fused
@@ -434,7 +531,8 @@ def _open_window(url: str, status_provider=None) -> bool:
             if status_provider is not None:
                 window.events.closing += _veto_close
                 window.events.before_show += (
-                    lambda window: _install_macos_status_item(window, status_provider))
+                    lambda window: _install_macos_status_item(
+                        window, status_provider, todos_provider))
         webview.start()
         return True
     except Exception as exc:  # noqa: BLE001 - no GUI backend on this machine
@@ -514,7 +612,9 @@ def main(argv: list[str] | None = None) -> int:
 
     shown = False if (argv and argv[0] == "--browser") else _open_window(
         url, status_provider=lambda: _status_counts(settings.config_path,
-                                                    settings.database_path))
+                                                    settings.database_path),
+        todos_provider=lambda: _status_todos(settings.config_path,
+                                             settings.database_path))
     if not shown:
         import webbrowser
         print(f"{APP_NAME}: {url}\nCtrl+C to stop.", flush=True)

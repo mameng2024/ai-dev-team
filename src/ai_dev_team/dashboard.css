@@ -130,9 +130,42 @@ body.embed header h1, body.embed nav, body.embed .theme-select { display: none; 
 .embed-title { display: none; }
 body.embed .embed-title { display: block; font-size: var(--text-lg); font-weight: 700; }
 body.embed header { padding: 8px 16px; }
+/* v10.20: the calls table scrolls inside its card, so its header sticks
+   to the top of that scroll area. It cannot stick to the viewport: the
+   card's horizontal scroll (overflow-x:auto) makes the card itself the
+   sticky container, so a viewport top would never engage. */
+#pane-calls .table-card { max-height: 560px; overflow-y: auto; }
+#pane-calls thead th { position: sticky; top: 0; background: var(--card); z-index: 3; }
+#pane-calls thead th:first-child { z-index: 4; }
+/* Number columns (tokens / cost / duration): right-aligned, tabular
+   figures, body text size (v10.20). */
+#pane-calls th.num, #pane-calls td.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Model ids ellipsize instead of stretching the table (v10.20); hover
+   shows the full id (title set in renderCalls). */
+#pane-calls td.modelcol { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+/* Success reads as a quiet row: a small green dot + grey text instead of
+   a capsule; failures keep the red capsule (v10.20). */
+#pane-calls .call-ok { color: var(--mute); }
+#pane-calls .call-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
+/* Failed rows are clickable (row.onclick opens the call), but nothing
+   said so: a small hint on the preview cell (v10.20). */
+#pane-calls .call-view-hint { color: var(--mute); font-size: var(--text-sm); margin-left: 8px; }
+/* "Load more" sits under the table, centred on the visible width — not
+   in a colspan cell, where it centred on the whole (overflowing) table
+   and landed right of view (v10.20). */
+.calls-more { text-align: center; padding: 10px 0 4px; }
+/* Role icon in the calls table: the same small coloured icon the board
+   uses (app.js roleIcon), shrunk for the dense table rows (v10.20). */
+#pane-calls .role-ic { display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 5px; flex: none; vertical-align: -4px; margin-right: 6px; }
+#pane-calls .role-ic svg { width: 12px; height: 12px; stroke-width: 2.4; }
+#pane-calls .role-ic.manager { background: var(--role-manager-soft); color: var(--role-manager); }
+#pane-calls .role-ic.architect { background: var(--role-architect-soft); color: var(--role-architect); }
+#pane-calls .role-ic.developer { background: var(--role-developer-soft); color: var(--role-developer); }
+#pane-calls .role-ic.reviewer { background: var(--role-reviewer-soft); color: var(--role-reviewer); }
+
 tr.click { cursor: pointer; }
 
-.OK { background: var(--surface-3); color: var(--mute); }
 .INVALID, .TIMEOUT { background: var(--warn-soft); color: var(--warn); }
 .ERROR { background: var(--err-soft); color: var(--err); }
 .STALE { background: var(--surface-3); color: var(--mute); }

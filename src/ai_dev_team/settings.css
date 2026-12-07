@@ -9,10 +9,16 @@ header .path { color: var(--mute); font-size: var(--text-sm); }
 main { max-width: 1360px; margin: 0 auto; padding: 16px 20px 72px;
   display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 22px; align-items: start; }
 #sideNav { position: sticky; top: 66px; display: flex; flex-direction: column; gap: 2px; }
+/* Section nav is one step smaller than body text, and its selected state
+   is deliberately blue: blue marks the SECONDARY (section) nav, while the
+   app rail uses grey for the primary nav — two levels, two treatments. */
 #sideNav a { padding: 6px 10px; border-radius: 8px; color: var(--mute); text-decoration: none;
-  font-size: var(--text-base); white-space: nowrap; }
+  font-size: var(--text-sm); white-space: nowrap; }
 #sideNav a:hover { color: var(--ink); background: var(--surface-2); }
 #sideNav a.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+/* In the app shell the rail sits directly left of this nav: a thin rule
+   between the two keeps the levels apart. Standalone has no rail, so no rule. */
+body.embed #sideNav { border-left: 1px solid var(--line); padding-left: 12px; }
 @media (max-width: 900px) {
   main { grid-template-columns: 1fr; }
   /* The row nav sticks under the sticky header (53px) instead of
@@ -43,8 +49,14 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 14px; }
    agent cards line up across rows too, not just within a row (v10.9). */
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; grid-auto-rows: 1fr; }
 .grid > .card { margin-bottom: 0; }
-@media (max-width: 919px) { .grid { grid-template-columns: 1fr; } }
-@media (min-width: 920px) {
+/* Two columns only where two cards still fit comfortably (~420px each:
+   viewport minus nav 172px, gaps and padding). Below that the cards go
+   single-column instead of squeezing (v10.20: was 919px — at 950-1100px
+   the cards were 350-430px and every row fought for room). The nav stays
+   172px: the longest link ("厂商与 API Key") needs ~140px with padding,
+   so 120px would clip it. */
+@media (max-width: 1100px) { .grid { grid-template-columns: 1fr; } }
+@media (min-width: 1101px) {
   .grid > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 /* Agent cards: equal height within a row is a requirement, not a grid
@@ -53,6 +65,19 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 14px; }
    with less content simply leaves the slack at its bottom. */
 #agents { align-items: stretch; }
 #agents > .card, #agents > .adddev { align-self: stretch; }
+/* v10.20: cards are vertical flex, and the bottom action row ("依次测试
+   全部") pins itself to the bottom with margin-top:auto — cards in one
+   row share a height, so their action rows line up instead of floating
+   at different heights when the content above differs. Equal height
+   itself stays (see the grid rule above); only the slack moves. */
+#agents > .card { display: flex; flex-direction: column; }
+#agents > .card > .row:last-child { margin-top: auto; }
+/* v10.20: one label column per card, wide enough for the longest label
+   ("主模型（优先）", 6 chars). Measured 84px in headless Chromium: the
+   fallback font advances CJK glyphs at 14px even at 12px font-size, so
+   72px of arithmetic is not enough. 88px leaves a margin and still
+   covers the large-font mode (6 x 13px = 78px). */
+#agents .row > label { min-width: 88px; }
 
 .settings-pair { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; margin-top: 8px; }
 .settings-pair h2 { margin-top: 12px; }

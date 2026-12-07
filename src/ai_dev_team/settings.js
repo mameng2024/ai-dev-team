@@ -25,6 +25,53 @@ function el(tag, attrs={}, ...kids){ const e=document.createElement(tag);
   for (const k of kids.flat()) e.append(k?.nodeType ? k : document.createTextNode(k ?? "")); return e; }
 const ROLE_CN = AIDT.words.roleHint;
 function modelLabel(m){ const s=(m||"").replace(/^openrouter\//,""); return s.split("/").pop()||s; }
+
+// ---- executor wording follows the agent's current executor (v10.20) ----
+// The old subtitle hard-coded "(经 OpenCode)" for every Developer, and the
+// executor hint fell through to "由程序直接调用模型 API" for omp — which
+// is a CLI executor (executors/omp.py runs the oh-my-pi binary in the
+// task worktree), not a direct API call. Both texts are recomputed from
+// the executor on every render, so changing the dropdown updates them.
+function executorSuffix(name){
+  return {opencode:"（经 OpenCode）", omp:"（经 oh-my-pi）",
+          direct:"（直连）", llm:"（内置直连）"}[name||"llm"] || "";
+}
+function executorBlurb(name){
+  return {opencode:"通过 OpenCode CLI 在 worktree 里执行",
+          omp:"通过 oh-my-pi CLI 在 worktree 里执行",
+          direct:"一次调用交活、失败只回报错尾巴修复，适合规格明确的小任务",
+          llm:"由程序直接调用模型 API"}[name||"llm"]
+    || "由程序直接调用模型 API";
+}
+
+// Long model ids used to be cut silently by the text input: no ellipsis,
+// tail hidden, no way to tell the id was longer than the box. The input
+// now shows a middle-ellipsised display value that keeps the tail (the
+// distinctive part) when it is not being edited; the real id lives in
+// a.model and is restored on focus. Hover (title) always shows the full id.
+let _measureCtx = null;
+function middleEllipsis(text, maxW, font){
+  if(!text) return text;
+  _measureCtx = _measureCtx || document.createElement("canvas").getContext("2d");
+  _measureCtx.font = font;
+  if(_measureCtx.measureText(text).width <= maxW) return text;
+  const ell = "…";
+  const slash = text.lastIndexOf("/");
+  let head = slash > 0 ? text.slice(0, slash) : text;
+  const tail = slash > 0 ? text.slice(slash) : "";
+  while(head.length > 1 && _measureCtx.measureText(head + ell + tail).width > maxW)
+    head = head.slice(0, -1);
+  if(_measureCtx.measureText(head + ell + tail).width <= maxW) return head + ell + tail;
+  let t = tail;
+  while(t.length > 1 && _measureCtx.measureText(ell + t).width > maxW) t = t.slice(1);
+  return ell + t;
+}
+function applyModelDisplay(input, model){
+  if(!input || document.activeElement === input) return;
+  const style = getComputedStyle(input);
+  const pad = parseFloat(style.paddingLeft || 0) + parseFloat(style.paddingRight || 0);
+  input.value = middleEllipsis(model || "", Math.max(40, input.clientWidth - pad), style.font);
+}
 async function loadLive(){
   if(!isPageVisible()) return;
   const card=document.getElementById("liveCard"), box=document.getElementById("liveModels");
@@ -379,6 +426,10 @@ let openPicker=null;
 function closePicker(){ if(openPicker){ openPicker.remove(); openPicker=null; } }
 document.addEventListener("mousedown", e=>{ if(openPicker && !openPicker.contains(e.target) && !openPicker._input.contains(e.target)) closePicker(); });
 window.addEventListener("resize", closePicker);
+// A resize changes how much of a model id fits: re-ellipsise the display values.
+window.addEventListener("resize", ()=>{
+  document.querySelectorAll("#agents input.model").forEach(inp=>applyModelDisplay(inp, inp.title));
+});
 function positionPicker(box, input){
   const r=input.getBoundingClientRect();
   const maxW=Math.max(240, window.innerWidth-24);
@@ -509,11 +560,27 @@ function renderAgents(){
   const providers=Object.keys(cfg.providers||{});
   for (const [id,a] of Object.entries(cfg.agents||{})) {
     const out=el("div",{class:"result"});
-    const prov=el("select",{onchange:e=>{a.provider=e.target.value; changed();}},
+    // The provider dropdown only picks which list the picker shows (and the
+    // concurrency cap) — the call itself follows the model id's prefix
+    // (config.provider_of_model). When the two disagree the call silently
+    // uses the prefix's provider, so say so on the card (v10.20).
+    const provWarn=el("div",{class:"hint warn",role:"status"});
+    const syncProvWarn=()=>{
+      const prefix=(a.model||"").split("/")[0];
+      const mismatch=!!prefix && !!(cfg.providers||{})[prefix] && prefix!==a.provider;
+      provWarn.style.display=mismatch?"":"none";
+      if(mismatch) provWarn.textContent=
+        `⚠ 主模型前缀是 ${prefix}/：调用按前缀走 ${prefix}，厂商下拉只影响模型列表与并发上限。`;
+    };
+    const prov=el("select",{onchange:e=>{a.provider=e.target.value; changed(); syncProvWarn();}},
       providers.map(p=>{const o=el("option",{value:p},p); if(p===a.provider) o.selected=true; return o;}));
     const model=el("input",{class:"model",value:a.model,autocomplete:"off",placeholder:"点击选择或直接输入",
-      oninput:e=>{a.model=e.target.value.trim(); changed();}});
-    attachPicker(model, ()=>a.role, ()=>a.provider, v=>{a.model=v; changed();},
+      title:a.model||"",
+      oninput:e=>{a.model=e.target.value.trim(); e.target.title=a.model; changed(); syncProvWarn();},
+      onfocus:e=>{ e.target.value=a.model; },
+      onblur:e=>{ applyModelDisplay(e.target, a.model); }});
+    attachPicker(model, ()=>a.role, ()=>a.provider,
+      v=>{a.model=v; model.title=v; changed(); syncProvWarn();},
       p=>{a.provider=p; changed(); renderAgents();});
     const reas=el("select",{onchange:e=>{a.reasoning=e.target.value; changed();}},
       ["low","medium","high"].map(r=>{const o=el("option",{value:r},r); if(r===(a.reasoning||"medium")) o.selected=true; return o;}));
@@ -534,11 +601,16 @@ function renderAgents(){
         names.map(n=>{const t=((EXECS||[]).find(e=>e.name===n)||{}).title;
           const o=el("option",{value:n},n==="llm"?"内置（LiteLLM 直连）":(t||n)); if(n===(a.executor||"llm")) o.selected=true; return o;}));
       execRow=el("div",{class:"row"},el("label",{},"执行器"),sel,
-        el("span",{class:"hint"},a.executor==="opencode"?"通过 OpenCode CLI 在 worktree 里执行"
-          :a.executor==="direct"?"一次调用交活、失败只回报错尾巴修复，适合规格明确的小任务"
-          :"由程序直接调用模型 API"));
+        el("span",{class:"hint"},executorBlurb(a.executor)));
     }
     const cnRole=((AIDT.words.role||{})[a.role.toLowerCase()]||"").split(" ")[0];
+    // Subtitle and executor note follow the current executor (v10.20):
+    // the old text said "(经 OpenCode)" for every Developer even when the
+    // agent ran through omp or direct.
+    const execSuffix=a.role==="DEVELOPER"?executorSuffix(a.executor):"";
+    const execNote=a.role==="DEVELOPER"
+      ?(a.executor==="opencode"?"；模型通过 OpenCode --model 传入"
+        :a.executor==="omp"?"；模型原样传入 omp CLI":""):"";
     box.append(el("div",{class:"card",id:"ag-card-"+id},
       el("div",{class:"title"},el("b",{title:a.name || cnRole || id},a.name || cnRole || id),
         (a.name || cnRole) && (a.name || cnRole) !== id ? el("span",{class:"hint mono",title:id},id) : "",
@@ -547,17 +619,28 @@ function renderAgents(){
         el("span",{class:"badge "+a.role},a.role),
         ...(a.role==="DEVELOPER"?[el("span",{style:"flex:1"}),
           el("button",{class:"btn-sm danger",onclick:()=>removeDeveloper(id)},"删除")]:[])),
-      el("div",{class:"hint"},ROLE_CN[a.role]||"", a.executor==="opencode"?"；模型通过 OpenCode --model 传入":""),
-      el("div",{class:"row"},el("label",{},"厂商"),prov,el("label",{},"推理强度"),reas),
+      el("div",{class:"hint"},(ROLE_CN[a.role]||"")+execSuffix, execNote),
+      // v10.20: provider and reasoning each get their own row — sharing
+      // one flex-wrap row left the reasoning label stranded at the end
+      // of the line with its select dropped below on narrow cards.
+      el("div",{class:"row"},el("label",{},"厂商"),prov),
+      el("div",{class:"row"},el("label",{},"推理强度"),reas),
+      provWarn,
       ...(execRow?[execRow]:[]),
-      el("div",{class:"row"},el("label",{},"主模型（优先）"),model,
+      // v10.20: the model input takes a whole row; test / recommend sit
+      // on the next row, both plain buttons at one height.
+      el("div",{class:"row"},el("label",{},"主模型（优先）"),model),
+      el("div",{class:"row"},el("span",{style:"flex:1"}),
         el("button",{onclick:()=>testModel(a.model,a.reasoning,out)},"测试"),
-        el("button",{class:"textbtn",title:"从当前厂商里挑一个能力最强的模型",onclick:()=>applyRecommended(a,out)},"推荐")),
+        el("button",{title:"从当前厂商里挑一个能力最强的模型",onclick:()=>applyRecommended(a,out)},"推荐模型")),
       fbRow,
       el("div",{class:"row"},el("button",{onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out);}},"依次测试全部"),out)
     ));
+    syncProvWarn();
   }
   box.append(el("button",{class:"adddev",onclick:addDeveloper},"＋ 添加 Developer"));
+  // Long ids show middle-ellipsised until focused (see applyModelDisplay).
+  box.querySelectorAll("input.model").forEach(inp=>applyModelDisplay(inp, inp.title));
 }
 
 let EXECS=null;

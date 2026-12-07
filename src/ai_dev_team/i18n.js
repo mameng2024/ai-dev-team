@@ -25,7 +25,11 @@
     },
     roleHint: {
       MANAGER: "经理 · 拆需求/排优先级", ARCHITECT: "架构师 · 设计/拆任务",
-      DEVELOPER: "开发 · 写代码（经 OpenCode）", REVIEWER: "审核 · 独立审核，有否决权"
+      /* DEVELOPER stays executor-neutral here: the settings page appends
+         the executor ("经 OpenCode" / "经 oh-my-pi" / …) for the agent's
+         current executor (v10.20 — the old text hard-coded OpenCode even
+         when the agent ran through omp or direct). */
+      DEVELOPER: "开发 · 写代码", REVIEWER: "审核 · 独立审核，有否决权"
     },
     acceptance: {
       NO_PLAN: "还没有保存的规划", IN_PROGRESS: "任务还没全部完成",

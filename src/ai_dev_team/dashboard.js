@@ -396,6 +396,27 @@ for(const btn of document.querySelectorAll(".details-tabs button[data-dtab]")){
 }
 const ROLE={manager:AIDT.label("role","manager"),architect:AIDT.label("role","architect"),
   reviewer:AIDT.label("role","reviewer")};
+// Same role icons as the board (app.js roleIcon), for the calls table (v10.20).
+const ROLE_ICONS = {
+  manager: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V3"/><path d="M4 4c4-2 8 2 12 0v9c-4 2-8-2-12 0"/></svg>',
+  architect: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><path d="M11 7 5 21M13 7l6 14M8.6 14h6.8"/></svg>',
+  developer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg>',
+  reviewer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg>',
+};
+function roleIcon(role){
+  const s=document.createElement("span");
+  s.className="role-ic "+role;
+  s.innerHTML=ROLE_ICONS[role]||"";
+  return s;
+}
+// Calls record the worker id ("developer-a"), not the base role.
+function roleBase(role){
+  const r=(role||"").toLowerCase();
+  return r.startsWith("developer") ? "developer" : r;
+}
+// The project prefix ("aidt-demo:") repeats on every row; the task part
+// is what varies. Same rule the task table already uses (id.split(":").pop()).
+function shortTaskId(id){ return (id||"").split(":").pop() || "（规划/验收）"; }
 const KIND={llm:"",opencode:"OpenCode",direct:"直连"};
 const CALLST=AIDT.words.call;
 function secs(ms){ return ms==null?"":ms<1000?`${ms} ms`:`${(ms/1000).toFixed(1)} 秒`; }
@@ -403,30 +424,47 @@ let callsCache=[], callsLimit=30, callsKey="";
 function renderCalls(){
   const tb=document.getElementById("calls"); tb.innerHTML="";
   const calls=callsCache;
-  if(!calls.length) tb.append(el("tr",{},el("td",{colspan:8,class:"mute"},"暂无记录。规划、开发、审核、验收时每次调用模型都会记在这里。")));
+  if(!calls.length) tb.append(el("tr",{},el("td",{colspan:9,class:"mute"},"暂无记录。规划、开发、审核、验收时每次调用模型都会记在这里。")));
   for(const c of calls.slice(0, callsLimit)){
+    // 0 / 0 means the executor never reported usage (the store keeps 0 for
+    // unmetered), not that the call was free: show a dash, and keep the
+    // $0.0000 estimate off the row so totals are not read as complete.
+    const unmetered=(c.input_tokens||0)===0 && (c.output_tokens||0)===0;
+    const failed=c.status==="FAILED"||c.status==="ERROR";
+    // Success reads as a quiet row (small green dot + grey text), not a
+    // capsule; failures keep the red capsule (v10.20).
+    const statusCell = c.status==="OK"
+      ? el("span",{class:"call-ok"},el("span",{class:"call-dot"}),"成功")
+      : el("span",{class:"st "+c.status},CALLST[c.status]||c.status);
     const row=el("tr",{class:"click",title:"点击查看完整输入和输出"},
       el("td",{class:"mute",style:"white-space:nowrap"},ago(c.created_at)),
-      el("td",{},(ROLE[c.role]||c.role)+(KIND[c.kind]?` · ${KIND[c.kind]}`:"")),
-      el("td",{class:"mono mute"},c.model||""),
-      el("td",{class:"mono"},c.task_id||"（规划/验收）"),
-      el("td",{},el("span",{class:"st "+c.status},CALLST[c.status]||c.status)),
-      // 0 / 0 means the executor never reported usage (the store keeps 0 for
-      // unmetered), not that the call was free: show a dash, and keep the
-      // $0.0000 estimate off the row so totals are not read as complete.
-      el("td",{},(c.input_tokens||0)===0 && (c.output_tokens||0)===0
+      el("td",{},roleIcon(roleBase(c.role))," ",(ROLE[c.role]||c.role)+(KIND[c.kind]?` · ${KIND[c.kind]}`:"")),
+      el("td",{class:"mono mute modelcol",title:c.model||""},c.model||""),
+      el("td",{class:"mono",title:c.task_id||""},shortTaskId(c.task_id)),
+      el("td",{},statusCell),
+      el("td",{class:"num"},unmetered
         ? el("span",{title:"未计量：执行器没有上报这次调用的用量，金额估算不含这类调用"},"—")
-        : `${c.input_tokens} / ${c.output_tokens}`+((c.cache_read_tokens>0&&c.input_tokens>0)?`（缓存 ${Math.round(c.cache_read_tokens/c.input_tokens*100)}%）`:"")+(c.cost_usd!=null?` · $${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`:"")),
-      el("td",{class:"mute"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
-      el("td",{class:"mute outprev"},summarizeOutput(c.output_preview)));
+        : `${c.input_tokens} / ${c.output_tokens}`+((c.cache_read_tokens>0&&c.input_tokens>0)?`（缓存 ${Math.round(c.cache_read_tokens/c.input_tokens*100)}%）`:"")),
+      el("td",{class:"num"},(!unmetered && c.cost_usd!=null)
+        ? `$${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`
+        : el("span",{title:unmetered?"未计量：执行器没有上报这次调用的用量，金额估算不含这类调用":""},"—")),
+      el("td",{class:"num mute"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
+      el("td",{class:"mute outprev"},summarizeOutput(c.output_preview),
+        failed?el("span",{class:"call-view-hint"},"点击查看详情 ›"):""));
     row.onclick=()=>openCall(c.id); tb.append(row);
   }
-  if(calls.length > callsLimit){
-    // The log can hold hundreds of rows (API cap 500): render a page at a
-    // time so the task table above is not drowned by the usage log.
-    const more=el("button",{class:"btn btn-sm",onclick:()=>{ callsLimit += 30; renderCalls(); }},
-      `加载更多（还有 ${calls.length - callsLimit} 条）`);
-    tb.append(el("tr",{},el("td",{colspan:8,style:"text-align:center"},more)));
+  // "加载更多" lives under the table, not in a colspan cell: inside the
+  // table its centring follows the whole (overflowing) table width and
+  // lands right of the visible area (v10.20).
+  const moreBox=document.getElementById("callsMore");
+  if(moreBox){
+    moreBox.innerHTML="";
+    if(calls.length > callsLimit){
+      // The log can hold hundreds of rows (API cap 500): render a page at a
+      // time so the task table above is not drowned by the usage log.
+      moreBox.append(el("button",{class:"btn btn-sm",onclick:()=>{ callsLimit += 30; renderCalls(); }},
+        `加载更多（还有 ${calls.length - callsLimit} 条）`));
+    }
   }
 }
 async function loadCalls(p){
