@@ -72,6 +72,73 @@ def role_of(agent_id: str | None, kind: str | None, role_map: dict[str, str]) ->
     return None
 
 
+STAGE_LABELS = {
+    "manager": "经理",
+    "architect": "架构师",
+    "developer": "开发",
+    "reviewer": "审核",
+}
+
+
+def _short_task_id(task_id: str) -> str:
+    return task_id.split(":")[-1]
+
+
+def _blocked_tasks(conn: sqlite3.Connection, project_id: str | None,
+                   role_map: dict[str, str], dev_ids: set[str]) -> list[dict]:
+    """BLOCKED/FAILED tasks: reason + the stage they are stuck at.
+
+    Reason mirrors the issues page: an unmerged dependency wins over
+    last_error ("等依赖合并：T1"), otherwise last_error, otherwise the
+    status itself. The stage comes from the task's newest model call
+    (a Developer call is pinned to the exact agent id when it matches the
+    roster); with no call at all there is no stage — it is never guessed
+    from the reason text.
+    """
+    if project_id:
+        where, params = ("WHERE t.project_id=? AND t.status IN ('BLOCKED','FAILED')",
+                         (project_id,))
+    else:
+        where, params = ("WHERE t.status IN ('BLOCKED','FAILED')", ())
+    rows = [dict(r) for r in conn.execute(
+        f"""SELECT t.id, t.title, t.status, t.last_error,
+                   (SELECT group_concat(depends_on_task_id, ', ')
+                    FROM task_dependencies d WHERE d.task_id=t.id) AS depends_on
+            FROM tasks t {where} ORDER BY t.updated_at, t.created_at""", params)]
+    merged = {r[0] for r in conn.execute(
+        "SELECT DISTINCT task_id FROM artifacts WHERE artifact_type='MERGE'")}
+    existing = {r[0] for r in conn.execute("SELECT id FROM tasks")}
+    out: list[dict] = []
+    for row in rows:
+        deps = [d.strip() for d in (row["depends_on"] or "").split(",") if d.strip()]
+        unmet = [d for d in deps if d in existing and d not in merged]
+        if unmet:
+            out.append({"id": row["id"], "title": row["title"], "status": row["status"],
+                        "reason": "等依赖合并：" + ", ".join(_short_task_id(d) for d in unmet),
+                        "stage": "等依赖合并", "stage_role": None})
+            continue
+        call = conn.execute(
+            "SELECT role, kind FROM model_calls WHERE task_id=? ORDER BY id DESC LIMIT 1",
+            (row["id"],)).fetchone()
+        stage = stage_role = None
+        if call is not None:
+            role = role_of(call["role"], call["kind"], role_map)
+            if role is not None:
+                stage = STAGE_LABELS[role]
+                if role == "developer":
+                    raw = (call["role"] or "").lower()
+                    if raw in dev_ids:
+                        stage_role = raw
+                    elif len(dev_ids) == 1:
+                        stage_role = next(iter(dev_ids))
+                else:
+                    stage_role = role
+        out.append({"id": row["id"], "title": row["title"], "status": row["status"],
+                    "reason": row["last_error"] or row["status"],
+                    "stage": stage, "stage_role": stage_role})
+    return out
+
+
 def _acceptance_windows(events: list[dict]) -> list[tuple[str, str | None]]:
     """(start, end) created_at pairs of Manager acceptance runs; end None = running."""
     out: list[tuple[str, str | None]] = []
@@ -101,7 +168,8 @@ def empty_flow(note: str | None = None) -> dict:
                          "elapsed_s": None, "last_done": None,
                          "usage": None} for r in ROLES},
            "edges": [{"from": f, "to": t, "label": lbl, "active": False, "last_at": None,
-                      "age_s": None} for f, t, lbl in EDGES]}
+                      "age_s": None} for f, t, lbl in EDGES],
+           "blocked": []}
     out["roles"]["developer"].update(count=0, active=[])
     out["developers"] = []
     if note:
@@ -145,10 +213,13 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
     conn.row_factory = sqlite3.Row
     try:
         running, recent, events, usage_rows = _read(conn, project_id)
+        blocked = _blocked_tasks(conn, project_id, role_map,
+                                 {d["id"].lower() for d in devs_out})
     except sqlite3.OperationalError:  # database from before v0.7 (no call log yet)
         return out
     finally:
         conn.close()
+    out["blocked"] = blocked
 
     # Last model used per role (shown when idle).
     for c in reversed(recent):

@@ -77,6 +77,21 @@ async function fetchIssueTasks(pid){
   issueTasksCache.set(pid, {at: Date.now(), tasks});
   return tasks;
 }
+// Blocked/failed tasks plus tasks parked behind an unmerged dependency —
+// the same list the issues page shows. Shared with the "去查看" jump so
+// it can carry the first blocked task id to the flow page (BLOCKED/FAILED
+// come first, so the carried id is always one the flow strip shows).
+function blockedTasks(tasks){
+  const bad = tasks.filter(t => t.status === "BLOCKED" || t.status === "FAILED");
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  for(const t of tasks){
+    if(t.status === "COMPLETED" || bad.includes(t)) continue;
+    const unmet = (t.depends_on || "").split(",").map(x => x.trim()).filter(Boolean)
+      .filter(dep => { const dt = byId.get(dep); return dt && !dt.merge_sha; });
+    if(unmet.length) bad.push({...t, _depWait: unmet});
+  }
+  return bad;
+}
 function readiness(tasks){
   // (ok, text) lines + blockers, from board task rows (R3 checklist).
   const lines = [], blockers = [];
@@ -128,8 +143,13 @@ function renderIssues(){
   const box = $("issuesWrap"); if(!box) return;
   refreshProviderStatus();  // the queue's start/approve buttons follow vendor health too
   box.innerHTML = "";
-  const jump = pid => { if(pid !== current){ current = pid;
-      localStorage.setItem("aidt.project", pid); renderAll(true); syncBoardProject(); } showTab("run"); };
+  const jump = (pid, taskId) => { if(pid !== current){ current = pid;
+      localStorage.setItem("aidt.project", pid); renderAll(true); syncBoardProject(); }
+    // "去查看" carries the first blocked task id (v10.24): the flow page
+    // lands on that row instead of a bare diagram. Without one it behaves
+    // as before (project only).
+    if(taskId) pendingFlowTask = taskId;
+    showTab("run"); };
   const inScope = pid => issueScope === "all" || pid === current;
   const head = el("div",{class:"row issues-head"},
     el("h2",{class:"page-title"},"问题"),
@@ -215,21 +235,18 @@ function renderIssues(){
     sec2.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
       el("span",{class:"hint"}, `阻塞 ${c.BLOCKED || 0} · 失败 ${c.FAILED || 0}`),
       el("span",{style:"flex:1"}),
-      el("button",{class:"btn btn-sm",onclick:()=>jump(p.id)},"去查看")));
+      el("button",{class:"btn btn-sm",onclick: async ()=>{
+        const tasks = await fetchIssueTasks(p.id);
+        const bad = blockedTasks(tasks);
+        jump(p.id, bad.length ? bad[0].id : undefined);
+      }},"去查看")));
     if(p.id === current){
       const holder = el("div",{class:"queue-detail"});
       holder.append(el("div",{class:"hint"},"正在读取阻塞任务…"));
       sec2.append(holder);
       fetchIssueTasks(p.id).then(tasks => {
         holder.innerHTML = "";
-        const bad = tasks.filter(t => t.status === "BLOCKED" || t.status === "FAILED");
-        const byId = new Map(tasks.map(t => [t.id, t]));
-        for(const t of tasks){
-          if(t.status === "COMPLETED" || bad.includes(t)) continue;
-          const unmet = (t.depends_on || "").split(",").map(x => x.trim()).filter(Boolean)
-            .filter(dep => { const dt = byId.get(dep); return dt && !dt.merge_sha; });
-          if(unmet.length) bad.push({...t, _depWait: unmet});
-        }
+        const bad = blockedTasks(tasks);
         if(!bad.length){ holder.append(el("div",{class:"empty"},"没有具体的阻塞任务（计数可能来自已结束的运行）。")); return; }
         for(const t of bad)
           holder.append(el("div",{class:"row"},
@@ -1425,17 +1442,21 @@ function flashOnChange(box, key, state){
   setTimeout(()=>box.classList.remove(cls), 1700);
 }
 function renderAgents(d){
+  const blockedRoles = blockedStageRoles(d);
   for(const r of ["manager","architect","reviewer"]){
     const info = d.roles[r] || {}, box = $("ag-"+r);
     if(!box) continue;
     flashOnChange(box, r, info.thinking ? "run" : info.last_done ? "done" : "idle");
     box.classList.toggle("thinking", !!info.thinking);
-    box.classList.toggle("blocked", false);
+    // A task stuck at this role marks the card (v10.24): the red border
+    // comes from .agent.blocked, the capsule from .agent.blocked .state.
+    const isBlocked = blockedRoles.has(r);
+    box.classList.toggle("blocked", isBlocked);
     box.classList.toggle("done", !info.thinking && !!info.last_done);
     const waiting = !info.thinking && ((r === "manager" && !!draftState) ||
                                        (r === "reviewer" && acceptanceWaiting()));
     box.classList.toggle("waiting", waiting);
-    const state = info.thinking ? `工作中 ${flowSecs(info.elapsed_s)}` : waiting ? "等我处理" : "空闲";
+    const state = info.thinking ? `工作中 ${flowSecs(info.elapsed_s)}` : isBlocked ? "阻塞" : waiting ? "等我处理" : "空闲";
     const st = box.querySelector(".state");
     if(st.textContent !== state){ st.textContent = state; st.title = state; }
     const m = box.querySelector(".model");
@@ -1483,10 +1504,14 @@ function renderDevelopers(d){
       return box;
     }));
   }
+  const blockedRoles = blockedStageRoles(d);
   for(const dev of roster){
     const box = $("ag-"+dev.id); if(!box) continue;
     flashOnChange(box, dev.id, dev.thinking ? "run" : dev.last_done ? "done" : "idle");
     box.classList.toggle("thinking", !!dev.thinking);
+    // Same blocked marking as the role cards above (v10.24).
+    const devBlocked = blockedRoles.has(dev.id);
+    box.classList.toggle("blocked", devBlocked);
     box.classList.toggle("done", !dev.thinking && !!dev.last_done);
     const name = box.querySelector(".name");
     const nsig = (dev.name || "") + "|" + dev.id;
@@ -1495,7 +1520,7 @@ function renderDevelopers(d){
         ...(dev.name ? [el("small",{},"Developer"), el("span",{class:"devid"}, dev.id)] : []));
       name.title = dev.id; }
     const st = box.querySelector(".state");
-    const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}` : "空闲";
+    const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}` : devBlocked ? "阻塞" : "空闲";
     if(st.textContent !== state){ st.textContent = state; st.title = state; }
     const m = box.querySelector(".model");
     const mText = shortModel(dev.model || "");
@@ -1541,14 +1566,19 @@ function edgeGeom(fromId, toId, kind, flow, nextId){
     return {d:`M${x1},${a.b+2} Q${(x1+x2)/2},${y} ${x2},${z.b+2}`, lx:(x1+x2)/2, ly:y+2, anchor:"middle"};
   }
   if(kind === "return"){
-    if(wide){
-      const y = Math.max(a.b, z.b) + 42;
-      return {d:`M${a.cx},${a.b+2} L${a.cx},${y} L${z.cx},${y} L${z.cx},${z.b+2}`,
-              lx:(a.cx+z.cx)/2, ly:y+15, anchor:"middle"};
-    }
-    const midY = (a.t + z.b) / 2;
-    return {d:`M${a.cx},${a.t-pad} L${a.cx},${midY} L${z.cx},${midY} L${z.cx},${z.b+pad}`,
-            lx:z.cx+10, ly:midY+4, anchor:"start", hideNarrow:true};
+    // The return line must clear every card, not just its two endpoints:
+    // the Developer column stacks two cards, so the manager/reviewer
+    // bottoms sit above developer-b and the old +42 run cut straight
+    // through its card. The 2x2 layout the old non-wide branch was drawn
+    // for is gone (the four-column layout never reflows), so both branches
+    // route below the tallest column now; the +42 still fits the flow's
+    // 60px bottom padding, label included.
+    const cards = [...flow.querySelectorAll(".agent")];
+    const floorY = cards.length
+      ? Math.max(...cards.map(b => b.getBoundingClientRect().bottom - fr.top)) + 42
+      : Math.max(a.b, z.b) + 42;
+    return {d:`M${a.cx},${a.b+2} L${a.cx},${floorY} L${z.cx},${floorY} L${z.cx},${z.b+2}`,
+            lx:(a.cx+z.cx)/2, ly:floorY+15, anchor:"middle"};
   }
   if(Math.abs(a.cy - z.cy) < 24)
     return {d:`M${a.r+pad},${a.cy} L${z.l-pad},${z.cy}`, lx:(a.r+z.l)/2, ly:a.cy-8, anchor:"middle"};
@@ -1605,9 +1635,22 @@ function renderEdges(d){
   const anchors = ["ag-manager","ag-architect","ag-reviewer",
     ...[...flow.querySelectorAll(".agent")].map(b=>b.id)];
   const sig = JSON.stringify([d.edges.map(e=>[e.from,e.to,e.label,e.active,e.last_at]),
+    (d.blocked||[]).map(b=>[b.id, b.stage_role]),
     anchors.map(id=>{ const b=$(id); return b ? [b.offsetLeft,b.offsetTop,b.offsetWidth,b.offsetHeight] : 0; })]);
   if(sig === lastEdgeSig) return;
   lastEdgeSig = sig;
+  // Edges into or out of a blocked stage run red (v10.24): the strip says
+  // which task, the diagram shows where it is stuck. A Developer edge is
+  // drawn per card, so only the blocked Developer's own lines turn red
+  // (except the lines to the reviewer, which are red for every Developer
+  // when the reviewer is the blocked stage).
+  const blockedRoles = blockedStageRoles(d);
+  const edgeBlocked = (rk, dev) => {
+    const [from, to] = rk.split(">");
+    const a = from === "developer" && dev ? dev.id : from;
+    const b = to === "developer" && dev ? dev.id : to;
+    return blockedRoles.has(a) || blockedRoles.has(b);
+  };
   g.innerHTML = ""; defs.innerHTML = "";
   const NS = "http://www.w3.org/2000/svg";
   const mk = (tag, attrs) => { const e=document.createElementNS(NS, tag); for(const [k,v] of Object.entries(attrs)) e.setAttribute(k,v); return e; };
@@ -1628,18 +1671,19 @@ function renderEdges(d){
       let active = e.active;
       if(dev && e.to === "developer" && dev.thinking) active = true;
       const geo = edgeGeom(fid, tid, kind, flow, nextId); if(!geo) continue;
-      const color = active ? (EDGE_COLOR[rk]||"#2f5bea") : "var(--edge-idle)";
+      const isBlk = edgeBlocked(rk, dev);
+      const color = isBlk ? "var(--err)" : active ? (EDGE_COLOR[rk]||"#2f5bea") : "var(--edge-idle)";
       const mid = "arrow-"+fid+"-"+tid;
       const marker = mk("marker",{id:mid, viewBox:"0 0 10 10", refX:"6", refY:"5", markerWidth:"3.2", markerHeight:"3.2", orient:"auto-start-reverse"});
       marker.append(mk("path",{d:"M0,0 L10,5 L0,10 z", fill:color})); defs.append(marker);
-      const line = mk("path",{d:geo.d, class:"edge"+(active?" on":""), "marker-end":`url(#${mid})`, "data-edge":rk});
+      const line = mk("path",{d:geo.d, class:"edge"+(active?" on":"")+(isBlk?" blocked":""), "marker-end":`url(#${mid})`, "data-edge":rk});
       line.style.stroke = color;
       const title = mk("title",{}); title.textContent = `${e.label}${e.last_at?" · 上次 "+fmtMDHM(e.last_at):""}`; line.append(title);
       g.append(line);
       if(labelled) continue;
       if(geo.hideNarrow && flow.offsetWidth < 320) continue;
       labelled = true;
-      pendingLabels.push({geo, e, rk, line});
+      pendingLabels.push({geo, e, rk, line, blocked: isBlk});
     }
   }
   // Card boxes in flow coordinates, for label placement (pickLabelPoint).
@@ -1648,9 +1692,10 @@ function renderEdges(d){
     const r = b.getBoundingClientRect();
     return {l: r.left - fr.left, t: r.top - fr.top, r: r.right - fr.left, b: r.bottom - fr.top};
   });
-  for(const {geo, e, rk, line} of pendingLabels){
+  for(const {geo, e, rk, line, blocked: isBlk} of pendingLabels){
     const txt = mk("text",{"text-anchor":geo.anchor, class:"elabel"+(e.active?" on":"")});
-    if(e.active) txt.style.fill = EDGE_COLOR[rk]||"#2f5bea";
+    if(isBlk) txt.style.fill = "var(--err)";
+    else if(e.active) txt.style.fill = EDGE_COLOR[rk]||"#2f5bea";
     // Label text is just the handoff name now: the old "+ relAgo date"
     // suffix made labels wider than the inter-card gap, so even with the
     // backing plate they landed on card text. The time lives in the line's
@@ -1681,7 +1726,40 @@ function renderEdges(d){
     }
   }
 }
-function renderFlow(d){ if(!d) return; flowData = d; $("flowLoad")?.remove(); renderAgents(d); renderEdges(d); syncInspector(false); updateTopStat();
+// Stage roles with a blocked task, from the flow payload (v10.24): the
+// value is a role ("manager"/"architect"/"reviewer") or an exact Developer
+// agent id ("developer-a"); a dependency wait has no role (null).
+function blockedStageRoles(d){
+  return new Set(((d && d.blocked) || []).map(b => b.stage_role).filter(Boolean));
+}
+// Blocked-task strip above the diagram (v10.24). The header only ever
+// showed a count ("阻塞 1"); this is the list that says which task, why,
+// and at which stage — the stage also marks the role card (renderAgents /
+// renderEdges), so the diagram shows where it is stuck.
+function renderFlowBlocked(d){
+  const box = $("flowBlocked"); if(!box) return;
+  const list = (d && d.blocked) || [];
+  box.innerHTML = "";
+  if(!list.length){ box.hidden = true; return; }
+  box.hidden = false;
+  box.append(el("h4",{},`阻塞任务（${list.length}）`));
+  for(const t of list){
+    const shortId = (t.id || "").split(":").pop();
+    box.append(el("div",{class:"flow-blocked-row", "data-task": t.id},
+      el("span",{class:"tid"}, shortId),
+      el("span",{}, t.title || ""),
+      el("span",{class:"rsn", title: t.reason || ""}, t.reason || ""),
+      t.stage ? el("span",{class:"ov-chip blocked"}, "卡在：" + t.stage) : "",
+      el("span",{style:"flex:1"}),
+      el("button",{class:"btn btn-sm", onclick:()=>openTaskOnBoard(t.id)}, "在看板查看")));
+  }
+  if(pendingFlowTask){
+    const row = box.querySelector(`[data-task="${CSS.escape(pendingFlowTask)}"]`);
+    pendingFlowTask = null;
+    if(row){ row.scrollIntoView({behavior:"smooth", block:"nearest"}); row.classList.add("flash"); }
+  }
+}
+function renderFlow(d){ if(!d) return; flowData = d; $("flowLoad")?.remove(); renderAgents(d); renderFlowBlocked(d); renderEdges(d); syncInspector(false); updateTopStat();
   refreshProviderStatus();
   const fc=$("flowCost");
   if(fc){ const cst=d.cost;
@@ -1900,6 +1978,9 @@ setInterval(()=>{
 // four-role flow diagram (团队协作) and the ①…④ business controls stay untouched, and
 // 运行历史 stays a secondary entry: it reads /api/jobs, exactly like this card.
 let flowError = "", errorsState = {loaded:false, count:0, errs:0, warns:0, msg:""}, ovJobs = [], lastErrSig = "", lastErrRows = [];
+// Task id the issues page asked the flow page to land on (v10.24): applied
+// once by renderFlowBlocked when the strip renders, then cleared.
+let pendingFlowTask = null;
 const OV_ROLES = ["manager","architect","developer","reviewer"];
 function setPill(id, cls, text){
   const b = $(id); if(!b) return;

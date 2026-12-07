@@ -418,6 +418,20 @@ textarea { min-height: 96px; resize: vertical; }
 .flowedge-note { display: inline-flex; align-items: center; font-size: var(--text-xs); color: var(--mute); white-space: nowrap; }
 .flowedge-note i { display: inline-block; width: 16px; border-top: 3px dashed var(--accent); margin-right: 5px; }
 
+/* Blocked-task strip above the flow diagram (v10.24): the page used to
+   show only a "阻塞 1" count, with no way to see which task or where it
+   is stuck. Rows reuse the issues page's wording (reason, then the stage
+   pill); the stage pill reuses the .ov-chip.blocked red style. */
+.flowblocked { margin: 0 0 10px; border: 1px solid var(--err); border-radius: 10px;
+  background: var(--err-soft); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.flowblocked h4 { margin: 0; font-size: var(--text-sm); color: var(--err); }
+.flow-blocked-row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; border-radius: 6px; }
+.flow-blocked-row .tid { font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-weight: 600; }
+.flow-blocked-row .rsn { color: var(--mute); font-size: var(--text-xs); flex: 1; min-width: 120px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-blocked-row.flash { animation: flashBlocked 1.6s ease-out; }
+@keyframes flashBlocked { 0% { box-shadow: 0 0 0 2px var(--err); } 100% { box-shadow: 0 0 0 0 transparent; } }
+
 #flowCard { border-color: var(--line-strong); box-shadow: var(--shadow-md); }
 /* The four-column pipeline layout is the only layout: it never reflows into
    a 2x2 grid whose edges cross. Below its min-width the wrapper scrolls
@@ -523,6 +537,7 @@ textarea { min-height: 96px; resize: vertical; }
 
 .edge { fill: none; stroke: var(--line-strong); stroke-width: 1.5; stroke-linecap: round; transition: stroke .3s; }
 .edge[data-edge="reviewer>manager"] { stroke-width: 2.5; }
+.edge.blocked { stroke: var(--err); }
 .edge.on { stroke-dasharray: 10 8; animation: flowdash .6s linear infinite; }
 @keyframes flowdash { from { stroke-dashoffset: 18; } to { stroke-dashoffset: 0; } }
 .elabel { font-size: 12px; fill: var(--mute); paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }

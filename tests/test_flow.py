@@ -360,3 +360,73 @@ def test_manager_is_busy_for_the_whole_acceptance(repo):
     assert not f["roles"]["manager"]["thinking"]
     edges = {(e["from"], e["to"]): e for e in f["edges"]}
     assert not edges[("manager", "architect")]["active"]  # acceptance is not 规划
+
+
+ROSTER_AB = [{"id": "developer-a"}, {"id": "developer-b"}]
+
+
+def _block(repo, tid, status="BLOCKED", last_error=None):
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE tasks SET status=?, last_error=? WHERE id=?",
+                     (status, last_error, tid))
+
+
+def test_flow_blocked_lists_reason_and_stage(repo):
+    repo.create_tasks([
+        TaskSpec(id="p1:T0", project_id="p1", title="base", description="x",
+                 acceptance_criteria=["ok"]),
+        TaskSpec(id="p1:T1", project_id="p1", title="needs base", description="x",
+                 acceptance_criteria=["ok"], dependencies=["p1:T0"]),
+        TaskSpec(id="p1:T2", project_id="p1", title="review failed", description="x",
+                 acceptance_criteria=["ok"]),
+        TaskSpec(id="p1:T3", project_id="p1", title="dev failed", description="x",
+                 acceptance_criteria=["ok"]),
+        TaskSpec(id="p1:T4", project_id="p1", title="no call", description="x",
+                 acceptance_criteria=["ok"]),
+    ])
+    _block(repo, "p1:T1")
+    _block(repo, "p1:T2", last_error="boom: contract mismatch")
+    _block(repo, "p1:T3", status="FAILED", last_error="dev exploded")
+    _block(repo, "p1:T4")
+    repo.record_call(role="reviewer", kind="llm", model="m", status="ERROR",
+                     task_id="p1:T2", project_id="p1")
+    repo.record_call(role="developer-a", kind="opencode", model="m", status="ERROR",
+                     task_id="p1:T3", project_id="p1")
+    blocked = flow_state(repo.db.path, "p1", developers=ROSTER_AB)["blocked"]
+    by_id = {b["id"]: b for b in blocked}
+    assert set(by_id) == {"p1:T1", "p1:T2", "p1:T3", "p1:T4"}
+    # Unmerged dependency wins over last_error, and has no stage role.
+    assert by_id["p1:T1"]["reason"] == "等依赖合并：T0"
+    assert by_id["p1:T1"]["stage"] == "等依赖合并"
+    assert by_id["p1:T1"]["stage_role"] is None
+    # Stage comes from the newest model call for the task.
+    assert by_id["p1:T2"]["reason"] == "boom: contract mismatch"
+    assert by_id["p1:T2"]["stage"] == "审核"
+    assert by_id["p1:T2"]["stage_role"] == "reviewer"
+    # A Developer call is pinned to the exact agent id.
+    assert by_id["p1:T3"]["stage"] == "开发"
+    assert by_id["p1:T3"]["stage_role"] == "developer-a"
+    # No call at all: reason falls back to the status, no stage is guessed.
+    assert by_id["p1:T4"]["reason"] == "BLOCKED"
+    assert by_id["p1:T4"]["stage"] is None
+    assert by_id["p1:T4"]["stage_role"] is None
+
+
+def test_flow_blocked_merged_dependency_uses_last_error(repo):
+    repo.create_tasks([
+        TaskSpec(id="p1:T0", project_id="p1", title="base", description="x",
+                 acceptance_criteria=["ok"]),
+        TaskSpec(id="p1:T1", project_id="p1", title="needs base", description="x",
+                 acceptance_criteria=["ok"], dependencies=["p1:T0"]),
+    ])
+    repo.add_artifact("p1:T0", "MERGE", {}, commit_sha="abc")
+    _block(repo, "p1:T1", last_error="dep merged but still bad")
+    [b] = flow_state(repo.db.path, "p1", developers=ROSTER_AB)["blocked"]
+    assert b["id"] == "p1:T1"
+    assert b["reason"] == "dep merged but still bad"
+    assert b["stage"] is None
+
+
+def test_flow_blocked_empty_when_nothing_blocked(repo):
+    task(repo, "p1:T1")
+    assert flow_state(repo.db.path, "p1", developers=ROSTER_AB)["blocked"] == []
