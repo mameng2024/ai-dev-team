@@ -40,7 +40,7 @@ def _launch(p):
             pytest.skip(f"Chrome/Chromium unavailable: {exc}")
 
 
-def _server(base, *, completed, seed_error=False):
+def _server(base, *, completed, seed_error=False, blocked=False):
     """App server with a saved plan; the task is COMPLETED or still READY.
 
     No TEST_REPORT is ever stored, so a completed plan sits in
@@ -72,6 +72,9 @@ def _server(base, *, completed, seed_error=False):
     if completed:
         with repo.db.transaction() as conn:
             conn.execute("UPDATE tasks SET status='COMPLETED' WHERE id='p1:T1'")
+    if blocked:
+        with repo.db.transaction() as conn:
+            conn.execute("UPDATE tasks SET status='BLOCKED' WHERE id='p1:T1'")
     if seed_error:
         (base / "errors.jsonl").write_text(json.dumps({
             "ts": "2026-12-07T12:00:00Z", "level": "ERROR", "logger": "p1",
@@ -178,47 +181,11 @@ def test_code_block_strips_traceback_frames(tmp_path):
         srv.server_close()
 
 
-def test_err_code_tag_shows_chinese_name(tmp_path):
-    # Opus ①-3: the tag shows the Chinese short name in sans 12pt Medium,
-    # the raw enum code only as a tooltip; unknown codes fall back to raw.
-    srv, url, _ = _server(tmp_path / "errcode", completed=True)
-    try:
-        with sync_playwright() as p:
-            browser = _launch(p)
-            page = browser.new_page()
-            errors = []
-            page.on("pageerror", lambda exc: errors.append(str(exc)))
-            page.goto(f"{url}/?token={TOKEN}")
-            page.wait_for_selector("#detail .card")
-            got = page.evaluate(
-                "() => { const box = document.createElement('div');"
-                " box.append(errRow({ns:'job', code:'STALE_EVIDENCE', warn:false,"
-                "  proj:'p1', label:'证据过期', exitCode:null, detail:''}),"
-                "  errRow({ns:'job', code:'PROGRAMMING', warn:false, proj:'p1',"
-                "  label:'程序缺陷', exitCode:1, detail:''}),"
-                "  errRow({ns:'job', code:'JOB_FAIL', warn:false, proj:'p1',"
-                "  label:'失败', exitCode:1, detail:''}));"
-                " document.body.append(box);"
-                " return [...box.querySelectorAll('.err-code')].map(t => ({"
-                "  text: t.textContent, title: t.getAttribute('title'),"
-                "  font: getComputedStyle(t).fontFamily,"
-                "  size: getComputedStyle(t).fontSize,"
-                "  weight: getComputedStyle(t).fontWeight })); }")
-            assert got[0]["text"] == "验证证据过期", got[0]
-            assert got[0]["title"] == "STALE_EVIDENCE", got[0]
-            assert got[0]["size"] == "12px", got[0]
-            assert got[0]["weight"] == "500", got[0]
-            assert "monospace" not in got[0]["font"].lower(), got[0]["font"]
-            assert got[1]["text"] == "程序缺陷" and got[1]["title"] == "PROGRAMMING"
-            assert got[2]["text"] == "JOB_FAIL" and got[2]["title"] == "JOB_FAIL"
-            assert not errors
-            browser.close()
-    finally:
-        srv.shutdown()
-        srv.server_close()
 
 
-def test_status_bar_error_count_jumps_to_issues(tmp_path):
+def test_status_bar_error_count_jumps_to_error_card(tmp_path):
+    # v10.25: the issues page no longer carries the error list, so the
+    # status-bar error count lands on the run view's error card instead.
     srv, url, _ = _server(tmp_path / "err", completed=True, seed_error=True)
     try:
         with sync_playwright() as p:
@@ -236,14 +203,40 @@ def test_status_bar_error_count_jumps_to_issues(tmp_path):
                 timeout=20000)
             page.locator("#sbErr button").click()
             page.wait_for_function(
-                "document.getElementById('issuesView').classList.contains('on')")
-            # The status bar ("错误 1") is filled by loadOverview while the
-            # issues list is filled by loadErrors; the click can land between
-            # the two, so wait for the container first, then for the row.
-            page.wait_for_selector("#issuesErrors", timeout=30000)
+                "document.getElementById('runView').classList.contains('on')")
+            # The error card shows the summary; it must be visible once
+            # the jump lands on the run view.
+            page.wait_for_selector("#errCard:not([hidden])", timeout=30000)
+            assert "错误" in page.locator("#errCard").inner_text()
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_issues_sections_blocked_and_errors_removed(tmp_path):
+    # v10.25: the issues page keeps only the approval queue ("待你处理").
+    # The board shows the same blocked/failed and per-task error states,
+    # so the "阻塞 / 失败" and "最近错误与警告" sections are gone — even
+    # when the project has a blocked task and a recorded error.
+    srv, url, _ = _server(tmp_path / "trimmed", completed=False,
+                          seed_error=True, blocked=True)
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _open_issues(page, url)
             page.wait_for_function(
-                "document.querySelector('#issuesErrors').innerText.includes('boom')",
+                "document.getElementById('issuesWrap').innerText.includes('去查看阻塞')",
                 timeout=30000)
+            text = page.locator("#issuesWrap").inner_text()
+            assert "待你处理" in text
+            assert "阻塞 / 失败" not in text
+            assert "最近错误与警告" not in text
+            assert "boom" not in text
             assert not errors
             browser.close()
     finally:

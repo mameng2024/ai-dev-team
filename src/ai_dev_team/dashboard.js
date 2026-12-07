@@ -420,11 +420,15 @@ function shortTaskId(id){ return (id||"").split(":").pop() || "（规划/验收�
 const KIND={llm:"",opencode:"OpenCode",direct:"直连"};
 const CALLST=AIDT.words.call;
 function secs(ms){ return ms==null?"":ms<1000?`${ms} ms`:`${(ms/1000).toFixed(1)} 秒`; }
-let callsCache=[], callsLimit=30, callsKey="";
+let callsCache=[], callsLimit=30, callsKey="", callsFailed=false;
 function renderCalls(){
   const tb=document.getElementById("calls"); tb.innerHTML="";
   const calls=callsCache;
-  if(!calls.length) tb.append(el("tr",{},el("td",{colspan:9,class:"mute"},"暂无记录。规划、开发、审核、验收时每次调用模型都会记在这里。")));
+  // A failed load must not read as "no calls yet": the empty table used
+  // to show 暂无记录 for both, so a broken /api/calls looked identical
+  // to a project that never ran anything (v10.25).
+  if(!calls.length) tb.append(el("tr",{},el("td",{colspan:9,class:"mute"},
+    callsFailed ? "用量日志加载失败" : "暂无记录。规划、开发、审核、验收时每次调用模型都会记在这里。")));
   for(const c of calls.slice(0, callsLimit)){
     // 0 / 0 means the executor never reported usage (the store keeps 0 for
     // unmetered), not that the call was free: show a dash, and keep the
@@ -469,7 +473,11 @@ function renderCalls(){
 }
 async function loadCalls(p){
   const qs=new URLSearchParams(); if(p) qs.set("project",p); if(taskFilter) qs.set("task",taskFilter);
-  const r=await fetch("/api/calls?"+qs,{headers:{"X-Token":TOKEN}}); if(!r.ok) return;
+  let r;
+  try { r=await fetch("/api/calls?"+qs,{headers:{"X-Token":TOKEN}}); }
+  catch(e){ callsFailed=true; callsCache=[]; renderCalls(); return; }
+  if(!r.ok){ callsFailed=true; callsCache=[]; renderCalls(); return; }
+  callsFailed=false;
   const {calls}=await r.json();
   const key=(p||"")+"|"+taskFilter;
   if(key!==callsKey){ callsKey=key; callsLimit=30; }

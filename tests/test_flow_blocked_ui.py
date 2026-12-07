@@ -1,10 +1,10 @@
-"""Flow page blocked-task strip (v10.24).
+"""Flow page after v10.25: no blocked-task strip, jump lands on the card.
 
-The flow page used to show only a "阻塞 1" count, with no way to see which
-task is stuck or where; and the "通过验收" return line cut straight through
-the second Developer card. These tests seed BLOCKED tasks and check the
-strip, the card/edge marking, the jump from the issues page, and the
-return-line geometry — all as geometry/text assertions, never screenshots.
+v10.24 added a "阻塞任务" strip above the diagram; the user found the role
+cards already show where it is stuck (red badge, click for the reason), so
+v10.25 deletes the strip and the "去查看" jump lands on the blocked stage's
+card instead (scroll + one flash). The strip's data (flow payload `blocked`)
+stays: it still drives the card badges and the red edges.
 
 Same browser convention as tests/test_issues_ui.py: real Chromium if
 available, installed Chrome next, skip (not fail) when neither exists.
@@ -40,12 +40,16 @@ def _launch(p):
             pytest.skip(f"Chrome/Chromium unavailable: {exc}")
 
 
-def _server(base):
+def _server(base, *, variant="dep-first"):
     """App server with three BLOCKED tasks, one per blocked stage.
 
-    T1 waits on an unmerged dependency (T0); T2 was last touched by the
-    Reviewer; T3 by developer-a. Finished calls on every role keep the
-    cards at realistic (tall) heights, as in the reported screenshot.
+    dep-first (default): T1 waits on an unmerged dependency (T0) — no stage
+    role; T2 was last touched by the Reviewer; T3 by developer-a.
+    role-first: T1 was last touched by the Reviewer; T2 waits on T0; T3 by
+    developer-a. The issues page's "去查看阻塞" always carries the first
+    blocked task, so the two variants exercise both jump outcomes.
+    Finished calls on every role keep the cards at realistic (tall) heights,
+    as in the reported screenshot.
     """
     base.mkdir(parents=True, exist_ok=True)
     RING.rows.clear()
@@ -58,22 +62,43 @@ def _server(base):
     repo_path.mkdir(exist_ok=True)
     (repo_path / ".git").mkdir(exist_ok=True)
     repo.create_project("p1", "Demo", str(repo_path))
-    repo.create_tasks([
-        TaskSpec(id="p1:T0", project_id="p1", title="base", description="x",
-                 acceptance_criteria=["ok"]),
-        TaskSpec(id="p1:T1", project_id="p1",
-                 title="Implement percent(part, whole) in calc_demo.py",
-                 description="x", acceptance_criteria=["ok"], dependencies=["p1:T0"]),
-        TaskSpec(id="p1:T2", project_id="p1", title="review failed", description="x",
-                 acceptance_criteria=["ok"]),
-        TaskSpec(id="p1:T3", project_id="p1", title="dev failed", description="x",
-                 acceptance_criteria=["ok"]),
-    ])
+    if variant == "role-first":
+        specs = [
+            TaskSpec(id="p1:T0", project_id="p1", title="base", description="x",
+                     acceptance_criteria=["ok"]),
+            TaskSpec(id="p1:T1", project_id="p1", title="review failed", description="x",
+                     acceptance_criteria=["ok"]),
+            TaskSpec(id="p1:T2", project_id="p1",
+                     title="Implement percent(part, whole) in calc_demo.py",
+                     description="x", acceptance_criteria=["ok"], dependencies=["p1:T0"]),
+            TaskSpec(id="p1:T3", project_id="p1", title="dev failed", description="x",
+                     acceptance_criteria=["ok"]),
+        ]
+    else:
+        specs = [
+            TaskSpec(id="p1:T0", project_id="p1", title="base", description="x",
+                     acceptance_criteria=["ok"]),
+            TaskSpec(id="p1:T1", project_id="p1",
+                     title="Implement percent(part, whole) in calc_demo.py",
+                     description="x", acceptance_criteria=["ok"], dependencies=["p1:T0"]),
+            TaskSpec(id="p1:T2", project_id="p1", title="review failed", description="x",
+                     acceptance_criteria=["ok"]),
+            TaskSpec(id="p1:T3", project_id="p1", title="dev failed", description="x",
+                     acceptance_criteria=["ok"]),
+        ]
+    repo.create_tasks(specs)
+    first = "p1:T1" if variant == "role-first" else "p1:T2"
     with repo.db.transaction() as conn:
-        conn.execute("UPDATE tasks SET status='BLOCKED' WHERE id='p1:T1'")
-        conn.execute("UPDATE tasks SET status='BLOCKED',"
-                     " last_error='reviewer rejected: contract mismatch'"
-                     " WHERE id='p1:T2'")
+        if variant == "role-first":
+            conn.execute("UPDATE tasks SET status='BLOCKED',"
+                         " last_error='reviewer rejected: contract mismatch'"
+                         " WHERE id='p1:T1'")
+            conn.execute("UPDATE tasks SET status='BLOCKED' WHERE id='p1:T2'")
+        else:
+            conn.execute("UPDATE tasks SET status='BLOCKED' WHERE id='p1:T1'")
+            conn.execute("UPDATE tasks SET status='BLOCKED',"
+                         " last_error='reviewer rejected: contract mismatch'"
+                         " WHERE id='p1:T2'")
         conn.execute("UPDATE tasks SET status='BLOCKED', last_error='dev exploded'"
                      " WHERE id='p1:T3'")
     repo.record_call(role="manager", kind="llm", model="m", status="OK",
@@ -81,7 +106,7 @@ def _server(base):
     repo.record_call(role="architect", kind="llm", model="m", status="OK",
                      project_id="p1")
     repo.record_call(role="reviewer", kind="llm", model="m", status="ERROR",
-                     task_id="p1:T2", project_id="p1")
+                     task_id=first, project_id="p1")
     repo.record_call(role="developer-a", kind="opencode", model="m", status="ERROR",
                      task_id="p1:T3", project_id="p1")
     repo.record_call(role="developer-b", kind="opencode", model="m", status="OK",
@@ -90,7 +115,7 @@ def _server(base):
         summary="smoke", milestones=[{"name": "m", "goal": "g"}],
         completion_criteria=["ok"]).model_dump(), ["p1:T1", "p1:T2", "p1:T3"])
     # Without a run the dashboard returns no tasks, so the issues page's
-    # "去查看" would have nothing to carry to the flow page.
+    # "去查看阻塞" would have nothing to carry to the flow page.
     repo.start_run("run-1", "run", project_id="p1", label="seed")
     repo.add_run_tasks("run-1", ["p1:T1", "p1:T2", "p1:T3"])
     repo.finish_run("run-1", "succeeded", 0)
@@ -102,11 +127,13 @@ def _server(base):
 def _open_run(page, url):
     page.goto(f"{url}/?token={TOKEN}")
     page.wait_for_selector("#flow .agent")
-    page.wait_for_selector("#flowBlocked:not([hidden])")
+    # The blocked stage cards are marked on the first flow poll.
+    page.wait_for_selector("#flow .agent.blocked")
 
 
-def test_flow_blocked_strip_lists_reason_and_stage(tmp_path):
-    srv, url = _server(tmp_path / "strip")
+def test_flow_blocked_strip_is_gone(tmp_path):
+    """v10.25: the strip element is gone, but the stage cards are still marked."""
+    srv, url = _server(tmp_path / "gone")
     try:
         with sync_playwright() as p:
             browser = _launch(p)
@@ -114,17 +141,10 @@ def test_flow_blocked_strip_lists_reason_and_stage(tmp_path):
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             _open_run(page, url)
-            strip = page.locator("#flowBlocked")
-            text = strip.inner_text()
-            assert "T1" in text
-            assert "Implement percent(part, whole) in calc_demo.py" in text
-            assert "等依赖合并：T0" in text
-            assert "T2" in text
-            assert "reviewer rejected: contract mismatch" in text
-            assert "卡在：审核" in text
-            assert "T3" in text
-            assert "dev exploded" in text
-            assert "卡在：开发" in text
+            assert page.locator("#flowBlocked").count() == 0
+            assert "blocked" in (page.locator("#ag-reviewer").get_attribute("class") or "")
+            assert "blocked" in (page.locator("#ag-developer-a").get_attribute("class") or "")
+            assert "blocked" not in (page.locator("#ag-developer-b").get_attribute("class") or "")
             assert not errors
             browser.close()
     finally:
@@ -159,24 +179,77 @@ def test_flow_blocked_marks_stage_card_and_edge(tmp_path):
         srv.server_close()
 
 
-def test_flow_blocked_jump_from_issues_highlights_row(tmp_path):
-    srv, url = _server(tmp_path / "jump")
+def _open_issues(page, url):
+    page.goto(f"{url}/?token={TOKEN}")
+    page.wait_for_selector("#detail .card")
+    page.click("button[data-tab='issues']")
+    page.wait_for_selector("#issuesWrap .card")
+    page.wait_for_selector("#issuesWrap button:has-text('去查看阻塞')")
+
+
+def test_flow_blocked_jump_from_issues_highlights_stage_card(tmp_path):
+    srv, url = _server(tmp_path / "jump", variant="role-first")
     try:
         with sync_playwright() as p:
             browser = _launch(p)
             page = browser.new_page()
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
-            page.goto(f"{url}/?token={TOKEN}")
-            page.wait_for_selector("#detail .card")
-            page.click("button[data-tab='issues']")
-            page.wait_for_selector("#issuesWrap .card")
-            page.wait_for_selector("#issuesWrap button:has-text('去查看')")
-            page.locator("#issuesWrap button:has-text('去查看')").first.click()
-            # The jump carries the first blocked task (T1): its strip row
-            # flashes once the flow page renders it.
-            page.wait_for_selector("#flowBlocked [data-task='p1:T1'].flash")
+            _open_issues(page, url)
+            page.locator("#issuesWrap button:has-text('去查看阻塞')").first.click()
+            # The jump carries the first blocked task (T1, stuck at review):
+            # the Reviewer card flashes once the flow page renders it.
+            page.wait_for_selector("#ag-reviewer.flash-blocked")
             assert page.locator("#runView").is_visible()
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_flow_blocked_jump_dep_wait_highlights_no_card(tmp_path):
+    srv, url = _server(tmp_path / "jump-dep")
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _open_issues(page, url)
+            page.locator("#issuesWrap button:has-text('去查看阻塞')").first.click()
+            # The jump carries the first blocked task (T1, waiting on its
+            # dependency): there is no stage card, so nothing flashes —
+            # even after several poll cycles.
+            page.wait_for_function(
+                "document.getElementById('runView').classList.contains('on')")
+            page.wait_for_timeout(3000)
+            assert page.locator("#flow .agent.flash-blocked").count() == 0
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_flow_devcol_has_no_background(tmp_path):
+    """v10.25: the Developer column's shared grey background is gone."""
+    srv, url = _server(tmp_path / "devcol")
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _open_run(page, url)
+            style = page.evaluate("""() => {
+              const cs = getComputedStyle(document.getElementById("devCol"));
+              return {bg: cs.backgroundColor, img: cs.backgroundImage};
+            }""")
+            assert style["bg"] == "rgba(0, 0, 0, 0)", style
+            assert style["img"] == "none", style
+            # The column still stacks both Developer cards.
+            assert page.locator("#devCol .agent").count() == 2
             assert not errors
             browser.close()
     finally:

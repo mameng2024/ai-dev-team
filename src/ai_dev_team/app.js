@@ -77,10 +77,9 @@ async function fetchIssueTasks(pid){
   issueTasksCache.set(pid, {at: Date.now(), tasks});
   return tasks;
 }
-// Blocked/failed tasks plus tasks parked behind an unmerged dependency —
-// the same list the issues page shows. Shared with the "去查看" jump so
-// it can carry the first blocked task id to the flow page (BLOCKED/FAILED
-// come first, so the carried id is always one the flow strip shows).
+// Blocked/failed tasks plus tasks parked behind an unmerged dependency.
+// Shared with the issues page's "去查看阻塞" jump so it can carry the
+// first blocked task id to the flow page (BLOCKED/FAILED come first).
 function blockedTasks(tasks){
   const bad = tasks.filter(t => t.status === "BLOCKED" || t.status === "FAILED");
   const byId = new Map(tasks.map(t => [t.id, t]));
@@ -146,8 +145,8 @@ function renderIssues(){
   const jump = (pid, taskId) => { if(pid !== current){ current = pid;
       localStorage.setItem("aidt.project", pid); renderAll(true); syncBoardProject(); }
     // "去查看" carries the first blocked task id (v10.24): the flow page
-    // lands on that row instead of a bare diagram. Without one it behaves
-    // as before (project only).
+    // lands on that task's stage card (v10.25: the strip is gone).
+    // Without one it behaves as before (project only).
     if(taskId) pendingFlowTask = taskId;
     showTab("run"); };
   const inScope = pid => issueScope === "all" || pid === current;
@@ -159,6 +158,20 @@ function renderIssues(){
         onclick:()=>{ issueScope = "current"; localStorage.setItem("aidt.issueScope","current"); renderIssues(); }},"当前项目"),
       el("button",{class: issueScope === "all" ? "on" : "",
         onclick:()=>{ issueScope = "all"; localStorage.setItem("aidt.issueScope","all"); renderIssues(); }},"全部项目")));
+  // The "去查看" jump (v10.24) used to live in the blocked/failed section
+  // below; that section is gone (v10.25 — the board shows the same
+  // states), so the entry moves to the header. It carries the first
+  // blocked task of the first blocked project in scope.
+  const blockedP = (ov.projects || []).filter(p => { const c = p.counts || {};
+    return (c.BLOCKED || 0) + (c.FAILED || 0) > 0; }).filter(p => inScope(p.id));
+  if(blockedP.length){
+    const p0 = blockedP.find(p => p.id === current) || blockedP[0];
+    head.append(el("button",{class:"btn btn-sm",onclick: async ()=>{
+      const tasks = await fetchIssueTasks(p0.id);
+      const bad = blockedTasks(tasks);
+      jump(p0.id, bad.length ? bad[0].id : undefined);
+    }},"去查看阻塞"));
+  }
   box.append(head);
   // ---- approval queue ----
   const pendP = (ov.projects || []).filter(p => { const a = p.acceptance || {};
@@ -226,52 +239,6 @@ function renderIssues(){
   if(!qCount) sec1.append(el("span",{class:"hint"},"没有等你处理的事。"));
   if(otherN > 0) sec1.append(el("div",{class:"hint"},`另有 ${otherN} 个项目也在等你处理，切到「全部项目」查看。`));
   box.append(sec1);
-  // ---- blocked / failed ----
-  const blockedP = (ov.projects || []).filter(p => { const c = p.counts || {};
-    return (c.BLOCKED || 0) + (c.FAILED || 0) > 0; }).filter(p => inScope(p.id));
-  const sec2 = el("div",{class:"card"+(blockedP.length ? "" : " card-slim")},
-    el("h3",{},`阻塞 / 失败（${blockedP.length} 个项目）`));
-  if(blockedP.length) for(const p of blockedP){ const c = p.counts || {};
-    sec2.append(el("div",{class:"row"}, el("span",{}, p.name || p.id),
-      el("span",{class:"hint"}, `阻塞 ${c.BLOCKED || 0} · 失败 ${c.FAILED || 0}`),
-      el("span",{style:"flex:1"}),
-      el("button",{class:"btn btn-sm",onclick: async ()=>{
-        const tasks = await fetchIssueTasks(p.id);
-        const bad = blockedTasks(tasks);
-        jump(p.id, bad.length ? bad[0].id : undefined);
-      }},"去查看")));
-    if(p.id === current){
-      const holder = el("div",{class:"queue-detail"});
-      holder.append(el("div",{class:"hint"},"正在读取阻塞任务…"));
-      sec2.append(holder);
-      fetchIssueTasks(p.id).then(tasks => {
-        holder.innerHTML = "";
-        const bad = blockedTasks(tasks);
-        if(!bad.length){ holder.append(el("div",{class:"empty"},"没有具体的阻塞任务（计数可能来自已结束的运行）。")); return; }
-        for(const t of bad)
-          holder.append(el("div",{class:"row"},
-            el("span",{class:"mono"}, t.id.split(":").pop()),
-            el("span",{}, t.title || ""),
-            el("span",{class:"hint"}, t._depWait ? "等依赖合并：" + t._depWait.map(x=>x.split(":").pop()).join(", ")
-              : (t.last_error || t.status).slice(0, 90)),
-            el("span",{style:"flex:1"}),
-            el("button",{class:"btn btn-sm",onclick:()=>openTaskOnBoard(t.id)},"在看板查看")));
-      });
-    } }
-  else sec2.append(el("span",{class:"hint"},"没有阻塞或失败的项目。"));
-  box.append(sec2);
-  // ---- errors, scoped ----
-  const projKeys = new Set();
-  for(const p of ov.projects || []){ projKeys.add(p.id); if(p.name) projKeys.add(p.name); }
-  const curName = (ov.projects.find(p=>p.id===current) || {}).name;
-  const rows = lastErrRows.filter(r => issueScope === "all" || !r.proj
-    || r.proj === current || r.proj === curName || !projKeys.has(r.proj));
-  const sec3 = el("div",{class:"card"+(rows.length ? "" : " card-slim"),id:"issuesErrors"}, el("h3",{},"最近错误与警告"));
-  if(rows.length){ const list = el("div",{class:"col err-list err-list-full"});
-    renderErrGroups(rows, list, {openFirst: false});
-    sec3.append(list); }
-  else sec3.append(el("span",{class:"hint"},"目前没有错误或警告记录，有新的会显示在这里。"));
-  box.append(sec3);
 }
 document.addEventListener("keydown", e => {
   if((e.metaKey || e.ctrlKey) && e.key === ","){ e.preventDefault(); showTab("settings"); }
@@ -1076,32 +1043,6 @@ function codeBlock(text){
   });
   return box;
 }
-// Error-code taxonomy (errors.py): the tag shows the Chinese short name;
-// the raw code stays reachable as a tooltip. Unknown codes (JOB_FAIL, log
-// levels like ERROR) fall back to the raw code (Opus ①-3).
-const ERR_CODE_CN = {
-  TRANSIENT: "临时故障", CONFIG: "配置错误", ENVIRONMENT: "环境问题",
-  PROGRAMMING: "程序缺陷", STATE: "状态冲突", STALE_EVIDENCE: "验证证据过期",
-  CRASH: "未分类错误",
-};
-function errCodeTag(code){
-  return el("span",{class:"err-code", title: code}, ERR_CODE_CN[code] || code);
-}
-function errRow(r){
-  const det = r.detail ? el("details",{"data-det-key":"err:"+r.label}) : null;
-  if(det){
-    const sum = el("summary",{},"查看详情");
-    det.append(sum, codeBlock(r.detail));
-    det.addEventListener("toggle", ()=>{ sum.textContent = det.open ? "收起详情" : "查看详情"; });
-  }
-  return el("div",{class:"err-row"+(r.warn?" warn":"")},
-    el("div",{class:"err-row-head"},
-      errCodeTag(r.code),
-      r.proj ? el("span",{class:"err-proj"},r.proj) : ""),
-    el("div",{class:"err-msg"},r.label,
-      r.exitCode != null ? el("span",{class:"c-mute"}," · 退出码 " + r.exitCode) : ""),
-    det || "");
-}
 // Fingerprint for grouping repeated errors: namespace + code + the label with
 // volatile parts (paths, hex ids, numbers) stripped, so the same failure
 // recurring across runs/tasks collapses into one row. failed_jobs and log
@@ -1129,34 +1070,8 @@ function groupErrRows(rows){
   }
   return groups;
 }
-// Render grouped error rows into box: singletons as plain rows, repeats as
-// one aggregate row (normalized label + ×N + most recent occurrence) whose
-// details list every occurrence verbatim. The cap counts groups, not rows.
-// Shared by the run view's error card (loadErrors) and the issues page's
-// scoped error section (renderIssues) so both aggregate identically.
-function renderErrGroups(rows, box, {openFirst = true} = {}){
-  const groups = groupErrRows(rows);
-  groups.slice(0,20).forEach(([fp, rs], i)=>{
-    if(rs.length === 1){ box.append(errRow(rs[0])); return; }
-    const first = rs[0];
-    // The normalized label is only the grouping key; the headline shows the
-    // newest occurrence's original text so no "#路径" internals leak into UI.
-    const det=el("details",{class:"err-group err-agg"+(first.warn ? " warn" : ""),"data-det-key":"errfp:"+fp},
-      el("summary",{},
-        errCodeTag(first.code),
-        first.proj ? el("span",{class:"err-proj"}, first.proj) : "",
-        el("span",{class:"err-msg"}, first.label),
-        el("span",{class:"err-count"}, "×"+rs.length),
-        el("span",{class:"hint"}, "最近 " + (first.ts ? relAgo(first.ts) : "未知时间")
-          + (first.run ? " · 运行 " + first.run : ""))));
-    if(openFirst && i === 0) det.open = true;  // newest group starts expanded
-    rs.forEach(r=>det.append(errRow(r)));
-    box.append(det);
-  });
-  return groups;
-}
-// Plain-text form of a row's label for one-line summaries (the row itself
-// renders the exit code as a separate grey span — see errRow).
+// Plain-text form of a row's label for one-line summaries (the run view's
+// error card shows the label with its exit code appended).
 function errLabelText(r){
   return r.label + (r.exitCode != null ? " · 退出码 " + r.exitCode : "");
 }
@@ -1186,12 +1101,11 @@ async function loadErrors(){
   const groups = groupErrRows(rows);
   lastErrSig = groups.map(([fp, rs]) => fp + "×" + rs.length).join("|");
   const errDismissed = lastErrSig && localStorage.getItem("aidt.errDismissed") === lastErrSig;
-  lastErrRows = rows;
   $("errCard").hidden = !rows.length || !!errDismissed;
   $("errDismiss").onclick = () => { localStorage.setItem("aidt.errDismissed", lastErrSig); $("errCard").hidden = true; };
-  // Run view keeps only a one-line summary; the full grouped list lives on
-  // the issues page (renderIssues, fed by lastErrRows) so the same list is
-  // not rendered twice and the first screen stays free for starting work.
+  // Run view keeps only a one-line summary (v10.25: the issues page no
+  // longer carries the full grouped list; per-task errors live on the
+  // board's task rows). The first screen stays free for starting work.
   const box=$("errList");
   box.innerHTML="";
   const nErr = rows.filter(r => !r.warn).length, nWarn = rows.length - nErr;
@@ -1200,15 +1114,7 @@ async function loadErrors(){
   if(nWarn) parts.push(`${nWarn} 条警告`);
   box.append(el("div",{class:"err-summary"},
     el("span",{}, parts.join(" · ")),
-    rows[0] ? el("span",{class:"err-latest",title:errLabelText(rows[0])}, "最近一条：" + errLabelText(rows[0])) : "",
-    el("span",{style:"flex:1"}),
-    el("button",{class:"btn btn-sm primary",onclick:()=>showTab("issues")},"去问题页处理")));
-  // The issues page reads lastErrRows, but renderAll skips when only the
-  // errors changed (its key covers ov + running jobs). Without this, a
-  // click that lands after loadOverview filled the status bar but before
-  // the first loadErrors round leaves the issues page empty until some
-  // job or overview change happens to re-render it.
-  if($("issuesView")?.classList.contains("on")) renderIssues();
+    rows[0] ? el("span",{class:"err-latest",title:errLabelText(rows[0])}, "最近一条：" + errLabelText(rows[0])) : ""));
 }
 function dayLabel(ts){
   const d=new Date(ts*1000), now=new Date();
@@ -1732,34 +1638,25 @@ function renderEdges(d){
 function blockedStageRoles(d){
   return new Set(((d && d.blocked) || []).map(b => b.stage_role).filter(Boolean));
 }
-// Blocked-task strip above the diagram (v10.24). The header only ever
-// showed a count ("阻塞 1"); this is the list that says which task, why,
-// and at which stage — the stage also marks the role card (renderAgents /
-// renderEdges), so the diagram shows where it is stuck.
-function renderFlowBlocked(d){
-  const box = $("flowBlocked"); if(!box) return;
-  const list = (d && d.blocked) || [];
-  box.innerHTML = "";
-  if(!list.length){ box.hidden = true; return; }
-  box.hidden = false;
-  box.append(el("h4",{},`阻塞任务（${list.length}）`));
-  for(const t of list){
-    const shortId = (t.id || "").split(":").pop();
-    box.append(el("div",{class:"flow-blocked-row", "data-task": t.id},
-      el("span",{class:"tid"}, shortId),
-      el("span",{}, t.title || ""),
-      el("span",{class:"rsn", title: t.reason || ""}, t.reason || ""),
-      t.stage ? el("span",{class:"ov-chip blocked"}, "卡在：" + t.stage) : "",
-      el("span",{style:"flex:1"}),
-      el("button",{class:"btn btn-sm", onclick:()=>openTaskOnBoard(t.id)}, "在看板查看")));
-  }
-  if(pendingFlowTask){
-    const row = box.querySelector(`[data-task="${CSS.escape(pendingFlowTask)}"]`);
-    pendingFlowTask = null;
-    if(row){ row.scrollIntoView({behavior:"smooth", block:"nearest"}); row.classList.add("flash"); }
-  }
+// "去查看" (issues page) carries the first blocked task id (v10.24): the
+// flow page lands on that task's stage card (v10.25 — the strip above the
+// diagram is gone). A dependency wait has no stage card, so it only
+// switches tabs. Consumed once; pollFlow re-renders every 1.5s, so a
+// missed first render still lands within one cycle.
+function highlightPendingFlowCard(d){
+  if(!pendingFlowTask) return;
+  const taskId = pendingFlowTask;
+  pendingFlowTask = null;
+  const entry = ((d && d.blocked) || []).find(b => b.id === taskId);
+  const role = entry && entry.stage_role;
+  if(!role) return;
+  const card = $("ag-" + role);
+  if(!card) return;
+  card.scrollIntoView({behavior:"smooth", block:"nearest"});
+  card.classList.add("flash-blocked");
+  setTimeout(()=>card.classList.remove("flash-blocked"), 1700);
 }
-function renderFlow(d){ if(!d) return; flowData = d; $("flowLoad")?.remove(); renderAgents(d); renderFlowBlocked(d); renderEdges(d); syncInspector(false); updateTopStat();
+function renderFlow(d){ if(!d) return; flowData = d; $("flowLoad")?.remove(); renderAgents(d); highlightPendingFlowCard(d); renderEdges(d); syncInspector(false); updateTopStat();
   refreshProviderStatus();
   const fc=$("flowCost");
   if(fc){ const cst=d.cost;
@@ -1977,9 +1874,9 @@ setInterval(()=>{
 // counts, the four-role state, configuration problems and the latest run / error. The
 // four-role flow diagram (团队协作) and the ①…④ business controls stay untouched, and
 // 运行历史 stays a secondary entry: it reads /api/jobs, exactly like this card.
-let flowError = "", errorsState = {loaded:false, count:0, errs:0, warns:0, msg:""}, ovJobs = [], lastErrSig = "", lastErrRows = [];
+let flowError = "", errorsState = {loaded:false, count:0, errs:0, warns:0, msg:""}, ovJobs = [], lastErrSig = "";
 // Task id the issues page asked the flow page to land on (v10.24): applied
-// once by renderFlowBlocked when the strip renders, then cleared.
+// once by highlightPendingFlowCard when the flow renders, then cleared.
 let pendingFlowTask = null;
 const OV_ROLES = ["manager","architect","developer","reviewer"];
 function setPill(id, cls, text){
@@ -2039,8 +1936,10 @@ function updateStatusBar(){
     const nIss = pending.length + nBlk;  // badge = items waiting on the user, not the error count
     issBadge.hidden = !nIss; issBadge.textContent = nIss; }
   const errEl = $("sbErr");
-  const jumpToErrors = ()=>{ showTab("issues");
-    setTimeout(()=>document.querySelector("#issuesErrors")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); };
+  // v10.25: the issues page no longer carries the error list, so the
+  // status-bar error count lands on the run view's error card instead.
+  const jumpToErrors = ()=>{ showTab("run");
+    setTimeout(()=>document.querySelector("#errCard")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); };
   if(errorsState.loaded && (errorsState.errs || 0) > 0){ errEl.hidden = false;
     errEl.innerHTML = "";
     const b = el("button",{class:"btn btn-sm",title:"点此查看最近错误与警告",onclick:jumpToErrors});
