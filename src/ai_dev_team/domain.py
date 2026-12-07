@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -52,10 +53,53 @@ class TaskSpec(BaseModel):
     owned_files: list[str] = Field(default_factory=list)
     required_symbols: list[str] = Field(default_factory=list)
     contract_refs: list[str] = Field(default_factory=list)
+    # Read-only context: files owned by this task's (completed) dependencies,
+    # e.g. the implementation a test task covers. Shown to the Developer so a
+    # test writer can match the real return shape instead of guessing it; the
+    # contract still rejects any change to these files.
+    reference_files: list[str] = Field(default_factory=list)
     priority: int = 5
     max_retries: int = 3
     # Set by "retry with a different model": beats routing and the worker default.
     model_override: str | None = None
+
+
+GITIGNORE = ".gitignore"
+
+# Marker file a Developer writes at the worktree root to dispute the
+# contract itself (instead of writing code): its contents are the reason.
+# No task would own a file of this name, so its presence unambiguously
+# means "this task as specified cannot be done right".
+DISPUTE_FILENAME = "DISPUTE.md"
+
+
+def read_dispute(workspace: Path) -> str | None:
+    """The Developer's contract dispute for this worktree, if it raised one.
+
+    Returns the stripped reason, or None when there is no dispute file or it
+    is blank. A blank file is not a dispute: the Developer must say what
+    conflicts with what, or the task just runs normally.
+    """
+    try:
+        reason = (workspace / DISPUTE_FILENAME).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return reason or None
+
+
+def allowed_files(task: TaskSpec) -> list[str]:
+    """Files a Developer may change: owned files, or contract refs as fallback.
+
+    ``.gitignore`` is always included: a task that produces runtime data
+    (history files, caches) must be able to keep that data out of the repo,
+    and the Reviewer's Git preflight would otherwise flag the new file as
+    outside scope. It is repo hygiene, not business code, and the Reviewer
+    still reviews the diff.
+    """
+    files = list(task.owned_files) or list(task.contract_refs)
+    if files and GITIGNORE not in files:
+        files = files + [GITIGNORE]
+    return files
 
 
 class Claim(BaseModel):

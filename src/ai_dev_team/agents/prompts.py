@@ -34,7 +34,12 @@ Avoid overlapping file ownership where possible so two developers can work in pa
 Each task must be completable in one focused session, list repo-relative files it owns,
 and have testable acceptance criteria. Copy every explicit file path and symbol from the
 immutable contract exactly into `files` and the task description/criteria; never rename,
-relocate or merge them. When the project context lists functions that already exist, make
+relocate or merge them. When one task implements code and another tests it, state the
+observable contract in the test task's description: the return type and shape of every
+function the tests cover (for example `last(n)` returns a list of 4-tuples
+`(name, params, result, timestamp)`). Never leave the return shape for the test writer
+to guess; if the plan does not state it, state it in the task description instead of
+inventing a different shape. When the project context lists functions that already exist, make
 the task additive: preserve those functions and require only the missing ones; do not ask
 a task to reimplement an existing function. If the contract cannot be satisfied, reject the plan with a clear
 conflict instead of inventing a different layout. Dependencies reference other task keys only and
@@ -52,3 +57,20 @@ and test evidence. Never edit files. Return PASS, REWORK or BLOCKED with concret
 reproducible findings and file/line evidence. Do not approve based only on the worker's
 self-assessment. You never see the developer's own notes; judge only the evidence given.
 Be strict: when unsure whether a criterion is met, it is not met. Return JSON only."""
+
+# When the contract itself is broken, the Developer must dispute it instead
+# of writing code that satisfies a wrong spec. Shared by both Developer
+# prompts (direct and agent); each adds its own signalling format below it.
+# The grounds are deliberately narrow: a dispute is an appeal to a human,
+# not an escape from a hard task.
+DISPUTE_GROUNDS = """A dispute is ONLY for a broken contract, not for a hard task:
+- an acceptance criterion directly contradicts the read-only reference
+  implementation (name the criterion and the file/line);
+- the acceptance criteria contradict each other, or cannot be done as written;
+- the change needs a file that is not in your allowed files (and adding it to
+  .gitignore does not fix it);
+- a dependency's output is missing, or contradicts the contract.
+Never dispute because the task is hard, because tests fail, or because you are
+unsure — those go through normal rework. A dispute sends the task to a human
+for a decision and costs no retry; the reason is shown to the human, so a
+baseless dispute only blocks the task."""

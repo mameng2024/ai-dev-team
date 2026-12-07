@@ -15,6 +15,7 @@ commits stay as evidence.
 from __future__ import annotations
 
 import json
+import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -109,7 +110,47 @@ class AttemptManager:
                 "UPDATE task_attempts SET worktree_path=?, branch_name=? WHERE id=?",
                 (str(path), branch, attempt_id))
         self.repo.set_worktree(task_id, str(path), branch)
+        self._carry_forward(task_id, attempt_no, path)
         return self.get(attempt_id)
+
+    def _carry_forward(self, task_id: str, attempt_no: int, path: Path) -> None:
+        """Seed a retry's worktree with the previous attempt's owned files.
+
+        Retries used to start from a bare baseline, so the same underspecified
+        task description deterministically re-produced the same guess. The
+        previous attempt's versions of the task's own files are the starting
+        point now; the Developer edits them instead of rewriting from scratch.
+        Only the task's owned files are copied (never dependency files), and a
+        missing or cleaned-up previous worktree is skipped silently.
+        """
+        if attempt_no <= 1:
+            return
+        try:
+            task = self.repo.get_task(task_id)
+        except KeyError:
+            return
+        owned = json.loads(task.get("owned_files_json") or "[]")
+        if not owned:
+            return
+        with self.repo.db.connect() as conn:
+            row = conn.execute(
+                "SELECT worktree_path FROM task_attempts WHERE task_id=? AND attempt_no=?",
+                (task_id, attempt_no - 1)).fetchone()
+        if row is None or not row["worktree_path"]:
+            return
+        prev = Path(row["worktree_path"])
+        if not prev.is_dir():
+            return
+        for rel in owned:
+            src = prev / rel
+            if not src.is_file():
+                continue
+            dst = path / rel
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dst)
+            except OSError:
+                continue
 
     def begin(self, attempt: Attempt) -> Attempt:
         with self.repo.db.transaction() as conn:

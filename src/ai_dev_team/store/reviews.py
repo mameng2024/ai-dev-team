@@ -1,13 +1,38 @@
 """Reviews, merge records, artifacts, verification and rework bookkeeping."""
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import time
 import uuid
 
 from ..domain import Claim, ReviewResult, TaskSpec, TaskStatus
 
 S = TaskStatus
+
+_NODE_RE = re.compile(r"[\w./-]+\.py::[\w\[\]-]+")
+
+
+def failure_signature(fixes: list[str]) -> str:
+    """Stable fingerprint of a rework round's failures.
+
+    The same underlying failure (same failing tests, same preflight problem)
+    hashes the same across attempts, while attempt numbers, durations and
+    long output tails do not change it. Used to stop re-dispatching a task
+    that is stuck on an underspecified contract instead of on execution.
+    """
+    tokens: set[str] = set()
+    for f in fixes:
+        for node in _NODE_RE.findall(f or ""):
+            tokens.add(node)
+        head = (f or "").split("\n", 1)[0].strip()
+        head = re.sub(r"\[attempt \d+\]", "", head)
+        head = re.sub(r"\d+(\.\d+)?\s*s\b", "", head)
+        head = re.sub(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?", "", head)
+        if head:
+            tokens.add(head)
+    return hashlib.sha1("\n".join(sorted(tokens)).encode()).hexdigest()[:12]
 
 
 class ReviewStore:
@@ -199,10 +224,30 @@ class ReviewStore:
 
     def _requeue_rework(self, conn, tid: str, fixes: list[str],
                         source: str = "返工") -> TaskStatus:
-        row = conn.execute("SELECT retry_count, max_retries, rework_notes_json FROM tasks "
-                           "WHERE id=?", (tid,)).fetchone()
+        row = conn.execute("SELECT retry_count, max_retries, rework_notes_json, "
+                           "last_failure_signature FROM tasks WHERE id=?", (tid,)).fetchone()
+        sig = failure_signature(fixes)
+        first = (fixes[0].splitlines()[0] if fixes else "").strip()
+        if row["last_failure_signature"] and row["last_failure_signature"] == sig:
+            # Same failure twice in a row: the Developer is stuck on an
+            # underspecified contract, not on execution. Stop burning the
+            # retry budget; BLOCKED with a decision question the issues page
+            # surfaces (last_error), and MANAGER_REPLAN carries the cause.
+            self._transition(
+                conn, tid, S.BLOCKED, reason="同一失败重复出现，需裁决口径",
+                extra_sql=", last_error=?",
+                extra_params=((f"需裁决：同一失败连续出现两次（{source}），不要再派给 Developer 重试。"
+                              f"{first} 需 Manager 或人工裁定以哪边为准（改测试还是改实现、扩 owned files 还是改验收标准）。"),),
+            )
+            self._event(conn, "MANAGER_REPLAN", task_id=tid, cause="同一失败重复出现，需裁决口径")
+            return S.BLOCKED
         if row["retry_count"] >= row["max_retries"]:
-            self._transition(conn, tid, S.BLOCKED, reason="rework limit reached")
+            self._transition(
+                conn, tid, S.BLOCKED, reason="rework limit reached",
+                extra_sql=", last_error=?",
+                extra_params=((f"需裁决：返工次数已用完（{source}）。{first} "
+                              "需 Manager 或人工重新规划或手动处理，不要再自动重试。"),),
+            )
             self._event(conn, "MANAGER_REPLAN", task_id=tid, cause="rework limit reached")
             return S.BLOCKED
         attempt = row["retry_count"] + 1
@@ -210,8 +255,8 @@ class ReviewStore:
             f"[attempt {attempt}][{source}] {f}" for f in fixes]
         self._transition(
             conn, tid, S.READY, reason=f"rework {attempt}",
-            extra_sql=", retry_count=retry_count+1, rework_notes_json=?",
-            extra_params=(json.dumps(notes, ensure_ascii=False),),
+            extra_sql=", retry_count=retry_count+1, rework_notes_json=?, last_failure_signature=?",
+            extra_params=(json.dumps(notes, ensure_ascii=False), sig),
         )
         return S.READY
 
@@ -227,14 +272,27 @@ class ReviewStore:
         with self.db.connect() as conn:
             deps = [r[0] for r in conn.execute(
                 "SELECT depends_on_task_id FROM task_dependencies WHERE task_id=?", (task_id,))]
+            owned = json.loads(t["owned_files_json"] or "[]")
+            # Read-only context for the Developer: the implementation files
+            # this task's dependencies own (what a test task must match).
+            refs: list[str] = []
+            for dep in deps:
+                row = conn.execute(
+                    "SELECT owned_files_json FROM tasks WHERE id=?", (dep,)).fetchone()
+                if row is None:
+                    continue
+                for f in json.loads(row["owned_files_json"] or "[]"):
+                    if f not in owned and f not in refs:
+                        refs.append(f)
         return TaskSpec(
             id=t["id"], project_id=t["project_id"], title=t["title"],
             description=t["description"],
             acceptance_criteria=json.loads(t["acceptance_criteria_json"]),
             required_capabilities=json.loads(t["required_capabilities_json"]),
-            owned_files=json.loads(t["owned_files_json"] or "[]"),
+            owned_files=owned,
             required_symbols=json.loads(t["required_symbols_json"] or "[]"),
             contract_refs=json.loads(t["contract_refs_json"] or "[]"),
+            reference_files=refs,
             dependencies=deps, priority=t["priority"], max_retries=t["max_retries"])
 
     def rework_notes(self, task_id: str) -> list[str]:

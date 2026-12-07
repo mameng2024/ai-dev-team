@@ -25,10 +25,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..agents.prompts import DISPUTE_GROUNDS
 from ..contract_verifier import function_names
-from ..domain import ExecutionResult, TaskSpec
+from ..domain import DISPUTE_FILENAME, ExecutionResult, TaskSpec, allowed_files
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # colour codes from opencode
+
+REF_MAX_CHARS = 32_000  # per reference file: bigger files show signatures only
 
 
 def _descendants(pid: int) -> list[int]:
@@ -157,6 +160,46 @@ def parse_json_output(raw: str) -> tuple[str, int | None, int | None, list[str]]
     return text, in_tok, out_tok, errors
 
 
+def _reference_section(workspace: Path | None, files: list[str], owned: list[str]) -> str:
+    """Read-only context: files owned by this task's dependencies.
+
+    A test task covers code it does not own; without seeing the real return
+    shape it guesses one, and the guess becomes a failing test. These files
+    are shown so the Developer matches the implementation, never edits them.
+    """
+    refs = [f for f in (files or []) if f not in (owned or [])]
+    if workspace is None or not refs:
+        return ""
+    parts = []
+    for path in refs:
+        target = workspace / path
+        if not target.is_file():
+            continue
+        try:
+            content = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if len(content) > REF_MAX_CHARS:
+            if path.endswith(".py"):
+                names = function_names(content)
+                body = ("(too large to show whole: signatures only)\n" + "\n".join(names)) \
+                    if names else "(too large to show)"
+            else:
+                body = content[:REF_MAX_CHARS] + "\n...(truncated)"
+        else:
+            body = content
+        parts.append(f"--- {path} (read-only reference, DO NOT modify) ---\n{body}")
+    if not parts:
+        return ""
+    return (
+        "Read-only reference files (owned by this task's dependencies — the "
+        "implementation this task must match). Do NOT modify them; the contract "
+        "rejects any change to them. If a test expectation contradicts this code "
+        "and the acceptance criteria, correct the test to match the code.\n\n"
+        + "\n\n".join(parts) + "\n\n"
+    )
+
+
 def _existing_inventory(workspace: Path | None, files: list[str]) -> str:
     """List functions already in the task's files, so the developer preserves them."""
     if workspace is None:
@@ -189,8 +232,9 @@ def build_prompt(task: TaskSpec, rework_notes: list[str] | None,
         fixes = ("Required fixes from earlier attempts (tests, Reviewer or merge). The latest "
                  "attempt is last; all must be resolved:\n"
                  + "\n".join(f"- {n}" for n in rework_notes) + "\n\n")
-    owned = list(task.owned_files) or list(task.contract_refs)
+    owned = allowed_files(task)
     existing = _existing_inventory(workspace, owned)
+    ref = _reference_section(workspace, task.reference_files, owned)
     if owned:
         scope = (
             "Allowed files for this task (the contract rejects every other path):\n"
@@ -199,15 +243,20 @@ def build_prompt(task: TaskSpec, rework_notes: list[str] | None,
             "Update tests only when a test file is listed above; otherwise run the existing "
             "tests and leave new tests to the task that owns them.\n\n"
         )
-        tests_rule = "Never delete or weaken existing tests. "
+        tests_rule = ("Never delete or weaken existing tests — except correcting a test "
+                      "expectation that contradicts the accepted implementation and the "
+                      "acceptance criteria; that correction is a fix, not a weakening, "
+                      "and the rework note says so when it applies. ")
     else:
         scope = ""
         tests_rule = ("Add or update tests that prove each acceptance criterion; never delete "
-                      "or weaken existing tests. ")
+                      "or weaken existing tests — except correcting a test expectation that "
+                      "contradicts the accepted implementation and the acceptance criteria; "
+                      "that correction is a fix, not a weakening. ")
     return (
         "You are a software development worker. Implement only this task.\n"
         f"Task ID: {task.id}\nTitle: {task.title}\n\n{task.description}\n\n"
-        f"Acceptance criteria:\n{criteria}\n\n{fixes}{existing}{scope}"
+        f"Acceptance criteria:\n{criteria}\n\n{fixes}{existing}{ref}{scope}"
         "Before writing, inspect every allowed file that already exists and list which "
         "required symbols are already present. Do not rewrite those functions. "
         "You MUST use the edit/write tools to change the files in this workspace. "
@@ -228,6 +277,10 @@ def build_prompt(task: TaskSpec, rework_notes: list[str] | None,
         "This workspace has no separate virtualenv: run tests with the `python`/`pytest` "
         "already on PATH. Do NOT run `uv sync`, `uv run`, `pip install` or create a `.venv` "
         "here; that would rebuild a large environment inside this worktree and time out the task. "
+        f"If the contract itself is broken, do NOT write code. Write a file named "
+        f"{DISPUTE_FILENAME} at the workspace root holding one or two sentences (which "
+        "criterion conflicts with what, and what is needed), then stop.\n\n"
+        f"{DISPUTE_GROUNDS}\n\n"
         "End with a short summary of changed files, the exact commands you ran and their "
         "results, and remaining risks."
     )

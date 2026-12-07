@@ -14,6 +14,7 @@ from .baseline import Baseline, BaselineError
 from .contract import RequirementContract
 from .domain import TaskStatus
 from .failures import FailureType, classify_test_output
+from .gates import git_state
 from .gitdiff import collect_diff
 from .pretest import PreTestReport, PreTestValidator
 from .repository import TaskRepository
@@ -72,6 +73,16 @@ class ReviewPipeline:
                         source="基线校验")
                 return self.repo.fail_tests(task_id, pre.problems, source="前置校验",
                                             reason="pre-test validation failed")
+        # Snapshot the untracked files before the test gate runs: the
+        # acceptance commands themselves can create data files (e.g. a
+        # history JSON the CLI writes), and the Reviewer's Git preflight
+        # must not blame the Developer for the pipeline's own output.
+        # Stored as an artifact so a retried review (REVIEWING re-entry)
+        # can reuse the same baseline.
+        owned_before = self.repo.task_spec(task_id).owned_files
+        self.repo.add_artifact(task_id, "TEST_GATE_GIT_STATE", {
+            "untracked_before_test": sorted(
+                git_state(ws, owned_before)["untracked"])})
         report = self.tester.run_checks(
             ws, scope_files=self._scope_files(task_id),
             acceptance_criteria=self._acceptance_criteria(task_id))
@@ -152,7 +163,11 @@ class ReviewPipeline:
         attempt = (self.attempt_manager.latest(task_id)
                    if self.attempt_manager is not None else None)
         if attempt is not None:
-            git_check = self.reviewer.preflight_git(ws, task, attempt)
+            snap = self.repo.latest_artifact(task_id, "TEST_GATE_GIT_STATE") or {}
+            before = set((snap.get("metadata") or {}).get("untracked_before_test") or [])
+            now = set(git_state(ws, task.owned_files)["untracked"])
+            git_check = self.reviewer.preflight_git(
+                ws, task, attempt, pipeline_created=now - before)
             self.repo.add_artifact(task_id, "GIT_PREFLIGHT", git_check)
             if not git_check["passed"]:
                 log.info("%s: reviewer Git preflight failed -> rework", task_id)

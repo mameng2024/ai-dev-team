@@ -54,9 +54,14 @@ class GateReport:
                 "reasons": self.reasons()}
 
 
-def git_state(workspace: Path, owned_files: list[str] | tuple[str, ...] = ()
-              ) -> dict:
-    """Read-only worktree state: untracked files, conflicts and dirty tracked files."""
+def git_state(workspace: Path, owned_files: list[str] | tuple[str, ...] = (),
+              exclude: set[str] | None = None) -> dict:
+    """Read-only worktree state: untracked files, conflicts and dirty tracked files.
+
+    ``exclude`` are paths the pipeline itself created (e.g. a data file the
+    acceptance commands generate while running the tests): they stay listed
+    under ``untracked`` for information but do not count as ``outside_scope``.
+    """
     ws = Path(workspace)
     out = {"untracked": [], "outside_scope": [], "conflicts": [], "modified": [],
            "ok": True, "error": None}
@@ -72,6 +77,7 @@ def git_state(workspace: Path, owned_files: list[str] | tuple[str, ...] = ()
         out.update(ok=False, error=(raw.stderr or raw.stdout).strip()[:400])
         return out
     owned = set(owned_files or ())
+    excluded = set(exclude or ())
     for line in raw.stdout.splitlines():
         if len(line) < 4:
             continue
@@ -80,7 +86,7 @@ def git_state(workspace: Path, owned_files: list[str] | tuple[str, ...] = ()
             continue
         if code == "??":
             out["untracked"].append(path)
-            if owned and path not in owned:
+            if owned and path not in owned and path not in excluded:
                 out["outside_scope"].append(path)
         elif code.strip() in {"UU", "AA", "DD", "AU", "UA", "DU", "UD"}:
             out["conflicts"].append(path)

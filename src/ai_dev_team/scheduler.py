@@ -21,7 +21,7 @@ from pathlib import Path
 from .baseline import BaselineError
 from .contract import RequirementContract
 from .contract_verifier import is_verification_task, obsolete_reason
-from .domain import Claim, TaskSpec, TaskStatus
+from .domain import Claim, TaskSpec, TaskStatus, read_dispute
 from .errors import classify, describe, is_programming
 from .executors import CodeExecutor
 from .failures import (
@@ -279,7 +279,17 @@ class DurableScheduler:
                     failure = None if ok else classify_execution(
                         timed_out=result.timed_out, exit_code=result.exit_code,
                         stderr=result.stderr)
-                    if failure is FailureType.PERMANENT_PROVIDER:
+                    # A contract dispute outranks success and failure alike:
+                    # the Developer refused the task as specified, so it goes
+                    # straight to a human decision with its retry budget intact.
+                    dispute = read_dispute(workspace)
+                    if dispute is not None:
+                        log.info("%s: developer disputed the contract; blocking "
+                                 "for a decision", claim.task.id)
+                        status = self.repo.fail_execution_dispute(
+                            claim, reason=dispute, exit_code=result.exit_code,
+                            timed_out=result.timed_out)
+                    elif failure is FailureType.PERMANENT_PROVIDER:
                         # Checked before finish_execution, which would spend a retry on a
                         # provider that cannot recover without a human.
                         marker = permanent_provider_marker(result.stderr) or "provider"

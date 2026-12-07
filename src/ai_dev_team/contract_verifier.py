@@ -15,7 +15,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from .contract import RequirementContract
-from .domain import TaskSpec
+from .domain import TaskSpec, allowed_files
 from .tester import resolve_command, scrubbed_env, workspace_env
 
 _MODULE_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$")
@@ -528,8 +528,12 @@ class ContractVerifier:
                     diff_files: list[str] | None = None,
                     base_ref: str | None = None) -> ContractReport:
         checks: list[ContractCheck] = []
-        owned = list(task.owned_files) or list(task.contract_refs)
-        for path in owned:
+        # Path checks run only over the task's real files: .gitignore is in
+        # the allowed set (see allowed_files) but a repo without one is not
+        # a contract failure — the Developer only creates it when needed.
+        real_owned = list(task.owned_files) or list(task.contract_refs)
+        owned = allowed_files(task)
+        for path in real_owned:
             checks.append(self._path_check(workspace, path))
         for artifact in task.contract_refs or [f for f in owned if f in contract.artifacts]:
             names = contract.symbols.get(artifact, [])
@@ -548,7 +552,11 @@ class ContractVerifier:
             checks.append(ContractCheck(
                 name="changed-files-scope", kind="scope", passed=not extra,
                 detail=("outside owned files: " + ", ".join(extra) +
-                        "; delete them or add them to the task's owned files") if extra else "",
+                        "; fix it one of three ways: add the file to .gitignore, "
+                        "move the default write path out of the repo, or ask the "
+                        "Manager to add it to the task's owned files. Just deleting "
+                        "it does not work — the acceptance commands will create it "
+                        "again.") if extra else "",
             ))
         import_problems = contract_test_import_problems(workspace, contract)
         if import_problems:

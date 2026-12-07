@@ -35,6 +35,8 @@ MIGRATIONS_V2 = [
     ("reviews", "gate_json", "TEXT NOT NULL DEFAULT '{}'"),
     # v10: per-task model override set by "retry with a different model".
     ("tasks", "model_override", "TEXT"),
+    # v10.26: repeat-failure escalation — fingerprint of the last rework round.
+    ("tasks", "last_failure_signature", "TEXT"),
     # v11 (schema 10): prompt-cache split of model-call input tokens (P1).
     ("model_calls", "cache_read_tokens", "INTEGER"),
     ("model_calls", "cache_write_tokens", "INTEGER"),
@@ -88,6 +90,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     lease_pid INTEGER,
     rework_notes_json TEXT NOT NULL DEFAULT '[]',
     last_error TEXT,
+    last_failure_signature TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

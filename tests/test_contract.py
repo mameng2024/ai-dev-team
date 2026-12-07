@@ -195,7 +195,11 @@ def test_verifier_rejects_changes_outside_owned_files(tmp_path):
     assert not report.passed
     scope = next(c for c in report.checks if c.kind == "scope" and not c.passed)
     assert "extra.py" in scope.detail
-    assert "add them to the task's owned files" in scope.detail
+    # v10.26: the failure names the three remedies and warns that deleting
+    # the file alone never fixes it (the acceptance run recreates it).
+    assert "ask the Manager to add it to the task's owned files" in scope.detail
+    assert ".gitignore" in scope.detail
+    assert "does not work" in scope.detail
 
 
 def test_reviewer_sees_contract_and_cannot_pass_a_failed_check():

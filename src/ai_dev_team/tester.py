@@ -82,13 +82,29 @@ class TestReport(BaseModel):
         return "\n".join(lines)
 
     def failures(self) -> list[str]:
+        # The rework note used to carry only the last 15 lines, which cut the
+        # assertion diff a Developer needs to see which side is wrong. Take
+        # the FAILURES section itself (first 40 lines: the first failures'
+        # full diffs, including expected-vs-actual) instead of the tail, and
+        # fall back to the last 40 lines when there is no such section.
         out = []
         for c in self.commands:
             if c.exit_code != 0:
-                tail = c.output_tail.strip().splitlines()[-15:]
-                out.append(f"Test command `{shlex.join(c.command)}` failed "
-                           f"(exit {c.exit_code}{', timeout' if c.timed_out else ''}). "
-                           "Last output:\n" + "\n".join(tail))
+                lines = c.output_tail.strip().splitlines()
+                fail_start = next(
+                    (i for i, ln in enumerate(lines)
+                     if "FAILURES" in ln and "===" in ln), None)
+                body = (lines[fail_start:fail_start + 40]
+                        if fail_start is not None else lines[-40:])
+                text = (f"Test command `{shlex.join(c.command)}` failed "
+                        f"(exit {c.exit_code}{', timeout' if c.timed_out else ''}). "
+                        "Last output:\n" + "\n".join(body))
+                if any("AssertionError" in ln or ln.lstrip().startswith("assert ")
+                       for ln in lines):
+                    text += ("\n判断口径：如果失败是测试期望与实现返回值不一致，先对照验收标准："
+                             "验收标准有明确规定的以验收标准为准；否则以已合入的实现为准，修正测试；"
+                             "不要反过来改实现来迎合测试。")
+                out.append(text)
         if not self.commands and not self.passed:
             out.append(self.note or "no test command could be run")
         return out

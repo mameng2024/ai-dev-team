@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const L = (kind,key)=>AIDT.label(kind,key);
 const STATUS = AIDT.words.status, JOBST = AIDT.words.job;
 const finishedSeen = new Set();
-let ov = {projects:[], problems:[]}, current = localStorage.getItem("aidt.project") || "", jobId = null, since = 0, jobsCache = [];
+let ov = {projects:[], problems:[]}, current = localStorage.getItem("aidt.project") || "", jobId = null, since = 0, jobsCache = [], issuesGen = 0;
 
 function el(tag, attrs={}, ...kids){ const e=document.createElement(tag);
   for (const [k,v] of Object.entries(attrs)) { if(k==="class") e.className=v; else if(k.startsWith("on")) e[k]=v; else if(v!=null) e.setAttribute(k,v); }
@@ -173,6 +173,34 @@ function renderIssues(){
     }},"去查看阻塞"));
   }
   box.append(head);
+  // ---- needs-decision queue (v10.26) ----
+  // Tasks the pipeline escalated instead of re-dispatching (same failure
+  // twice, or rework budget spent) surface here, one line each, with the
+  // decision question the escalation wrote into last_error. This is NOT the
+  // old blocked/failed list (removed in v10.25): only escalations that need
+  // a human ruling appear, and the section stays hidden when there are none.
+  const decSec = el("div",{class:"card"}, el("h3",{},"需裁决"));
+  const decGen = ++issuesGen; // guard: renderIssues re-runs on poll
+  (async ()=>{
+    const rows = [];
+    for(const p of (ov.projects || []).filter(p => ((p.counts || {}).BLOCKED || 0) > 0 && inScope(p.id))){
+      const tasks = await fetchIssueTasks(p.id);
+      for(const t of tasks.filter(t => t.status === "BLOCKED" && (t.last_error || "").startsWith("需裁决")))
+        rows.push({p, t});
+    }
+    if(decGen !== issuesGen) return; // a newer render took over
+    if(!rows.length){ decSec.remove(); return; }
+    decSec.append(el("div",{class:"hint"},"同一失败重复出现或返工次数用完，系统已停止自动重试，等你裁定以哪边为准。"));
+    for(const {p, t} of rows){
+      decSec.append(el("div",{class:"row"},
+        el("span",{}, p.name || p.id),
+        el("span",{class:"hint"}, t.title || t.id),
+        el("span",{style:"flex:1"}),
+        el("button",{class:"btn btn-sm",onclick:()=>jump(p.id, t.id)},"去查看")));
+      decSec.append(el("div",{class:"hint",style:"color:var(--err)"}, t.last_error));
+    }
+  })();
+  box.append(decSec);
   // ---- approval queue ----
   const pendP = (ov.projects || []).filter(p => { const a = p.acceptance || {};
     return ((a.status === "AWAITING_HUMAN" || a.status === "GAPS") && !a.stale)
@@ -786,7 +814,7 @@ function slimAcceptance(p, acc){
   const line = el("div",{class:"mini"}, el("span",{}, ACC[acc.status] || acc.status),
     acc.stale ? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收") : "");
   if(acc.status === "IN_PROGRESS")
-    line.append(el("span",{class:"hint"}, `还有 ${(acc.pending || []).length} 个任务没完成`));
+    line.append(el("span",{}, `还有 ${(acc.pending || []).length} 个任务没完成`));
   card.append(line);
   if((acc.status === "AWAITING_HUMAN" || acc.status === "GAPS") && !acc.stale)
     card.append(el("div",{class:"row",style:"margin-top:8px"},
@@ -1574,6 +1602,10 @@ function renderEdges(d){
     let labelled = false;
     for(const [fid, tid, dev, nextId] of pairs){
       if(!$(fid) || !$(tid)) continue;
+      // While a Developer is running, its return line from the Reviewer
+      // reads as a fresh block on work already in progress, so the line
+      // is not drawn until that Developer goes idle again.
+      if(rk === "reviewer>developer" && dev && dev.thinking) continue;
       let active = e.active;
       if(dev && e.to === "developer" && dev.thinking) active = true;
       const geo = edgeGeom(fid, tid, kind, flow, nextId); if(!geo) continue;

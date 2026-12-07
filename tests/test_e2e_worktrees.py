@@ -265,7 +265,10 @@ def test_post_merge_regression_is_undone_and_reworked(env):
 
 
 # ----------------------------------------------------------------------------- P7
-def test_reviewer_disagreement_blocks_after_three_reworks(env, monkeypatch):
+def test_reviewer_disagreement_blocks_on_repeat_failure(env, monkeypatch):
+    # v10.26: the reviewer returns the SAME required fix every time, so the
+    # second identical rework escalates to BLOCKED instead of burning all
+    # three retries on the same disagreement (1 + 1 rework, then BLOCKED).
     repo = env["repo"]
     rework = env["tmp"] / "rework.json"
     rework.write_text(json.dumps({"verdict": "REWORK", "score": 40, "criteria_check": ["no"],
@@ -275,7 +278,8 @@ def test_reviewer_disagreement_blocks_after_three_reworks(env, monkeypatch):
     task(repo, "p1:T1")
     run_all(env, workers=1)
     assert repo.status_of("p1:T1") == S.BLOCKED
-    assert len([e for e in oc_log(env)]) == 4                    # 1 + 3 reworks
+    assert len([e for e in oc_log(env)]) == 2                    # 1 + 1 rework
+    assert repo.get_task("p1:T1")["last_error"].startswith("需裁决")
     assert any(e["event_type"] == "MANAGER_REPLAN" for e in repo.events("p1:T1"))
     assert_main_untouched(env)
 
@@ -407,3 +411,22 @@ def test_timeout_reaches_a_descendant_that_left_the_process_group(tmp_path):
         time.sleep(0.1)
     os.kill(child, signal.SIGKILL)
     raise AssertionError("the escaped descendant survived the timeout kill")
+
+
+# ----------------------------------------------------------------------------- P8
+def test_developer_dispute_blocks_for_a_decision(env, monkeypatch):
+    # v10.27: the agent writes DISPUTE.md instead of code; the scheduler
+    # blocks the task for a human decision without spending a retry.
+    repo = env["repo"]
+    plan(env, {"p1:T1": [{"files": {"DISPUTE.md": "验收标准第 2 条要求 last() 返回字符串列表，"
+                                                  "但 calc_demo.py 的 last() 返回 4 元组列表，"
+                                                  "两者冲突，无法同时满足。"}}]})
+    task(repo, "p1:T1")
+    run_all(env, workers=1)
+    assert repo.status_of("p1:T1") == S.BLOCKED
+    row = repo.get_task("p1:T1")
+    assert row["retry_count"] == 0
+    assert row["last_error"].startswith("需裁决：开发者异议：")
+    assert "last()" in row["last_error"]
+    assert any(e["event_type"] == "MANAGER_REPLAN" for e in repo.events("p1:T1"))
+    assert_main_untouched(env)

@@ -26,10 +26,11 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..domain import ExecutionResult, TaskSpec
+from ..agents.prompts import DISPUTE_GROUNDS
+from ..domain import DISPUTE_FILENAME, ExecutionResult, TaskSpec, allowed_files
 from ..llm import LLMError, _proxy_kwargs, usage_cache
 from ..tester import Tester
-from .opencode import _existing_inventory
+from .opencode import _existing_inventory, _reference_section
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,24 @@ FAILURE_TAIL_CHARS = 2_000       # test output tail in a repair prompt
 BLOCK_RE = re.compile(
     r"^=== FILE: (?P<path>.+?) ===\n(?P<body>.*?)^=== END FILE ===",
     re.MULTILINE | re.DOTALL)
+DISPUTE_MARKER = "=== DISPUTE ==="
+
+
+def parse_dispute(text: str) -> str | None:
+    """A reply that opens with === DISPUTE === is a contract dispute, not code.
+
+    Returns the reason, "" when the marker is there but the reason is empty,
+    None when there is no marker. The marker must lead the reply so a mere
+    mention of disputes in passing never triggers it.
+    """
+    stripped = (text or "").lstrip()
+    if not stripped.startswith(DISPUTE_MARKER):
+        return None
+    rest = stripped[len(DISPUTE_MARKER):]
+    # The reason ends where file blocks (if any) begin: a reply that carries
+    # both is still a dispute, and the blocks are not written.
+    cut = re.search(r"^=== (FILE|END FILE)", rest, re.MULTILINE)
+    return (rest[:cut.start()] if cut else rest).strip()
 
 SYSTEM = (
     "You are a software development worker. You receive one task and the current "
@@ -63,7 +82,7 @@ def _steering_from(prompt: str | None) -> str:
 
 def build_direct_prompt(task: TaskSpec, rework_notes: list[str] | None,
                         workspace: Path, steering: str = "") -> str:
-    owned = list(task.owned_files) or list(task.contract_refs)
+    owned = allowed_files(task)
     criteria = "\n".join(f"- {item}" for item in task.acceptance_criteria)
     parts = [
         "Implement only this task.",
@@ -80,6 +99,9 @@ def build_direct_prompt(task: TaskSpec, rework_notes: list[str] | None,
     existing = _existing_inventory(workspace, owned)
     if existing:
         parts.append(existing.rstrip())
+    ref = _reference_section(workspace, task.reference_files, owned)
+    if ref:
+        parts.append(ref.rstrip())
     parts.append("Files you may change (the contract rejects every other path):")
     for path in owned:
         target = workspace / path
@@ -104,7 +126,14 @@ def build_direct_prompt(task: TaskSpec, rework_notes: list[str] | None,
         "=== FILE: path/to/file.py ===\n<full file contents>\n=== END FILE ===\n"
         "Rules: change only the files listed above; do not rename or reformat "
         "existing functions unless the task requires it; never delete or weaken "
-        "existing tests; do not add commentary outside the blocks.")
+        "existing tests (except correcting a test expectation that contradicts "
+        "the accepted implementation and the acceptance criteria — that is a "
+        "fix, not a weakening); do not add commentary outside the blocks.")
+    parts.append(
+        "If the contract itself is broken, do NOT write code. Reply with ONLY "
+        "this block instead:\n"
+        "=== DISPUTE ===\n<one or two sentences: which criterion conflicts with "
+        "what, and what is needed>\n\n" + DISPUTE_GROUNDS)
     return "\n\n".join(parts)
 
 
@@ -216,7 +245,7 @@ class DirectExecutor:
         execution_id = str(uuid.uuid4())
         started = datetime.now(UTC)
         deadline = time.monotonic() + (timeout or self.timeout_seconds)
-        owned = list(task.owned_files) or list(task.contract_refs)
+        owned = allowed_files(task)
         totals = {"input_tokens": 0, "output_tokens": 0,
                   "cache_read_tokens": 0, "cache_write_tokens": 0}
         metered = False
@@ -271,7 +300,19 @@ class DirectExecutor:
                 except Exception as exc:  # noqa: BLE001 - accounting must not break a run
                     log.debug("direct usage sink failed for task %s: %s",
                               task.id, exc)
+            # A dispute outranks file blocks: the contract itself is broken,
+            # so no code is written and no repair round is spent on it. The
+            # scheduler sees DISPUTE.md and routes the task to a human.
+            dispute = parse_dispute(text)
+            if dispute:
+                (workspace / DISPUTE_FILENAME).write_text(dispute, encoding="utf-8")
+                self._trace(call_id, task, worker_id, model, "DISPUTE", user,
+                            text, usage, t0)
+                return finish(0, f"[direct] dispute raised: {dispute[:200]}")
             files, error = parse_file_blocks(text)
+            if error is not None and dispute == "":
+                error = ("dispute block without a reason: say which contract line "
+                         "conflicts with what, or reply with ONLY the file blocks")
             if error is None:
                 outside = [p for p in files if p not in owned]
                 if outside:

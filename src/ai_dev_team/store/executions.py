@@ -63,15 +63,28 @@ class ExecutionStore:
             conn.execute("UPDATE agents SET status='BUSY' WHERE id=?", (worker_id,))
             deps = [r[0] for r in conn.execute(
                 "SELECT depends_on_task_id FROM task_dependencies WHERE task_id=?", (row["id"],))]
+            owned = json.loads(row["owned_files_json"] or "[]")
+            # Read-only context for the Developer: the implementation files
+            # this task's dependencies own (what a test task must match).
+            refs: list[str] = []
+            for dep in deps:
+                dep_row = conn.execute(
+                    "SELECT owned_files_json FROM tasks WHERE id=?", (dep,)).fetchone()
+                if dep_row is None:
+                    continue
+                for f in json.loads(dep_row["owned_files_json"] or "[]"):
+                    if f not in owned and f not in refs:
+                        refs.append(f)
             task = TaskSpec(
                 id=row["id"], project_id=row["project_id"], title=row["title"],
                 description=row["description"],
                 acceptance_criteria=json.loads(row["acceptance_criteria_json"]),
                 required_capabilities=json.loads(row["required_capabilities_json"]),
                 dependencies=deps, priority=row["priority"], max_retries=row["max_retries"],
-                owned_files=json.loads(row["owned_files_json"] or "[]"),
+                owned_files=owned,
                 required_symbols=json.loads(row["required_symbols_json"] or "[]"),
                 contract_refs=json.loads(row["contract_refs_json"] or "[]"),
+                reference_files=refs,
                 model_override=(row["model_override"]
                                 if "model_override" in row.keys() else None),  # noqa: SIM118 - Row `in` tests values, not keys
             )
@@ -200,6 +213,35 @@ class ExecutionStore:
                              reason="permanent provider error")
             self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id,
                         cause="permanent provider error", error=error)
+            return S.BLOCKED
+
+    def fail_execution_dispute(self, claim: Claim, *, reason: str,
+                               exit_code: int = 0, timed_out: bool = False) -> TaskStatus:
+        """Close an execution whose Developer disputes the contract itself.
+
+        A dispute means the task as specified cannot be done right (criteria
+        contradict the reference implementation, a needed file is outside the
+        allowed files, ...). It is not an execution failure: the retry budget is
+        untouched and the task leaves the queue for a human decision, with the
+        reason in ``last_error`` so the issues page surfaces it under 需裁决.
+        """
+        reason = (reason or "").strip()[:1000] or "contract disputed without a reason"
+        error = f"需裁决：开发者异议：{reason}"
+        with self.db.transaction() as conn:
+            self._check_owner(conn, claim)
+            conn.execute(
+                """UPDATE executions SET finished_at=datetime('now'), exit_code=?,
+                   timed_out=?, status='FAILED' WHERE id=?""",
+                (exit_code, int(timed_out), claim.execution_id))
+            conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
+            self._transition(
+                conn, claim.task.id, S.FAILED, expected=S.RUNNING, reason=error,
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "last_error=?",
+                extra_params=(error,))
+            self._transition(conn, claim.task.id, S.BLOCKED, reason="developer dispute")
+            self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id,
+                        cause="developer dispute", error=error)
             return S.BLOCKED
 
     def _check_owner(self, conn, claim: Claim) -> None:
