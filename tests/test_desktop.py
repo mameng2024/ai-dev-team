@@ -403,3 +403,63 @@ def test_status_target_factory_returns_a_class_not_itself(monkeypatch):
     # And it instantiates the way _install_macos_status_item drives it.
     target = cls.alloc().init()
     assert isinstance(target, cls)
+
+
+def test_menu_todo_click_navigates_off_the_calling_thread(monkeypatch):
+    """v10.20 hotfix regression: clicking a menu todo row ("待验收" /
+    "Manager 验收") froze the whole app solid. Root cause, verified
+    against the pywebview 6.2.1 sdist (webview/platforms/cocoa.py):
+    its cocoa evaluate_js blocks the caller on a semaphore released
+    only by the WKWebView completion handler, which runs on the main
+    thread — and AppKit delivers menu actions on the main thread, so
+    the semaphore could never release. openIssues_ called it inline.
+    The fix runs the navigation on a daemon worker thread; this test
+    pins that with a blocking fake evaluate_js (1s, standing in for
+    the real semaphore wait): the handler must return in well under
+    that, and the navigation must still happen, on another thread."""
+    import sys
+    import threading
+    import time
+    import types
+
+    class FakeNSObject:
+        @classmethod
+        def alloc(cls):
+            return object.__new__(cls)
+
+        def init(self):
+            return self
+
+    fake_foundation = types.ModuleType("Foundation")
+    fake_foundation.NSObject = FakeNSObject
+    monkeypatch.setitem(sys.modules, "Foundation", fake_foundation)
+    monkeypatch.setattr(desktop, "_status_target_cls_cache", None)
+
+    calls = []
+    done = threading.Event()
+
+    class FakeWindow:
+        def show(self):
+            calls.append(("show", threading.current_thread()))
+
+        def evaluate_js(self, script):
+            calls.append(("evaluate_js", threading.current_thread()))
+            assert "showTab('issues')" in script
+            time.sleep(1.0)
+            done.set()
+
+    cls = desktop._status_target_class()
+    target = cls.alloc().init()
+    target._window = FakeWindow()
+
+    caller = threading.current_thread()
+    started = time.monotonic()
+    target.openIssues_(None)
+    elapsed = time.monotonic() - started
+    # Returns at once despite the 1s navigation — inline evaluate_js
+    # would have blocked here for the full second.
+    assert elapsed < 0.5
+    # And the navigation still happens, on a thread of its own.
+    assert done.wait(timeout=2.0)
+    assert [kind for kind, _ in calls] == ["show", "evaluate_js"]
+    assert all(t is not caller for _, t in calls)

@@ -371,17 +371,32 @@ def _status_target_class():
             # the page has not defined it yet, fall back to the ?view=
             # deep link. The project id rides on the item for a future
             # per-project focus; the queue itself is the destination.
-            try:
-                window = self._window
-                window.show()
-                window.evaluate_js(
-                    "(function(){"
-                    "if(typeof showTab==='function'){showTab('issues');return;}"
-                    "var u=new URL(location.href);"
-                    "u.searchParams.set('view','issues');"
-                    "location.href=u.toString();})()")
-            except Exception:  # noqa: BLE001, S110
-                pass
+            #
+            # The navigation runs on a background thread, never on the
+            # calling thread. pywebview 6.2.1's cocoa evaluate_js blocks
+            # its caller on a semaphore that only the main thread's run
+            # loop can release (the WKWebView completion handler runs
+            # there), and AppKit delivers menu actions on the main
+            # thread — so calling evaluate_js here deadlocked the whole
+            # app the first time a todo row was clicked (v10.20: the
+            # window froze solid on "待验收"/"Manager 验收"). show()
+            # is async and evaluate_js marshals itself to the main
+            # thread, so from a worker thread both are safe; the menu
+            # action itself returns at once and the menu closes.
+            def _navigate():
+                try:
+                    window = self._window
+                    window.show()
+                    window.evaluate_js(
+                        "(function(){"
+                        "if(typeof showTab==='function'){showTab('issues');return;}"
+                        "var u=new URL(location.href);"
+                        "u.searchParams.set('view','issues');"
+                        "location.href=u.toString();})()")
+                except Exception:  # noqa: BLE001, S110
+                    pass
+
+            threading.Thread(target=_navigate, daemon=True).start()
 
         def _rebuild_todos(self, menu, todos):
             # Todo rows live right under the status line and are rebuilt
