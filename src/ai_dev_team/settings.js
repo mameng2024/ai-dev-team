@@ -37,8 +37,8 @@ function executorSuffix(name){
           direct:"（直连）", llm:"（内置直连）"}[name||"llm"] || "";
 }
 function executorBlurb(name){
-  return {opencode:"通过 OpenCode CLI 在 worktree 里执行",
-          omp:"通过 oh-my-pi CLI 在 worktree 里执行",
+  return {opencode:"通过 OpenCode CLI 在 worktree 里执行；模型来自 OpenCode 的厂商与内置免费模型",
+          omp:"通过 oh-my-pi CLI 在 worktree 里执行；模型来自 omp 自身的厂商配置",
           direct:"一次调用交活、失败只回报错尾巴修复，适合规格明确的小任务",
           llm:"由程序直接调用模型 API"}[name||"llm"]
     || "由程序直接调用模型 API";
@@ -319,7 +319,19 @@ async function renderRouterCards(){
   }
 }
 
-async function testModel(model, reasoning, out){
+async function testModel(model, reasoning, out, executor){
+  const exec=executor||"llm";
+  if(exec==="opencode" || exec==="omp"){
+    // LiteLLM cannot call a CLI executor's models, so the test is a
+    // membership check against the executor's own model list — a completion
+    // here would always fail and misreport a good model as broken.
+    out.className="result"; out.textContent="正在核对模型在不在执行器的列表里… "+model;
+    try { const r=await api("/api/test-executor",{config:cfg, executor:exec, model});
+      if(r.ok){ out.className="result ok"; out.textContent=`✓ ${model} 在${exec==="opencode"?" OpenCode":" omp"} 的模型列表里`; }
+      else { out.className="result err"; out.textContent=`✕ ${model} · ${r.detail||"不在执行器的模型列表里"}`; } }
+    catch(e){ out.className="result err"; out.textContent="✕ "+e.message; }
+    return;
+  }
   out.className="result"; out.textContent="测试中… "+model;
   try { const r=await api("/api/test",{config:cfg, model, reasoning});
     if(r.ok){ out.className="result ok"; out.textContent=`✓ ${model}  ${r.latency_ms} ms  入 ${r.input_tokens} / 出 ${r.output_tokens} 令牌`; }
@@ -335,17 +347,25 @@ async function testModel(model, reasoning, out){
 // makes); results are cached per page visit, failures only briefly, so a
 // key pasted a moment later is retried instead of serving a stale error.
 let PROV_MODELS={}, PROV_LOADING={};
-function loadProviderModels(prov){
-  const hit=PROV_MODELS[prov];
+function provModelsKey(prov, exec){ return prov+"|"+(exec||"llm"); }
+function loadProviderModels(prov, exec){
+  // The list belongs to the executor, not just the provider name: the same
+  // "openrouter" means the /models endpoint for direct, the OpenCode CLI's
+  // view for opencode, and omp's own config for omp. The cache key carries
+  // both, so switching executors never serves the other one's list.
+  const key=provModelsKey(prov, exec);
+  const hit=PROV_MODELS[key];
   if(hit && (hit.status==="ok" || Date.now()-hit.at<20000)) return Promise.resolve(hit);
-  if(!PROV_LOADING[prov])
-    PROV_LOADING[prov]=api("/api/provider-models?provider="+encodeURIComponent(prov))
-      .then(r=>{ PROV_MODELS[prov]={status:r.status||"error", models:r.models||[],
+  if(!PROV_LOADING[key])
+    PROV_LOADING[key]=api("/api/provider-models?provider="+encodeURIComponent(prov)
+        +"&executor="+encodeURIComponent(exec||"llm"))
+      .then(r=>{ PROV_MODELS[key]={status:r.status||"error", models:r.models||[],
                                     detail:r.detail||"", at:Date.now()}; })
-      .catch(e=>{ PROV_MODELS[prov]={status:"error", models:[], detail:e.message, at:Date.now()}; })
-      .then(()=>{ delete PROV_LOADING[prov]; return PROV_MODELS[prov]; });
-  return PROV_LOADING[prov];
+      .catch(e=>{ PROV_MODELS[key]={status:"error", models:[], detail:e.message, at:Date.now()}; })
+      .then(()=>{ delete PROV_LOADING[key]; return PROV_MODELS[key]; });
+  return PROV_LOADING[key];
 }
+function provModelsEntry(prov, exec){ return PROV_MODELS[provModelsKey(prov, exec)]; }
 const PROV_STATUS_CN={no_key:"还没有设置这个厂商的 API Key", unreachable:"连不上这个厂商的接口",
   auth:"这个厂商拒绝了请求（Key 可能不对或没有权限）", unknown_provider:"配置里没有这个厂商",
   error:"读取模型列表失败"};
@@ -374,10 +394,17 @@ function flagshipScore(id){
 }
 // Best chat model from one provider's live list: models other roles already
 // use on this provider first (they are known to work here), then flagships.
+// OpenCode's free models rotate weekly and some retain prompts to improve
+// the model while free; the Console models page lists deepseek-v4.1-flash-free,
+// hy4-flash-free and mimo-v2.6-flash-free as zero-retention, so prefer those
+// when they are actually in the live list. The preference only applies when
+// the id is present, so a rotated-away model simply stops being preferred.
+const OPENCODE_ZERO_RETENTION=new Set(["opencode/deepseek-v4.1-flash-free","opencode/hy4-flash-free","opencode/mimo-v2.6-flash-free"]);
 function pickProviderRecommendation(prov, models, used){
   const ids=models.map(m=>onlineModelId(prov, m.id)).filter(id=>!NON_CHAT_MODEL.test(id));
   if(!ids.length) return null;
-  ids.sort((x,y)=>((used.has(y)?1:0)-(used.has(x)?1:0)) || (flagshipScore(y)-flagshipScore(x)));
+  const zr=prov==="opencode" ? (id=>OPENCODE_ZERO_RETENTION.has(id)?1:0) : ()=>0;
+  ids.sort((x,y)=>((used.has(y)?1:0)-(used.has(x)?1:0)) || (zr(y)-zr(x)) || (flagshipScore(y)-flagshipScore(x)));
   return ids[0];
 }
 
@@ -391,7 +418,7 @@ async function applyRecommended(a, out){
   const prov=a.provider||(a.model||"").split("/")[0];
   if(!isOpenRouter(prov)){
     out.className="result"; out.textContent=`正在读取 ${prov} 的在线模型列表…`;
-    const res=await loadProviderModels(prov);
+    const res=await loadProviderModels(prov, a.executor||"llm");
     if(res.status!=="ok"){
       // Human words in UI type; the raw failure stays one click away in
       // "详情" instead of being pasted into the sentence (3-1).
@@ -467,7 +494,7 @@ function positionPicker(box, input){
     box.style.top=(r.bottom+window.scrollY+4)+"px";
   }
 }
-function attachPicker(input, roleFn, provFn, set, onProv){
+function attachPicker(input, roleFn, provFn, set, onProv, execFn){
   const moveActive=(delta)=>{
     if(!openPicker || openPicker._input!==input) return;
     const items=[...openPicker.querySelectorAll(".pi[data-val]")];
@@ -479,7 +506,7 @@ function attachPicker(input, roleFn, provFn, set, onProv){
     items[idx].scrollIntoView({block:"nearest"});
   };
   const show=async(typed)=>{
-    const role=roleFn(), prov=provFn();
+    const role=roleFn(), prov=provFn(), exec=(execFn||(()=> "llm"))();
     if(!openPicker || openPicker._input!==input){ closePicker();
       const box=el("div",{class:"picker"}); box._input=input; document.body.append(box); openPicker=box; }
     const box=openPicker;
@@ -503,10 +530,15 @@ function attachPicker(input, roleFn, provFn, set, onProv){
       const matchQ=m=>!q || m.toLowerCase().includes(q);
       let pending=false;
       for (const s of ordered) {
-        const res=PROV_MODELS[s];
+        const res=provModelsEntry(s, exec);
         const pfx=(cfg.providers[s]||{}).model_prefix;
-        if(ordered.length>1 || pfx)
-          box.append(el("div",{class:"sec"},s+(pfx?` · 命名空间 ${String(pfx).replace(/\/$/,"")}`:"")));
+        // The opencode group always gets its header: with a single provider
+        // and no namespace there would be none, and the header is what says
+        // these models are OpenCode's built-in free ones.
+        const secLabel=s==="opencode" ? "opencode · 内置免费"
+          : s+(pfx?` · 命名空间 ${String(pfx).replace(/\/$/,"")}`:"");
+        if(ordered.length>1 || pfx || s==="opencode")
+          box.append(el("div",{class:"sec"},secLabel));
         const usedHere=allModels().filter(m=>m.startsWith(s+"/"));
         if(!res){
           pending=true;
@@ -518,7 +550,7 @@ function attachPicker(input, roleFn, provFn, set, onProv){
           const onlineSet=new Set(res.models.map(m=>onlineModelId(s,m.id)));
           const online=res.models.map(m=>({full:onlineModelId(s,m.id), name:m.name||""}))
             .filter(o=>matchQ(o.full) || (o.name && o.name.toLowerCase().includes(q)));
-          online.forEach(o=>box.append(rowFor(s,o.full,o.name)));
+          online.forEach(o=>box.append(rowFor(s,o.full,s==="opencode"?"免费":o.name)));
           const leftover=usedHere.filter(m=>!onlineSet.has(m) && matchQ(m));
           if(leftover.length){
             box.append(el("div",{class:"sec"},"配置里已用过（不在在线列表）"));
@@ -535,7 +567,7 @@ function attachPicker(input, roleFn, provFn, set, onProv){
         }
       }
       if(pending)
-        Promise.all(ordered.map(s=>loadProviderModels(s)))
+        Promise.all(ordered.map(s=>loadProviderModels(s, exec)))
           .then(()=>{ if(openPicker===box) show(); });
       positionPicker(box, input);
       return;
@@ -578,23 +610,48 @@ function attachPicker(input, roleFn, provFn, set, onProv){
 
 function renderAgents(){
   const box=document.getElementById("agents"); box.innerHTML="";
-  const providers=Object.keys(cfg.providers||{});
   for (const [id,a] of Object.entries(cfg.agents||{})) {
     const out=el("div",{class:"result"});
     // The provider dropdown only picks which list the picker shows (and the
-    // concurrency cap) — the call itself follows the model id's prefix
-    // (config.provider_of_model). When the two disagree the call silently
-    // uses the prefix's provider, so say so on the card (v10.20).
+    // concurrency cap). For direct agents the call itself follows the model
+    // id's prefix (config.provider_of_model); for CLI executors the CLI
+    // resolves the model from its own config. When prefix and dropdown
+    // disagree on a direct agent the call silently uses the prefix's
+    // provider, so say so on the card (v10.20).
     const provWarn=el("div",{class:"hint warn ctrl-note",role:"status"});
     const syncProvWarn=()=>{
+      // The call follows the model id's prefix, not the dropdown — for
+      // every executor: LiteLLM resolves the prefix from the app's list,
+      // the CLIs resolve it from their own config. A prefix the app knows
+      // (its own providers, OpenCode's built-in `opencode`, omp's probed
+      // providers) that disagrees with the dropdown is worth flagging;
+      // a wholly unknown prefix fails elsewhere (config check / test).
       const prefix=(a.model||"").split("/")[0];
-      const mismatch=!!prefix && !!(cfg.providers||{})[prefix] && prefix!==a.provider;
+      const known=!!prefix && (!!(cfg.providers||{})[prefix] || prefix==="opencode" || OMP_PROVIDERS.includes(prefix));
+      const mismatch=known && prefix!==a.provider;
       provWarn.style.display=mismatch?"":"none";
       if(mismatch) provWarn.textContent=
         `⚠ 主模型前缀是 ${prefix}/：调用按前缀走 ${prefix}，厂商下拉只影响模型列表与并发上限。`;
     };
-    const prov=el("select",{onchange:e=>{a.provider=e.target.value; changed(); syncProvWarn();}},
-      providers.map(p=>{const o=el("option",{value:p},p); if(p===a.provider) o.selected=true; return o;}));
+    // The current provider is always kept as an option, so switching
+    // executors never silently rewrites the config: the dropdown shows
+    // the stored value until the user picks another one.
+    const provOpts=[...new Set([...providersForExecutor(a.executor||"llm"), a.provider].filter(Boolean))];
+    const prov=el("select",{onchange:e=>{a.provider=e.target.value; changed(); syncProvWarn(); syncProvSrc();}},
+      provOpts.map(p=>{const o=el("option",{value:p},providerOptionLabel(p)); if(p===a.provider) o.selected=true; return o;}));
+    // One line under the provider row says where this provider's models
+    // come from, but only when the answer is not the app's own list.
+    const provSrc=el("div",{class:"hint ctrl-note",role:"status"});
+    const syncProvSrc=()=>{
+      const exec=a.executor||"llm";
+      let text="";
+      if(exec==="opencode" && a.provider==="opencode")
+        text="模型来自 OpenCode 内置免费模型（实时列表），无需 Key，调用走 OpenCode CLI。";
+      else if(exec==="omp" && a.provider && !(cfg.providers||{})[a.provider])
+        text="模型来自 omp 自身的厂商配置，原样传入 omp CLI。";
+      provSrc.style.display=text?"":"none";
+      provSrc.textContent=text;
+    };
     const model=el("input",{class:"model",value:a.model,autocomplete:"off",placeholder:"点击选择或直接输入",
       title:a.model||"",
       oninput:e=>{a.model=e.target.value.trim(); e.target.title=a.model; changed(); syncProvWarn();},
@@ -602,7 +659,8 @@ function renderAgents(){
       onblur:e=>{ applyModelDisplay(e.target, a.model); }});
     attachPicker(model, ()=>a.role, ()=>a.provider,
       v=>{a.model=v; model.title=v; changed(); syncProvWarn();},
-      p=>{a.provider=p; changed(); renderAgents();});
+      p=>{a.provider=p; changed(); renderAgents();},
+      ()=>a.executor||"llm");
     const reas=el("select",{onchange:e=>{a.reasoning=e.target.value; changed();}},
       ["low","medium","high"].map(r=>{const o=el("option",{value:r},r); if(r===(a.reasoning||"medium")) o.selected=true; return o;}));
     const fb=el("textarea",{placeholder:a.role==="REVIEWER"?"建议留空：Reviewer 不静默降级":"每行一个，按顺序尝试",
@@ -658,6 +716,7 @@ function renderAgents(){
       // one flex-wrap row left the reasoning label stranded at the end
       // of the line with its select dropped below on narrow cards.
       el("div",{class:"row"},el("label",{},"厂商"),prov),
+      provSrc,
       el("div",{class:"row"},el("label",{},"推理强度"),reas),
       ...(execRow?[execRow]:[]),
       ...(execNoteRow?[execNoteRow]:[]),
@@ -671,19 +730,32 @@ function renderAgents(){
       provWarn,
       el("div",{class:"ctrl-note"},out),
       el("div",{class:"row ctrl-note"},
-        el("button",{class:"btn-sm",onclick:()=>testModel(a.model,a.reasoning,out)},"测试"),
+        el("button",{class:"btn-sm",onclick:()=>testModel(a.model,a.reasoning,out,a.executor)},"测试"),
         el("button",{class:"btn-sm",title:"从当前厂商里挑一个能力最强的模型",onclick:()=>applyRecommended(a,out)},"推荐模型")),
       fbRow,
-      el("div",{class:"row ctrl-note"},el("button",{class:"btn-sm",onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out);}}, "依次测试全部"))
+      el("div",{class:"row ctrl-note"},el("button",{class:"btn-sm",onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out,a.executor);}}, "依次测试全部"))
     ));
-    syncProvWarn();
+    syncProvWarn(); syncProvSrc();
   }
   box.append(el("button",{class:"adddev",onclick:addDeveloper},"＋ 添加 Developer"));
   // Long ids show middle-ellipsised until focused (see applyModelDisplay).
   box.querySelectorAll("input.model").forEach(inp=>applyModelDisplay(inp, inp.title));
 }
 
-let EXECS=null;
+let EXECS=null, OMP_PROVIDERS=[];
+// ---- the provider dropdown follows the executor (v10.30) ----
+// The model universe belongs to the executor, not to the app's provider
+// list: direct calls use the app's providers; OpenCode resolves its own
+// providers plus its built-in `opencode` free models; omp resolves its own
+// providers from ~/.omp/agent/models.yml. The dropdown offers exactly the
+// universe the executor can call.
+function providersForExecutor(exec){
+  const base=Object.keys(cfg.providers||{});
+  if(exec==="opencode") return [...new Set([...base, "opencode"])];
+  if(exec==="omp") return [...new Set([...base, ...OMP_PROVIDERS])];
+  return base;
+}
+function providerOptionLabel(p){ return p==="opencode" ? "opencode（内置免费）" : p; }
 function executorOptions(){
   const names=(EXECS||[]).filter(e=>!e.internal && !e.planned).map(e=>e.name);
   const out=[...new Set([...(names.length?names:["opencode"]), "llm"])];
@@ -719,9 +791,16 @@ function renderRouting(){
     const out=el("div",{class:"result"});
     const inp=el("input",{class:"model",value:cfg.developer_routing[k]||"",autocomplete:"off",
       oninput:e=>{cfg.developer_routing[k]=e.target.value.trim(); changed();}});
-    attachPicker(inp, ()=>"DEVELOPER", ()=>(cfg.developer_routing[k]||"openrouter/").split("/")[0], v=>{cfg.developer_routing[k]=v; changed();});
+    // A routing override has no single executor (any Developer may run the
+    // task), so the list source is inferred from the provider name itself:
+    // `opencode` is the OpenCode CLI's own provider, an omp provider is
+    // omp's, anything else reads the /models endpoint.
+    const routingExec=()=>{ const p=(cfg.developer_routing[k]||"openrouter/").split("/")[0];
+      return p==="opencode" ? "opencode" : OMP_PROVIDERS.includes(p) ? "omp" : "llm"; };
+    attachPicker(inp, ()=>"DEVELOPER", ()=>(cfg.developer_routing[k]||"openrouter/").split("/")[0], v=>{cfg.developer_routing[k]=v; changed();},
+      undefined, routingExec);
     box.append(el("div",{class:"row"},el("label",{},k==="simple"?"简单任务":"复杂任务"),inp,
-      el("button",{class:"btn-sm",onclick:()=>testModel(cfg.developer_routing[k],"medium",out)},"测试"),out));
+      el("button",{class:"btn-sm",onclick:()=>testModel(cfg.developer_routing[k],"medium",out,routingExec())},"测试"),out));
   }
   box.append(el("div",{class:"hint"},"任务被规划为 simple / complex 时，这里配置的模型会覆盖 Developer 主模型；留空则使用主模型。看板会显示实际使用的模型。"));
 }
@@ -730,6 +809,11 @@ let EXECFG=null;
 async function loadExecInfra(){
   try { const r=await api("/api/executors"); EXECS=r.executors||[]; } catch(e){ EXECS=EXECS||[]; }
   try { EXECFG=await api("/api/opencode-config"); } catch(e){ EXECFG=null; }
+  // omp's providers are probed at runtime and can be slow (a CLI probe plus
+  // a config-file read): fetch them without blocking the page, and re-render
+  // the agent cards when they arrive.
+  api("/api/executor-providers?executor=omp")
+    .then(r=>{ OMP_PROVIDERS=r.providers||[]; renderAgents(); }).catch(()=>{});
   renderExecutors(); renderAgents();
   if(S) renderChecks(S.errors || [], S.warnings || []);  // checks can now offer the opencode.json one-click fix
 }

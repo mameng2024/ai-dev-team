@@ -204,7 +204,14 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 from .config_service import load_raw, provider_models
 
                 name = (q.get("provider") or [""])[0]
-                return self._send(200, provider_models(load_raw(config_path), name))
+                executor = (q.get("executor") or [""])[0] or None
+                return self._send(200, provider_models(
+                    load_raw(config_path), name, executor=executor))
+            if route == "/api/executor-providers":
+                from .config_service import executor_providers
+
+                executor = (q.get("executor") or [""])[0]
+                return self._send(200, executor_providers(executor))
             if route == "/api/executors":
                 from .config import Settings
                 from .executors.registry import list_executors
@@ -783,6 +790,11 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 if route == "/api/test":
                     return self._send(200, test_model(body["config"], body["model"],
                                                       body.get("reasoning", "low")))
+                if route == "/api/test-executor":
+                    from .config_service import test_executor_model
+
+                    return self._send(200, test_executor_model(
+                        body["config"], body["executor"], body["model"]))
                 if route == "/api/key":
                     if body.get("delete"):
                         delete_secret(body["name"])

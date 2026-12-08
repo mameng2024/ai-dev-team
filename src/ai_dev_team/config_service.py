@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -68,6 +70,11 @@ def check(data: dict) -> tuple[list[str], list[str]]:
     if r.fallbacks:
         warnings.append("Reviewer 配了备用模型：主模型不可用时会换模型审核（不会降级到 Manager 的模型）")
     for a in reg.agents.values():
+        # CLI executors resolve the model prefix themselves (OpenCode from
+        # opencode.json + its built-ins, omp from models.yml): a prefix the
+        # app does not configure is not a missing API key for them.
+        if a.executor in ("opencode", "omp"):
+            continue
         for model in [a.model, *a.fallbacks]:
             prefix = model.split("/", 1)[0]
             if prefix not in reg.providers:
@@ -98,6 +105,206 @@ OPENCODE_BUILTIN_BASES: dict[str, str] = {
     "mistral": "https://api.mistral.ai/v1",
     "ollama": "http://localhost:11434/v1",
 }
+
+# The OpenCode CLI resolves one more provider name with no config at all:
+# its own hosted provider ("opencode"), whose free models need neither an
+# API key nor an opencode.json entry. The free list rotates weekly, so the
+# settings page reads it live from `opencode models` instead of hard-coding
+# model ids.
+OPENCODE_BUILTIN_PROVIDER = "opencode"
+
+_CLI_MODELS_TTL_S = 120.0
+_cli_models_cache: dict[str, tuple[float, dict]] = {}
+_ID_TOKEN = re.compile(r"^[^\s/]+/[^\s/]+$")
+
+
+def _cli_binary(which: str) -> str:
+    """CLI binary for one executor, from Settings, falling back to the name."""
+    try:
+        from .config import Settings
+
+        st = Settings.load()
+        return st.opencode_bin if which == "opencode" else st.omp_bin
+    except Exception:  # noqa: BLE001 - no settings file yet: use the plain name
+        return which
+
+
+def _parse_cli_model_lines(text: str) -> list[str]:
+    """Model ids from a CLI listing: one `provider/model` token per line.
+
+    `opencode models` prints one id per line; `omp models` (when the build
+    has it) prints the same shape. Anything that is not a bare
+    provider/model token is ignored, so headers and human notes cannot leak
+    into the picker.
+    """
+    ids: list[str] = []
+    seen: set[str] = set()
+    for line in (text or "").splitlines():
+        for token in line.replace(",", " ").split():
+            token = token.strip().strip("\"'")
+            if _ID_TOKEN.match(token) and token not in seen:
+                seen.add(token)
+                ids.append(token)
+    return ids
+
+
+def list_opencode_models(binary: str | None = None, timeout_s: float = 10.0) -> dict:
+    """Live `opencode models` list, bare ids (no `opencode/` prefix).
+
+    Only successes are cached (120 s): the picker and the recommendation
+    both read it, and the free list only changes when OpenCode rotates it.
+    A failure is re-probed on the next read, so fixing the install (or the
+    network) shows up without a restart. Returns the probe-style status
+    dict plus `models: [{id}]`.
+    """
+    hit = _cli_models_cache.get("opencode")
+    if hit and time.monotonic() - hit[0] < _CLI_MODELS_TTL_S:
+        return hit[1]
+    binary = binary or _cli_binary("opencode")
+    try:
+        proc = subprocess.run([binary, "models"], capture_output=True, text=True,
+                              timeout=timeout_s, check=False)
+        text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        ids = [mid[len("opencode/"):] for mid in _parse_cli_model_lines(text)
+               if mid.startswith("opencode/")]
+        if proc.returncode == 0 and ids:
+            result: dict = {"provider": "opencode", "status": "ok",
+                            "models": [{"id": mid} for mid in ids]}
+            _cli_models_cache["opencode"] = (time.monotonic(), result)
+            return result
+        detail = (proc.stderr or proc.stdout or "").strip()[:160]
+        return {"provider": "opencode", "status": "unreachable",
+                "detail": detail or "`opencode models` 没有列出模型", "models": []}
+    except FileNotFoundError:
+        return {"provider": "opencode", "status": "unreachable",
+                "detail": f"未安装 {binary}", "models": []}
+    except Exception as exc:  # noqa: BLE001 - timeout or spawn failure: "not up"
+        return {"provider": "opencode", "status": "unreachable",
+                "detail": f"{type(exc).__name__}: {str(exc)[:160]}", "models": []}
+
+
+def _omp_models_from_file(home: Path | None = None) -> tuple[list[str], list[str]]:
+    """Providers + full `provider/model` ids from ~/.omp/agent/models.yml.
+
+    omp reads its own providers from this file (see OmpConfig.model_map).
+    The file shape is `providers: {name: {models: [{id} | \"id\"]}}`; anything
+    else is ignored, so a future format change degrades to "no models"
+    instead of a crash. Returns (provider names, full model ids).
+    """
+    path = (home or Path.home()) / ".omp" / "agent" / "models.yml"
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError):
+        return [], []
+    if not isinstance(doc, dict):
+        return [], []
+    providers: list[str] = []
+    ids: list[str] = []
+    for name, entry in (doc.get("providers") or {}).items():
+        if not isinstance(name, str) or not isinstance(entry, dict):
+            continue
+        here = []
+        for item in entry.get("models") or []:
+            mid = item.get("id") if isinstance(item, dict) else item
+            if isinstance(mid, str) and mid.strip():
+                here.append(f"{name}/{mid.strip()}")
+        # Only offer a provider that actually contributes a model: an entry
+        # with no models would show up in the dropdown with nothing to pick.
+        if here:
+            providers.append(name)
+            ids.extend(here)
+    return providers, ids
+
+
+def list_omp_models(binary: str | None = None, timeout_s: float = 10.0,
+                    home: Path | None = None) -> dict:
+    """omp's model universe, probed at runtime (v10.30).
+
+    First `omp models` when the build offers it; otherwise the providers +
+    models in ~/.omp/agent/models.yml. Either way the result is full
+    `provider/model` ids plus the provider names, so the settings page can
+    offer omp's providers in the dropdown and list their models.
+    """
+    hit = _cli_models_cache.get("omp")
+    if hit and time.monotonic() - hit[0] < _CLI_MODELS_TTL_S and hit[1].get("status") == "ok":
+        return hit[1]
+    binary = binary or _cli_binary("omp")
+    models: list[dict] = []
+    providers: list[str] = []
+    detail = ""
+    try:
+        proc = subprocess.run([binary, "models"], capture_output=True, text=True,
+                              timeout=timeout_s, check=False)
+        ids = _parse_cli_model_lines((proc.stdout or "") + "\n" + (proc.stderr or ""))
+        if proc.returncode == 0 and ids:
+            providers = sorted({mid.split("/", 1)[0] for mid in ids})
+            models = [{"id": mid} for mid in ids]
+    except FileNotFoundError:
+        detail = f"未安装 {binary}"
+    except Exception as exc:  # noqa: BLE001 - timeout or spawn failure: try the file
+        detail = f"{type(exc).__name__}: {str(exc)[:160]}"
+    if not models:
+        fproviders, fids = _omp_models_from_file(home)
+        if fids:
+            providers = sorted(set(providers) | set(fproviders))
+            models = [{"id": mid} for mid in fids]
+    if models:
+        result: dict = {"provider": "omp", "status": "ok", "models": models,
+                        "providers": providers}
+        _cli_models_cache["omp"] = (time.monotonic(), result)
+        return result
+    return {"provider": "omp", "status": "unreachable",
+            "detail": detail or "omp 未列出模型（`omp models` 不可用且 ~/.omp/agent/models.yml 里没有模型）",
+            "models": [], "providers": providers}
+
+
+def executor_providers(executor: str) -> dict:
+    """Extra provider names the settings dropdown offers for one executor.
+
+    The app's own providers always stay; these are the ones the executor
+    itself resolves: `opencode` (built-in free models) for the OpenCode
+    executor, omp's configured providers for the omp executor. Direct
+    (llm) adds none.
+    """
+    if executor == "opencode":
+        return {"executor": executor, "providers": [OPENCODE_BUILTIN_PROVIDER]}
+    if executor == "omp":
+        probe = list_omp_models()
+        return {"executor": executor, "providers": probe.get("providers") or [],
+                "status": probe.get("status"), "detail": probe.get("detail", "")}
+    return {"executor": executor, "providers": []}
+
+
+def test_executor_model(data: dict, executor: str, model: str) -> dict:
+    """Membership check: is this model in the executor's own universe?
+
+    CLI executors cannot be tested through LiteLLM (it does not know their
+    providers), so the settings page tests them by list membership instead
+    of a completion. The executor's model_map is applied first, exactly as
+    the real call does it. Returns {ok, found, detail}.
+    """
+    reg = ModelRegistry.model_validate(json.loads(json.dumps(data)))
+    if executor == "opencode":
+        mapped = (reg.opencode.model_map or {}).get(model, model)
+        probe = list_opencode_models()
+        if probe.get("status") != "ok":
+            return {"ok": False, "found": False,
+                    "detail": probe.get("detail") or "读不到 OpenCode 的模型列表"}
+        full = {"opencode/" + m["id"] for m in probe.get("models") or []}
+        found = mapped in full
+        return {"ok": found, "found": found,
+                "detail": "" if found else "OpenCode 的模型列表里没有这个模型（可能已下线或拼写不对）"}
+    if executor == "omp":
+        mapped = (reg.omp.model_map or {}).get(model, model)
+        probe = list_omp_models()
+        if probe.get("status") != "ok":
+            return {"ok": False, "found": False,
+                    "detail": probe.get("detail") or "读不到 omp 的模型列表"}
+        full = {m["id"] for m in probe.get("models") or []}
+        found = mapped in full
+        return {"ok": found, "found": found,
+                "detail": "" if found else "omp 的模型列表里没有这个模型（可能未配置该厂商或拼写不对）"}
+    return {"ok": False, "found": False, "detail": "直连模型请用模型测试（LiteLLM 调用）"}
 
 
 def _opencode_configured_bases(doc: dict) -> dict[str, str]:
@@ -560,13 +767,34 @@ def probe_provider(data: dict, name: str, timeout_s: float = 2.5,
 _MODELS_LIMIT = 500
 
 
-def provider_models(data: dict, name: str, timeout_s: float = 5.0) -> dict:
+def provider_models(data: dict, name: str, timeout_s: float = 5.0,
+                    executor: str | None = None) -> dict:
     """One provider's live model list: {provider, status, models: [{id, name?}]}.
 
     Same request, key resolution and cache as probe_provider — only the
     payload differs (the probe keeps just the count). Ids keep server order,
     are deduplicated, and are capped so a runaway catalog cannot flood the UI.
+
+    The list follows the executor (v10.30): `opencode` under the OpenCode
+    executor comes from `opencode models` (no api_base exists for it), and
+    any provider under the omp executor comes from omp's own universe. Any
+    other combination keeps the /models endpoint path below.
     """
+    if executor == "opencode" and name == OPENCODE_BUILTIN_PROVIDER:
+        return list_opencode_models()
+    if executor == "omp":
+        probe = list_omp_models()
+        if probe.get("status") != "ok":
+            return {"provider": name, "status": probe.get("status", "error"),
+                    "detail": probe.get("detail", ""), "models": []}
+        prefix = name + "/"
+        models = [{"id": m["id"][len(prefix):]}
+                  for m in probe.get("models") or []
+                  if m.get("id", "").startswith(prefix)]
+        if not models and name not in (probe.get("providers") or []):
+            return {"provider": name, "status": "unknown_provider",
+                    "detail": "omp 未配置这个厂商", "models": []}
+        return {"provider": name, "status": "ok", "models": models}
     result, raw = _fetch_models(data, name, timeout_s)
     models: list[dict] = []
     if result.get("status") == "ok" and raw:

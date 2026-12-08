@@ -137,6 +137,13 @@ class ModelRegistry(BaseModel):
     @model_validator(mode="after")
     def check_rules(self) -> ModelRegistry:
         for a in self.agents.values():
+            # A CLI executor resolves its provider itself (OpenCode from
+            # opencode.json + its built-in `opencode` provider, omp from
+            # models.yml), so the app's provider list does not have to
+            # contain its namespace. Only direct agents need a configured
+            # provider with a key and base URL.
+            if a.executor in ("opencode", "omp"):
+                continue
             if a.provider not in self.providers:
                 raise ValueError(f"agent '{a.id}' uses unknown provider '{a.provider}'")
         managers = self.by_role(AgentRole.MANAGER)
@@ -225,14 +232,24 @@ class Settings(BaseModel):
         except Exception as exc:  # noqa: BLE001
             return [f"config invalid: {exc}"]
         needed: set[str] = set()
+        cli_names: set[str] = set()
         for a in reg.agents.values():
+            if a.executor in ("opencode", "omp"):
+                # Namespaces a CLI executor resolves itself: its provider
+                # and its fallbacks' prefixes.
+                cli_names.add(a.provider)
+                cli_names.update(fb.split("/", 1)[0] for fb in a.fallbacks)
             needed.add(a.provider)
             for fb in a.fallbacks:
                 needed.add(fb.split("/", 1)[0])
         for name in sorted(needed):
             p = reg.providers.get(name)
             if p is None:
-                problems.append(f"provider '{name}' referenced but not defined")
+                # A namespace a CLI executor resolves itself (OpenCode's
+                # built-in `opencode` provider, omp's own providers) is not
+                # a missing app provider.
+                if name not in cli_names:
+                    problems.append(f"provider '{name}' referenced but not defined")
             elif not p.api_key():
                 msg = (f"{p.api_key_env} not set (provider '{name}'): export it or "
                        "add it in `ai-dev-team ui`")

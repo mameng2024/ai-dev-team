@@ -174,9 +174,12 @@ def agents():
     for col in ("ID", "Role", "Model", "Fallbacks", "Reasoning", "Key"):
         table.add_column(col)
     for a in reg.agents.values():
-        key_ok = reg.providers[a.provider].api_key() is not None
+        # A provider the app does not configure (a CLI executor's own
+        # namespace, e.g. `opencode`) has no app-side key to report.
+        p = reg.providers.get(a.provider)
+        key = "—" if p is None else ("[green]set[/green]" if p.api_key() is not None else "[red]missing[/red]")
         table.add_row(a.id, a.role.value, a.model, ", ".join(a.fallbacks) or "-",
-                      a.reasoning, "[green]set[/green]" if key_ok else "[red]missing[/red]")
+                      a.reasoning, key)
     print(table)
 
 
