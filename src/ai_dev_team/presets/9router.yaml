@@ -1,6 +1,6 @@
 # AI Dev Team - 9Router preset (local OpenAI-compatible router on 127.0.0.1:20128)
-# Model IDs use LiteLLM format "<provider>/<model-id>"; the router-internal namespace
-# ("cbai/") is added by the provider's model_prefix.
+# Model IDs use LiteLLM format "<provider>/<model-id>"; the model part after the
+# provider is passed through to the router unchanged (no model_prefix).
 # Developer A/B run through OpenCode and need a `9router` provider in
 # ~/.config/opencode/opencode.json (baseURL http://127.0.0.1:20128/v1, env NINEROUTER_API_KEY).
 # no_proxy keeps loopback calls off the macOS system proxy.
@@ -23,25 +23,13 @@ providers:
     api_base: https://apihub.agnes-ai.com/v1
     max_concurrency: 3
   9router:
-    # Local OpenAI-compatible router (http://127.0.0.1:20128/v1). Model IDs carry a
-    # router-internal prefix ("cbai/..."), so the LiteLLM route is openai and the model
-    # part is passed through unchanged.
+    # Local OpenAI-compatible router (http://127.0.0.1:20128/v1). The LiteLLM route is
+    # openai and the model part is passed through unchanged: the router serves bare
+    # namespaces (ag/..., nvidia/...) directly, so no model_prefix. It lives on
+    # loopback, hence the proxy bypass.
     api_key_env: NINEROUTER_API_KEY
     api_base: http://127.0.0.1:20128/v1
     litellm_provider: openai
-    # The router requires its own namespace, and it lives on loopback: both the model
-    # prefix and the proxy bypass are part of addressing this provider.
-    model_prefix: "cbai/"
-    no_proxy: true
-    max_concurrency: 3
-  9router-bailian:
-    # The same local router, for model IDs it serves outside the "cbai/" namespace
-    # ("bailian/kimi-k3.1-pro"). LiteLLM only routes a nested id (`openai/<ns>/<model>`);
-    # a flat `openai/kimi-k3.1-pro` fails as "No active credentials for provider: openai".
-    api_key_env: NINEROUTER_API_KEY
-    api_base: http://127.0.0.1:20128/v1
-    litellm_provider: openai
-    model_prefix: "bailian/"
     no_proxy: true
     max_concurrency: 3
 agents:
@@ -49,8 +37,8 @@ agents:
     role: MANAGER
     # Deliberately a different model from the Reviewer: the registry rejects a Manager
     # and Reviewer that share one provider+model, because the check would be self-review.
-    provider: 9router-bailian
-    model: 9router-bailian/kimi-k3.1-pro
+    provider: 9router
+    model: 9router/ag/gemini-4-hydrogen-high
     reasoning: high
     fallbacks: []
   architect:

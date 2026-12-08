@@ -61,15 +61,19 @@ def test_nine_router_preset_has_no_glm_prime():
     """glm-5.3-prime is paid (Bailian 16/56 CNY per 1M tokens, no free tier):
     the 9router preset must not ship it as a default any more (v10.20).
     The four roles that used it now run the model the user actually uses
-    on 9router; Manager keeps kimi-k3.1-pro so Manager != Reviewer."""
+    on 9router; Manager runs ag/gemini-4-hydrogen-high on plain 9router so
+    Manager != Reviewer (the 9router-bailian sub-provider is gone, v10.32)."""
     reg = ModelRegistry.load(PRESET.with_name("9router.yaml"))
     for a in reg.agents.values():
         assert "glm-5.3-prime" not in a.model, a.id
+    assert "9router-bailian" not in reg.providers
+    assert reg.providers["9router"].model_prefix == ""
     for rid in ("architect", "developer-a", "developer-b", "reviewer"):
         a = reg.agents[rid]
         assert a.provider == "9router", rid
         assert a.model == "9router/nvidia/nemotron-3-ultra-550b-a55b", rid
-    assert reg.agents["manager"].model == "9router-bailian/kimi-k3.1-pro"
+    assert reg.agents["manager"].provider == "9router"
+    assert reg.agents["manager"].model == "9router/ag/gemini-4-hydrogen-high"
 
 def test_repo_default_matches_a_shipped_preset():
     """The committed config's effective settings must be reproducible from a preset.
