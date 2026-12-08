@@ -8,10 +8,12 @@ Why three layers
 - The Manager then lines the evidence up against every completion criterion. It may only
   say "met" with evidence; a "manual" criterion (looks, wording, feel) is never met by the
   model, it goes to the person. Narrow exception: a manual criterion phrased as reviewer
-  verification ("Reviewer verifies ...") may stand as met when the Manager judged it met
-  from the full diff and every plan task has a stored PASS reviewer verdict plus passing
-  contract checks and tests — the review stage already is the reviewer verification, so
-  re-asking a person for it only duplicates the review gate.
+  verification ("Reviewer verifies ...") may stand as met when every plan task has a stored
+  PASS reviewer verdict plus passing contract checks and tests — the review stage already
+  is the reviewer verification, so re-asking a person for it only duplicates the review
+  gate. Since v10.41 the Manager's own vote is no longer required for that exception, and
+  the Manager model call is skipped entirely when every manual criterion is a reviewer-
+  verification criterion (there is then nothing left for the model to judge).
 - The person has the last word: approve, or reject with a note that becomes the request
   for the next round of planning. ai-dev-team still never merges into main.
 """
@@ -239,6 +241,11 @@ class AcceptanceReport(BaseModel):
     human_focus: list[str] = Field(default_factory=list)
     screenshots: list[str] = Field(default_factory=list)
     manager_model_ok: bool = True
+    # v10.41: True when the Manager model call was skipped by design (every
+    # manual criterion was already decided by reviewer/program evidence).
+    # Distinct from manager_model_ok=False, which means the model was needed
+    # but failed — that still blocks approval, a deliberate skip does not.
+    manager_skipped: bool = False
 
 
 class AcceptanceError(RuntimeError):
@@ -301,6 +308,29 @@ def run_command_checks(workspace: Path, checks: list[AcceptanceCheck], timeout_s
     return out
 
 
+def _skipped_summary(criteria: list[CriterionResult], tests_passed: bool,
+                     contract_report: dict | None,
+                     reviewer_all_pass: bool) -> str:
+    """Evidence summary for an acceptance whose Manager model call was skipped.
+
+    Deliberately distinct from the "model unavailable" fallback: the call
+    was skipped by design, not lost to an outage, so the summary says so
+    and states what the evidence actually showed.
+    """
+    n_met = sum(1 for c in criteria if c.status == "met")
+    bits = [f"{n_met}/{len(criteria)} criteria decided by reviewer/program evidence"]
+    bits.append("tests passed" if tests_passed else "tests failed")
+    if contract_report is None:
+        bits.append("no requirement contract")
+    elif contract_report.get("passed"):
+        bits.append("requirement contract passed")
+    else:
+        bits.append("requirement contract failed")
+    bits.append("reviewer verdicts PASS for all plan tasks" if reviewer_all_pass
+                else "reviewer evidence incomplete for some plan tasks")
+    return "Manager model call skipped by design: " + "; ".join(bits) + "."
+
+
 def _outcome_text(o: CheckOutcome) -> str:
     cmd = shlex.join(o.command)
     if o.refused:
@@ -319,11 +349,12 @@ def _reviewer_verified(criterion: str, reviewer_all_pass: bool | None,
     subjective quality), every plan task has PASS reviewer evidence (a stored
     PASS verdict, or a deterministic obsolete/verification completion that
     never had an LLM review), the requirement contract checks passed (or
-    there is no contract), and the test suite passed. The Manager's met
-    judgement is the diff-based corroboration — it saw the full diff — and
-    the reviewer evidence plus the deterministic checks are the independent
-    corroboration. Anything unknown or failing keeps the human: the exception
-    is narrow by construction.
+    there is no contract), and the test suite passed. The Reviewer's own
+    PASS is the diff-based corroboration — the reviewer saw the full diff —
+    and the reviewer evidence plus the deterministic checks are the
+    independent corroboration, so since v10.41 no Manager vote is required.
+    Anything unknown or failing keeps the human: the exception is narrow
+    by construction.
     """
     if not is_reviewer_verification_criterion(criterion):
         return False
@@ -332,22 +363,40 @@ def _reviewer_verified(criterion: str, reviewer_all_pass: bool | None,
     return contract_passed is not False and tests_passed is True
 
 
+def _reviewer_evidence_gap(reviewer_all_pass: bool | None,
+                           contract_passed: bool | None,
+                           tests_passed: bool | None) -> str:
+    """Name the missing reviewer/program evidence, or "" when it is complete."""
+    gaps = []
+    if reviewer_all_pass is not True:
+        gaps.append("not every plan task has a PASS reviewer verdict")
+    if contract_passed is False:
+        gaps.append("requirement contract checks failed")
+    if tests_passed is not True:
+        gaps.append("test suite did not pass")
+    return "; ".join(gaps)
+
+
 def apply_guardrails(plan: ProjectPlan, judgement: ManagerJudgement | None,
                      outcomes: list[CheckOutcome], *,
                      reviewer_all_pass: bool | None = None,
                      contract_passed: bool | None = None,
-                     tests_passed: bool | None = None) -> list[CriterionResult]:
+                     tests_passed: bool | None = None,
+                     manager_skipped: bool = False) -> list[CriterionResult]:
     """Program results decide command criteria; the model never marks a manual one met.
 
     Narrow exception (v10.37): a manual criterion phrased as reviewer
-    verification stands as met when _reviewer_verified holds — the Manager
-    judged it met from the full diff, every plan task has PASS reviewer
-    evidence, and the contract checks and tests pass. It is recorded
-    as decided_by "reviewer+program", never "manager": the decision rests on
-    the reviewer's own record and the program evidence, not on the Manager's
-    word alone. Genuinely subjective criteria never match the phrasing, so
-    they still go to the person. Callers that pass no evidence keep the old
-    behaviour (every manual criterion needs a human).
+    verification stands as met when _reviewer_verified holds — every plan
+    task has PASS reviewer evidence, and the contract checks and tests pass.
+    It is recorded as decided_by "reviewer+program", never "manager": the
+    decision rests on the reviewer's own record and the program evidence,
+    not on the Manager's word alone. Since v10.41 the Manager's met vote
+    is no longer required for the exception, so it also fires when no
+    judgement exists at all (judgement is None because the model call was
+    skipped by design, or because the model failed). Genuinely subjective
+    criteria never match the phrasing, so they still go to the person.
+    Callers that pass no evidence keep the old behaviour (every manual
+    criterion needs a human).
     """
     by_text = {j.criterion.strip(): j for j in (judgement.criteria if judgement else [])}
     ordered = judgement.criteria if judgement else []
@@ -368,10 +417,32 @@ def apply_guardrails(plan: ProjectPlan, judgement: ManagerJudgement | None,
                     evidence=_outcome_text(o), how_to_verify=chk.how_to_verify))
             continue
         if j is None:
-            results.append(CriterionResult(criterion=chk.criterion, kind="manual",
-                                           status="needs_human", decided_by="guardrail",
-                                           evidence="the Manager gave no judgement",
-                                           how_to_verify=chk.how_to_verify))
+            # v10.41: the reviewer+program exception no longer needs the
+            # Manager's met vote — the reviewer verdicts plus the program
+            # evidence decide on their own. Only an incomplete evidence
+            # set keeps the criterion with the person.
+            if _reviewer_verified(chk.criterion, reviewer_all_pass,
+                                  contract_passed, tests_passed):
+                contract_bit = ("requirement contract checks passed; "
+                                if contract_passed is True
+                                else "no requirement contract; ")
+                results.append(CriterionResult(
+                    criterion=chk.criterion, kind="manual", status="met",
+                    decided_by="reviewer+program", how_to_verify=chk.how_to_verify,
+                    evidence=(f"Reviewer verdicts PASS for all plan tasks; {contract_bit}"
+                              f"tests passed; decided by reviewer+program evidence "
+                              f"without a Manager vote.")))
+            else:
+                gap = _reviewer_evidence_gap(reviewer_all_pass, contract_passed,
+                                             tests_passed)
+                evidence = ("the Manager gave no judgement" if not manager_skipped
+                            else "Manager model call skipped by design; "
+                                 "reviewer/program evidence is incomplete"
+                                 + (f" ({gap})" if gap else ""))
+                results.append(CriterionResult(criterion=chk.criterion, kind="manual",
+                                               status="needs_human", decided_by="guardrail",
+                                               evidence=evidence,
+                                               how_to_verify=chk.how_to_verify))
         elif j.status == "met":
             if _reviewer_verified(chk.criterion, reviewer_all_pass,
                                   contract_passed, tests_passed):
@@ -460,19 +531,32 @@ class ManagerAcceptance:
             reviews = ""
 
         self._step(project_id, "manager")
+        # v10.41: the Manager model has nothing left to judge when every
+        # manual criterion is a reviewer-verification criterion — command
+        # criteria are program-decided, and those are decided by the
+        # reviewer+program evidence in apply_guardrails. Skipping the call
+        # also means a Manager outage cannot block an acceptance whose
+        # evidence already decides everything.
+        manual_checks = [c for c in plan.checks() if c.kind == "manual"]
+        model_skipped = all(
+            is_reviewer_verification_criterion(c.criterion) for c in manual_checks)
         judgement, model_ok = None, True
         model_error = ""
-        try:
-            judgement = self.llm.complete_json(
-                self.manager_id, MANAGER_ACCEPT_SYSTEM,
-                self._prompt(plan, rec, project_id, tests, outcomes, changes, shots,
-                             lint=lint, reviews=reviews, contract_report=contract_report,
-                             evidence_warning=evidence_warning),
-                ManagerJudgement)
-        except LLMError as exc:  # program checks still count; the rest goes to the person
-            log.warning("manager acceptance model failed: %s", exc)
-            model_ok = False
-            model_error = str(exc)
+        if model_skipped:
+            log.info("manager acceptance: model call skipped by design — "
+                     "every manual criterion is reviewer-verified")
+        else:
+            try:
+                judgement = self.llm.complete_json(
+                    self.manager_id, MANAGER_ACCEPT_SYSTEM,
+                    self._prompt(plan, rec, project_id, tests, outcomes, changes, shots,
+                                 lint=lint, reviews=reviews, contract_report=contract_report,
+                                 evidence_warning=evidence_warning),
+                    ManagerJudgement)
+            except LLMError as exc:  # program checks still count; the rest goes to the person
+                log.warning("manager acceptance model failed: %s", exc)
+                model_ok = False
+                model_error = str(exc)
 
         # The guardrail's narrow "Reviewer verifies ..." exception needs the
         # stored verdicts as a value, not as the summary string: every plan
@@ -486,13 +570,22 @@ class ManagerAcceptance:
             plan, judgement, outcomes, reviewer_all_pass=reviewer_all_pass,
             contract_passed=(contract_report.get("passed")
                              if contract_report else None),
-            tests_passed=tests.passed)
+            tests_passed=tests.passed, manager_skipped=model_skipped)
         follow_ups = list(judgement.follow_ups) if judgement else []
         for c in criteria:
             if c.status == "unmet" and c.decided_by == "program" and not any(
                     c.criterion in f for f in follow_ups):
                 follow_ups.append(f"Make this completion criterion pass: {c.criterion}. "
                                   f"Evidence: {c.evidence[:600]}")
+        if model_skipped:
+            # No Manager judgement exists to write follow-ups for manual
+            # criteria: synthesize them from the evidence so a rework task
+            # can still be auto-generated for an unproven criterion.
+            for c in criteria:
+                if c.kind == "manual" and c.status in ("unmet", "needs_human") \
+                        and not any(c.criterion in f for f in follow_ups):
+                    follow_ups.append(f"Make this completion criterion pass: {c.criterion}. "
+                                      f"Evidence: {c.evidence[:600]}")
         if not tests.passed:
             follow_ups.append("The test suite fails on the integration branch: "
                               + " | ".join(tests.failures())[:1500])
@@ -516,14 +609,21 @@ class ManagerAcceptance:
             human_focus.append(
                 "reviewer evidence missing for: "
                 + ", ".join(missing_reviewer_evidence(task_ids, evidence)))
+        if judgement is not None:
+            summary = judgement.summary
+        elif model_skipped:
+            summary = _skipped_summary(criteria, tests.passed, contract_report,
+                                       reviewer_all_pass)
+        else:
+            summary = "Manager model unavailable; only the program checks were judged."
         report = AcceptanceReport(
             verdict="GAPS" if gaps else "READY_FOR_HUMAN", criteria=criteria,
             contract_report=contract_report,
             tests_passed=tests.passed, test_summary=tests.summary()[-4000:], checks=outcomes,
-            summary=(judgement.summary if judgement else
-                     "Manager model unavailable; only the program checks were judged."),
+            summary=summary,
             follow_ups=follow_ups, human_focus=human_focus,
-            screenshots=shots, manager_model_ok=model_ok)
+            screenshots=shots, manager_model_ok=model_ok,
+            manager_skipped=model_skipped)
         self._step(project_id, "report")
         self.repo.add_acceptance(project_id, rec["id"], "MANAGER", report.verdict,
                                  report.model_dump(), integration_sha=sha)

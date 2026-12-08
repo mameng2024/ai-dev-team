@@ -134,11 +134,16 @@ class ReviewStore:
             target = S.MERGE_QUEUED if merge_queued else S.COMPLETED
             note = ("; files not on integration — queued for merge"
                     if merge_queued else "")
+            # v10.41: assigned_worker is kept — the board shows who ran the
+            # task (dashboard whoName reads it), and the lease fields below
+            # are what actually release the claim. Requeue paths
+            # (retry_blocked, retry_task, reopen) still clear it, since a
+            # new claim will set it again.
             self._transition(
                 conn, claim.task.id, target, expected=S.RUNNING,
                 reason=f"already done: {reason}{note}",
                 extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
-                          "assigned_worker=NULL, commit_sha=NULL, last_error=NULL",
+                          "commit_sha=NULL, last_error=NULL",
             )
             self._event(conn, "TASK_ALREADY_DONE", task_id=claim.task.id, cause=reason)
             return target
@@ -188,11 +193,16 @@ class ReviewStore:
             target = S.MERGE_QUEUED if merge_queued else S.COMPLETED
             note = ("; files not on integration — queued for merge"
                     if merge_queued else "")
+            # v10.41: assigned_worker is kept — the board shows who ran the
+            # task (dashboard whoName reads it), and the lease fields below
+            # are what actually release the claim. Requeue paths
+            # (retry_blocked, retry_task, reopen) still clear it, since a
+            # new claim will set it again.
             self._transition(
                 conn, claim.task.id, target, expected=S.RUNNING,
                 reason="verification passed" + note,
                 extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
-                          "assigned_worker=NULL, commit_sha=NULL, last_error=NULL",
+                          "commit_sha=NULL, last_error=NULL",
             )
             self._event(conn, "VERIFICATION_PASSED", task_id=claim.task.id)
             return target

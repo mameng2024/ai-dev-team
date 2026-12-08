@@ -105,12 +105,16 @@ def test_guardrail_exception_manager_unmet_is_not_overridden():
     assert r[REVIEWER_CRITERION].decided_by == "manager"
 
 
-def test_guardrail_exception_no_manager_judgement_stays_human():
+def test_guardrail_exception_no_manager_judgement_passes_with_full_evidence():
+    """v10.41 changed this: the Manager's vote is no longer required for the
+    exception, so a missing judgement with full reviewer/program evidence
+    passes the criterion instead of sending it to the person."""
     p = plan_with([AcceptanceCheck(criterion=REVIEWER_CRITERION, kind="manual")])
     r = {c.criterion: c for c in apply_guardrails(
         p, ManagerJudgement(criteria=[]), [],
         reviewer_all_pass=True, contract_passed=True, tests_passed=True)}
-    assert r[REVIEWER_CRITERION].status == "needs_human"
+    assert r[REVIEWER_CRITERION].status == "met"
+    assert r[REVIEWER_CRITERION].decided_by == "reviewer+program"
 
 
 @pytest.mark.parametrize("text,expected", [

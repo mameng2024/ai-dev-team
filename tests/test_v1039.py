@@ -372,6 +372,11 @@ def plan_with(checks, extra_criteria=()):
 PASS = AcceptanceCheck(criterion="greets", kind="command",
                        command=["python", "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                 "tests/test_app.py"])
+# A subjective manual criterion, so the Manager model is called and a prompt
+# exists to inspect. (v10.41 skips the model call when a plan has no
+# subjective manual criterion — a command-only plan has no prompt at all.)
+LOOK = AcceptanceCheck(criterion="dark mode looks right", kind="manual",
+                       how_to_verify="open Settings, switch theme")
 
 
 @pytest.fixture
@@ -434,7 +439,7 @@ def test_acceptance_names_missing_reviewer_evidence(proj):
     row — the Manager prompt names the task instead of rendering the bare
     '(no reviewer verdicts stored yet)'."""
     repo, wt, _ = proj
-    _save(repo, [PASS])
+    _save(repo, [PASS, LOOK])
     _complete(repo)
     llm = FakeLLM(ManagerJudgement(summary="ok"))
     report = ManagerAcceptance(llm, repo, wt).run("p1")
@@ -447,7 +452,7 @@ def test_acceptance_names_missing_reviewer_evidence(proj):
 
 def test_acceptance_shows_verdict_when_evidence_exists(proj):
     repo, wt, _ = proj
-    _save(repo, [PASS])
+    _save(repo, [PASS, LOOK])
     _complete(repo)
     _pass_review_and_report(repo)
     llm = FakeLLM(ManagerJudgement(summary="ok"))
