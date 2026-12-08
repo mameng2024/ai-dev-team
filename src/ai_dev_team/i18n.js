@@ -38,7 +38,7 @@
       ERROR: "读取验收状态出错"
     },
     criterion: { met: "通过", unmet: "未通过", needs_human: "需你判断" },
-    decidedBy: { program: "程序判定", manager: "Manager 判断", guardrail: "规则兜底" },
+    decidedBy: { program: "程序判定", manager: "Manager 判断", guardrail: "规则兜底", "reviewer+program": "审核+程序判定" },
     testCause: {
       missing_key: "缺少 API Key", auth: "API Key 无效", model_not_found: "模型不存在",
       rate_limit: "限流 / 服务暂不可用", endpoint: "连不上 API Base", other: "调用失败"

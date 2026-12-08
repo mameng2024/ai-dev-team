@@ -21,7 +21,14 @@ running the project's own CLI (for example ["python","-m","calc_demo","percent",
 kind "manual" is ONLY for what a program cannot check (visual design, wording,
 feel, real devices); give it short how_to_verify steps. Never write a manual
 twin of a command check: one criterion, one check — if a program can prove it,
-the command check is the whole verification. Never put secrets, network downloads,
+the command check is the whole verification. Never write a manual criterion
+that starts with "Reviewer verifies/confirms ...": the review stage itself IS
+the reviewer verification — no task reaches acceptance without a reviewer
+verdict, so such a criterion only duplicates the review gate and can never
+pass without a person clicking. If the claim is checkable, write the command
+check that proves it; if it is genuinely subjective, write the manual
+criterion about the quality itself (for example "dark mode looks right"),
+never as "reviewer verifies ...". Never put secrets, network downloads,
 sudo, deletion or paths outside the repository in a command. Return JSON only."""
 
 MANAGER_ACCEPT_SYSTEM = """You are the Manager doing final acceptance of a finished project.

@@ -443,6 +443,33 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
             row = conn.execute("SELECT commit_sha FROM tasks WHERE id=?", (task_id,)).fetchone()
             return row["commit_sha"] if row else None
 
+    def program_review_source(self, task_id: str) -> str | None:
+        """Which deterministic check stands in for a review, if any.
+
+        A COMPLETED task with no merge commit finished without the reviewer:
+        obsolete (work already on integration, ``TASK_ALREADY_DONE``) or
+        verification-only (``VERIFICATION_PASSED``). The returned marker names
+        the program check ("obsolete-check" / "verification-check"). This is
+        the backfill for tasks completed before v10.37 recorded program
+        review rows; new completions write a row, so this only fires for old
+        ones. None when the task merged normally or never finished that way.
+        """
+        with self.db.connect() as conn:
+            task = conn.execute(
+                "SELECT status, commit_sha FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if (task is None or task["status"] != S.COMPLETED.value
+                    or task["commit_sha"]):
+                return None
+            event = conn.execute(
+                """SELECT event_type FROM events WHERE task_id=?
+                   AND event_type IN ('VERIFICATION_PASSED','TASK_ALREADY_DONE')
+                   ORDER BY id DESC LIMIT 1""", (task_id,)).fetchone()
+            if event is None:
+                return None
+            return ("verification-check"
+                    if event["event_type"] == "VERIFICATION_PASSED"
+                    else "obsolete-check")
+
     def completed_without_merge(self, task_id: str) -> bool:
         """True for a COMPLETED task that deliberately produced no merge commit.
 
@@ -451,17 +478,7 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
         artifact. They still satisfy dependents; treating them as a missing commit
         blocks every downstream task with a false baseline error.
         """
-        with self.db.connect() as conn:
-            task = conn.execute(
-                "SELECT status, commit_sha FROM tasks WHERE id=?", (task_id,)).fetchone()
-            if (task is None or task["status"] != S.COMPLETED.value
-                    or task["commit_sha"]):
-                return False
-            event = conn.execute(
-                """SELECT 1 FROM events WHERE task_id=?
-                   AND event_type IN ('VERIFICATION_PASSED','TASK_ALREADY_DONE')
-                   ORDER BY id DESC LIMIT 1""", (task_id,)).fetchone()
-            return event is not None
+        return self.program_review_source(task_id) is not None
 
     def unfinished_dependencies(self, task_id: str) -> list[str]:
         """Required upstream tasks that are not COMPLETED yet."""

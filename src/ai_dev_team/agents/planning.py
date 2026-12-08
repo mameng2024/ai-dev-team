@@ -22,6 +22,21 @@ from .prompts import ARCHITECT_SYSTEM, MANAGER_SYSTEM
 
 UNSAFE_PATH = re.compile(r"(^|[\s'\"`])(/|~|\.\./)|\.env\b|\.ssh\b|id_rsa|Keychain", re.IGNORECASE)
 
+# A criterion that asks the Reviewer to verify something. Such a criterion is
+# redundant: no task reaches acceptance without a reviewer verdict, so the
+# review stage itself IS the reviewer verification. A checkable claim must be
+# a command check; a genuinely subjective one must name the quality itself
+# ("dark mode looks right"), never the reviewer. Shared by the planner
+# validation (validate_graph) and the acceptance guardrail, so the two can
+# never drift apart on what counts as reviewer-verification phrasing.
+_REVIEWER_VERIFIES_RE = re.compile(
+    r"(?i)^\s*(?:the\s+)?reviewer\s+(?:verif\w*|confirm\w*|check\w*|sign(?:s|ed)?[-\s]?off)\b")
+
+
+def is_reviewer_verification_criterion(text: str) -> bool:
+    """True when a criterion asks the Reviewer to verify something."""
+    return bool(_REVIEWER_VERIFIES_RE.match(text or ""))
+
 
 class Milestone(BaseModel):
     name: str
@@ -107,6 +122,13 @@ def validate_graph(graph: TaskGraph, max_tasks: int = 30) -> list[str]:
     for t in graph.tasks:
         if not t.acceptance_criteria or any(not c.strip() for c in t.acceptance_criteria):
             problems.append(f"{t.key}: empty acceptance criteria")
+        for c in t.acceptance_criteria:
+            if is_reviewer_verification_criterion(c):
+                problems.append(
+                    f"{t.key}: acceptance criterion asks the Reviewer to verify it "
+                    f"({c[:80]!r}); write the command check that proves it, or name "
+                    "the quality itself — the review stage already is the reviewer "
+                    "verification")
         for d in t.dependencies:
             if d not in known:
                 problems.append(f"{t.key}: unknown dependency {d}")

@@ -7,7 +7,11 @@ Why three layers
   overrule them.
 - The Manager then lines the evidence up against every completion criterion. It may only
   say "met" with evidence; a "manual" criterion (looks, wording, feel) is never met by the
-  model, it goes to the person.
+  model, it goes to the person. Narrow exception: a manual criterion phrased as reviewer
+  verification ("Reviewer verifies ...") may stand as met when the Manager judged it met
+  from the full diff and every plan task has a stored PASS reviewer verdict plus passing
+  contract checks and tests — the review stage already is the reviewer verification, so
+  re-asking a person for it only duplicates the review gate.
 - The person has the last word: approve, or reject with a note that becomes the request
   for the next round of planning. ai-dev-team still never merges into main.
 """
@@ -27,7 +31,11 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field
 
-from .agents.planning import AcceptanceCheck, ProjectPlan
+from .agents.planning import (
+    AcceptanceCheck,
+    ProjectPlan,
+    is_reviewer_verification_criterion,
+)
 from .agents.prompts import MANAGER_ACCEPT_SYSTEM
 from .domain import TaskStatus
 from .llm import LLMError
@@ -214,7 +222,7 @@ class CriterionResult(BaseModel):
     kind: Literal["command", "manual"]
     status: Literal["met", "unmet", "needs_human"]
     evidence: str = ""
-    decided_by: Literal["program", "manager", "guardrail"] = "manager"
+    decided_by: Literal["program", "manager", "guardrail", "reviewer+program"] = "manager"
     how_to_verify: str = ""
 
 
@@ -301,9 +309,45 @@ def _outcome_text(o: CheckOutcome) -> str:
     return f"`{cmd}` {state}" + (f"\n{tail}" if tail and not o.passed else "")
 
 
+def _reviewer_verified(criterion: str, reviewer_all_pass: bool | None,
+                       contract_passed: bool | None,
+                       tests_passed: bool | None) -> bool:
+    """May a manual "Reviewer verifies ..." criterion stand as met?
+
+    All four must hold: the wording asks the Reviewer to verify (not a
+    subjective quality), every plan task has PASS reviewer evidence (a stored
+    PASS verdict, or a deterministic obsolete/verification completion that
+    never had an LLM review), the requirement contract checks passed (or
+    there is no contract), and the test suite passed. The Manager's met
+    judgement is the diff-based corroboration — it saw the full diff — and
+    the reviewer evidence plus the deterministic checks are the independent
+    corroboration. Anything unknown or failing keeps the human: the exception
+    is narrow by construction.
+    """
+    if not is_reviewer_verification_criterion(criterion):
+        return False
+    if reviewer_all_pass is not True:
+        return False
+    return contract_passed is not False and tests_passed is True
+
+
 def apply_guardrails(plan: ProjectPlan, judgement: ManagerJudgement | None,
-                     outcomes: list[CheckOutcome]) -> list[CriterionResult]:
-    """Program results decide command criteria; the model never marks a manual one met."""
+                     outcomes: list[CheckOutcome], *,
+                     reviewer_all_pass: bool | None = None,
+                     contract_passed: bool | None = None,
+                     tests_passed: bool | None = None) -> list[CriterionResult]:
+    """Program results decide command criteria; the model never marks a manual one met.
+
+    Narrow exception (v10.37): a manual criterion phrased as reviewer
+    verification stands as met when _reviewer_verified holds — the Manager
+    judged it met from the full diff, every plan task has PASS reviewer
+    evidence, and the contract checks and tests pass. It is recorded
+    as decided_by "reviewer+program", never "manager": the decision rests on
+    the reviewer's own record and the program evidence, not on the Manager's
+    word alone. Genuinely subjective criteria never match the phrasing, so
+    they still go to the person. Callers that pass no evidence keep the old
+    behaviour (every manual criterion needs a human).
+    """
     by_text = {j.criterion.strip(): j for j in (judgement.criteria if judgement else [])}
     ordered = judgement.criteria if judgement else []
     results: list[CriterionResult] = []
@@ -328,10 +372,22 @@ def apply_guardrails(plan: ProjectPlan, judgement: ManagerJudgement | None,
                                            evidence="the Manager gave no judgement",
                                            how_to_verify=chk.how_to_verify))
         elif j.status == "met":
-            results.append(CriterionResult(
-                criterion=chk.criterion, kind="manual", status="needs_human",
-                decided_by="guardrail", how_to_verify=chk.how_to_verify,
-                evidence=f"Manager thinks it is met ({j.evidence}); a person decides."))
+            if _reviewer_verified(chk.criterion, reviewer_all_pass,
+                                  contract_passed, tests_passed):
+                contract_bit = ("requirement contract checks passed; "
+                                if contract_passed is True
+                                else "no requirement contract; ")
+                results.append(CriterionResult(
+                    criterion=chk.criterion, kind="manual", status="met",
+                    decided_by="reviewer+program", how_to_verify=chk.how_to_verify,
+                    evidence=(f"Reviewer verdicts PASS for all plan tasks; {contract_bit}"
+                              f"tests passed; Manager judged met "
+                              f"from the full diff ({j.evidence}).")))
+            else:
+                results.append(CriterionResult(
+                    criterion=chk.criterion, kind="manual", status="needs_human",
+                    decided_by="guardrail", how_to_verify=chk.how_to_verify,
+                    evidence=f"Manager thinks it is met ({j.evidence}); a person decides."))
         else:
             results.append(CriterionResult(criterion=chk.criterion, kind="manual",
                                            status=j.status, decided_by="manager",
@@ -409,7 +465,20 @@ class ManagerAcceptance:
             model_ok = False
             model_error = str(exc)
 
-        criteria = apply_guardrails(plan, judgement, outcomes)
+        # The guardrail's narrow "Reviewer verifies ..." exception needs the
+        # stored verdicts as a value, not as the summary string: every plan
+        # task must have PASS reviewer evidence, and a task with none at all
+        # blocks it. _reviewer_pass also counts the deterministic completions
+        # (obsolete / verification-only) that never had an LLM review.
+        task_ids = rec.get("task_ids") or []
+        reviewer_all_pass = bool(task_ids) and all(
+            self._reviewer_pass(tid) for tid in task_ids)
+
+        criteria = apply_guardrails(
+            plan, judgement, outcomes, reviewer_all_pass=reviewer_all_pass,
+            contract_passed=(contract_report.get("passed")
+                             if contract_report else None),
+            tests_passed=tests.passed)
         follow_ups = list(judgement.follow_ups) if judgement else []
         for c in criteria:
             if c.status == "unmet" and c.decided_by == "program" and not any(
@@ -549,17 +618,51 @@ class ManagerAcceptance:
             return "ruff check: clean (" + ", ".join(py_files) + ")"
         return "ruff check found problems:\n" + out[:3000]
 
+    def _safe_latest_review(self, task_id: str) -> dict | None:
+        """Latest reviewer verdict for a task; None when the table is missing
+        or unreadable. A missing review table must never break acceptance."""
+        try:
+            return self.repo.latest_review(task_id)
+        except Exception:  # noqa: BLE001 - a missing review table must not break acceptance
+            return None
+
+    def _reviewer_pass(self, task_id: str) -> bool:
+        """Does this task carry reviewer evidence that counts as PASS?
+
+        Either a stored PASS verdict, or a completion that deliberately
+        skipped the reviewer: obsolete and verification-only tasks finish on
+        deterministic evidence, recognised by program_review_source. A stored
+        non-PASS verdict does not block it when the task later completed that
+        way — the deterministic completion supersedes the older verdict
+        (pre-v10.37 completions have no program review row to supersede
+        with). Anything else is not a PASS.
+        """
+        row = self._safe_latest_review(task_id)
+        if row is not None and row.get("verdict") == "PASS":
+            return True
+        try:
+            return self.repo.program_review_source(task_id) is not None
+        except Exception:  # noqa: BLE001 - a missing table must not break acceptance
+            return False
+
     def _review_summary(self, project_id: str, task_ids: list[str]) -> str:
         """Latest reviewer verdict per plan task, so the Manager judges code
         quality from the reviewer's own record instead of re-deriving it
         from a --stat. A missing review table never breaks acceptance."""
         lines = []
         for tid in task_ids:
-            try:
-                row = self.repo.latest_review(tid)
-            except Exception:  # noqa: BLE001 - a missing review table must not break acceptance
-                row = None
+            row = self._safe_latest_review(tid)
             if row is None:
+                # Backfill for tasks completed before v10.37 recorded program
+                # review rows: their deterministic completion is the verdict.
+                try:
+                    source = self.repo.program_review_source(tid)
+                except Exception:  # noqa: BLE001
+                    source = None
+                if source is not None:
+                    lines.append(
+                        f"{tid}: PASS (program: {source}) — completed without an LLM "
+                        "review; deterministic contract and test evidence applies")
                 continue
             line = f"{tid}: {row.get('verdict') or '?'}"
             if row.get("score") is not None:

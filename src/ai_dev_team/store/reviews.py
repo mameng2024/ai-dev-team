@@ -65,6 +65,28 @@ class ReviewStore:
             self._transition(conn, tid, S.REWORK, expected=S.REVIEWING, reason="review REWORK")
             return self._requeue_rework(conn, tid, result.required_fixes, source="审核打回")
 
+    @staticmethod
+    def _record_program_review(conn, claim: Claim, source: str, reason: str) -> None:
+        """A review-table row for a task that completed without an LLM review.
+
+        Obsolete and verification-only tasks finish on deterministic evidence
+        (an AST symbol check, a contract run, test commands) instead of a
+        reviewer verdict, so `latest_review` finds nothing for them and
+        acceptance reports "(no reviewer verdicts stored yet)". The row is
+        honest about its origin: reviewer_model names the program check, not
+        a model, and the finding carries the reason. It never moves the task
+        (the caller already completed it), and a later LLM verdict supersedes
+        it — latest_review orders by recency.
+        """
+        conn.execute(
+            """INSERT INTO reviews(id,task_id,execution_id,verdict,score,reviewer_model,
+               findings_json,required_fixes_json) VALUES(?,?,?,?,?,?,?,?)""",
+            (str(uuid.uuid4()), claim.task.id, claim.execution_id, "PASS", 100, source,
+             json.dumps([{"severity": "info", "description": reason}],
+                        ensure_ascii=False),
+             "[]"),
+        )
+
     def complete_obsolete(self, claim: Claim, reason: str) -> TaskStatus:
         """Finish a claimed task whose work is already on the integration branch.
 
@@ -98,6 +120,10 @@ class ReviewStore:
                          ],
                      }, ensure_ascii=False)),
                 )
+            # No LLM review ever runs for an obsolete task, so record the
+            # deterministic symbol check as the review row: without it
+            # acceptance finds no reviewer verdict for this task at all.
+            self._record_program_review(conn, claim, "obsolete-check", reason)
             self._transition(
                 conn, claim.task.id, S.COMPLETED, expected=S.RUNNING,
                 reason=f"already done: {reason}",
@@ -132,6 +158,18 @@ class ReviewStore:
                 artifact("CONTRACT_REPORT", contract_report)
             if test_report is not None:
                 artifact("TEST_REPORT", test_report)
+            # Same as complete_obsolete: the deterministic contract run and
+            # test commands are the review here, so record them as the row
+            # acceptance looks for.
+            parts = []
+            if contract_report is not None:
+                parts.append("contract checks passed")
+            if test_report is not None:
+                parts.append("test commands passed")
+            self._record_program_review(
+                conn, claim, "verification-check",
+                "verification passed: " + "; ".join(parts) if parts
+                else "verification passed")
             self._transition(
                 conn, claim.task.id, S.COMPLETED, expected=S.RUNNING,
                 reason="verification passed",
