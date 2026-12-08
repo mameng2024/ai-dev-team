@@ -103,6 +103,30 @@ def probe(binary: str = "opencode", timeout: int = 20) -> OpenCodeCapabilities:
     return caps
 
 
+def _error_text(err, ev) -> str:
+    """Best-effort message from an opencode error/retry event.
+
+    opencode v2.4 puts the provider message on ``error.message`` (retry
+    events) or ``error.data.message`` (error events); either may be absent,
+    and a bare ``error: {}`` must not collapse to a useless fallback — the
+    raw event is kept so the failure stays diagnosable.
+    """
+    if isinstance(err, str):
+        return err
+    if not isinstance(err, dict):
+        return ""
+    data = err.get("data")
+    if isinstance(data, dict) and data.get("message"):
+        return str(data["message"])
+    if isinstance(data, str) and data:
+        return data
+    if err.get("message"):
+        return str(err["message"])
+    if err.get("name"):
+        return str(err["name"])
+    return json.dumps(ev, ensure_ascii=False)[:500]
+
+
 def _parse_events(raw: str):
     """Full parse: (text, input, output, errors, cache_read, cache_write).
 
@@ -136,10 +160,14 @@ def _parse_events(raw: str):
                 in_tok += int(tok.get("input") or 0) + int(cache.get("read") or 0) \
                     + int(cache.get("write") or 0)
                 out_tok += int(tok.get("output") or 0) + int(tok.get("reasoning") or 0)
-        elif ev.get("type") == "error":
-            err = ev.get("error") or {}
-            msg = (err.get("data") or {}).get("message") or err.get("name") or "opencode error"
-            errors.append(str(msg))
+        elif ev.get("type") in ("error", "retry"):
+            # opencode retries a rate-limited request internally and reports
+            # each attempt as a "retry" event; the final failure may carry
+            # no message at all. Keep the first occurrence of each distinct
+            # message so a repeated 429 does not flood the error tail.
+            msg = _error_text(ev.get("error") or {}, ev)
+            if msg and msg not in errors:
+                errors.append(msg)
     if not texts and not seen_usage and not errors:
         return raw, None, None, [], None, None
     return "\n".join(texts), (in_tok if seen_usage else None), \
@@ -369,6 +397,12 @@ class OpenCodeExecutor:
                 _parse_events(raw_out)
             if json_errors:
                 raw_err = (raw_err + "\n" + "\n".join(json_errors)).strip()
+        if (proc.returncode not in (0, None) and not timed_out
+                and not raw_out.strip() and not raw_err.strip()):
+            # A silent non-zero exit: record the code instead of leaving an
+            # empty stderr that classifies as a bare implementation error.
+            raw_err = (f"opencode exited with code {proc.returncode} "
+                       "and produced no output")
         return ExecutionResult(
             execution_id=execution_id, task_id=task.id, worker_id=worker_id,
             exit_code=proc.returncode if proc.returncode is not None else -9,

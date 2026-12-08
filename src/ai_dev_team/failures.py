@@ -47,6 +47,10 @@ _PERMANENT_PROVIDER = (
     "insufficient quota", "quota exhausted",
     "not in good standing",
     "no active credentials",
+    # OpenRouter free tier: 50 free-model requests/day, reset 00:00 UTC.
+    # The same request today gets the same 429, so retrying only burns
+    # attempts; the task blocks until the quota resets or credits are added.
+    "free-models-per-day",
 )
 
 

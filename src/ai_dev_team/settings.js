@@ -383,10 +383,12 @@ function pickProviderRecommendation(prov, models, used){
 
 // One click: the strongest model that suits this role's output needs —
 // OpenRouter picks from its free catalog; other providers pick from their
-// own live model list, staying on the same provider.
+// own live model list, staying on the same provider. The provider dropdown
+// is the authority: the model field may still hold the previous provider's
+// id right after the user switches provider.
 async function applyRecommended(a, out){
   const role=(a.role||"").toUpperCase();
-  const prov=(a.model||"").split("/")[0]||a.provider;
+  const prov=a.provider||(a.model||"").split("/")[0];
   if(!isOpenRouter(prov)){
     out.className="result"; out.textContent=`正在读取 ${prov} 的在线模型列表…`;
     const res=await loadProviderModels(prov);
