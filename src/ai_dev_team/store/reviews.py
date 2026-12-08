@@ -215,6 +215,31 @@ class ReviewStore:
             self._transition(conn, task_id, S.REWORK, expected=S.REVIEWING, reason=reason)
             return self._requeue_rework(conn, task_id, failures, source=source)
 
+    def fail_review_error(self, task_id: str, error: str) -> TaskStatus:
+        """Reviewer call failed and the pipeline gave up retrying: REVIEWING -> BLOCKED.
+
+        A failed review is not a code problem, so it must not go back to the Developer
+        as REWORK, and it must not sit silently in REVIEWING: nothing re-triggers a
+        REVIEWING task (the scheduler only fires on TESTING entry; resume_stuck only
+        runs on restart), and the board never surfaces the REVIEW_ERROR artifact, so
+        a parked task waits forever with no feedback. Escalate like the rework-budget
+        path: BLOCKED with a decision question in ``last_error`` so the issues page
+        surfaces it under 需裁决, and a MANAGER_REPLAN event carrying the cause.
+        Fix the Reviewer config, then retry blocked tasks.
+        """
+        first = (error.strip().splitlines() or [""])[0][:500]
+        with self.db.transaction() as conn:
+            self._transition(
+                conn, task_id, S.BLOCKED, expected=S.REVIEWING,
+                reason="reviewer call failed",
+                extra_sql=", last_error=?",
+                extra_params=((f"需裁决：审核失败：{first}。请先修好 Reviewer 配置"
+                              "（模型/Key/额度），再重试阻塞任务。"),),
+            )
+            self._event(conn, "MANAGER_REPLAN", task_id=task_id,
+                        cause="reviewer call failed", error=error[:2000])
+        return S.BLOCKED
+
     def merge_failed(self, task_id: str, fixes: list[str]) -> TaskStatus:
         """Merge conflict or post-merge regression: MERGE_QUEUED -> REWORK -> READY/BLOCKED."""
         with self.db.transaction() as conn:

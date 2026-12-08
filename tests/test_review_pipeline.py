@@ -186,12 +186,22 @@ def test_reviewer_rework_then_fix_then_pass(repo, ws, tmp_path, monkeypatch):
     assert p.process("T1") == S.MERGE_QUEUED
 
 
-def test_review_worker_failure_keeps_reviewing_and_can_retry(repo, ws, tmp_path, monkeypatch):
+def test_review_worker_failure_escalates_to_blocked_and_retry_blocked_recovers(repo, ws, tmp_path, monkeypatch):
     make_task(repo)
     (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
     monkeypatch.setenv("AI_DEV_TEAM_REVIEW_FAKE", str(tmp_path / "missing.json"))
     p = pipeline(repo, ws, tmp_path)
-    assert p.process("T1") == S.REVIEWING
+    assert p.process("T1") == S.BLOCKED
+    assert repo.get_task("T1")["last_error"].startswith("需裁决：审核失败")
+    assert repo.latest_artifact("T1", "REVIEW_ERROR") is not None
+    # Fix the reviewer, then retry blocked tasks: the task re-queues and the
+    # review runs again on the same code.
+    assert repo.retry_blocked("p1") == ["T1"]
+    assert repo.status_of("T1") == S.READY
+    c = repo.claim_next("developer-a", "m", 60)
+    repo.mark_running(c)
+    repo.finish_execution(c, success=True, exit_code=0)
+    assert repo.status_of("T1") == S.TESTING
     monkeypatch.setenv("AI_DEV_TEAM_REVIEW_FAKE", str(verdict_file(tmp_path)))
     assert p.process("T1") == S.MERGE_QUEUED
 
@@ -216,7 +226,7 @@ def test_rate_limited_review_waits_and_retries_once(repo, ws, tmp_path, monkeypa
     assert sleeps == [60.0] and len(attempts) == 2
 
 
-def test_non_transient_review_error_is_not_retried(repo, ws, tmp_path):
+def test_non_transient_review_error_escalates_to_blocked(repo, ws, tmp_path):
     make_task(repo)
     (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
     p = pipeline(repo, ws, tmp_path)
@@ -228,8 +238,26 @@ def test_non_transient_review_error_is_not_retried(repo, ws, tmp_path):
         raise RuntimeError("review worker failed (exit 1): ValidationError")
 
     p.reviewer.review = broken
-    assert p.process("T1") == S.REVIEWING
+    assert p.process("T1") == S.BLOCKED
     assert sleeps == [] and len(attempts) == 1
+    assert repo.get_task("T1")["last_error"].startswith("需裁决：审核失败")
+
+
+def test_transient_review_error_escalates_after_attempts_exhausted(repo, ws, tmp_path):
+    make_task(repo)
+    (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    p = pipeline(repo, ws, tmp_path)
+    sleeps, attempts = [], []
+    p.sleep = sleeps.append
+
+    def flaky(inp, diff_empty):
+        attempts.append(1)
+        raise RuntimeError("review worker failed (exit 1): litellm.RateLimitError: 429")
+
+    p.reviewer.review = flaky
+    assert p.process("T1") == S.BLOCKED
+    assert sleeps == [60.0] and len(attempts) == 2
+    assert repo.get_task("T1")["last_error"].startswith("需裁决：审核失败")
 
 
 def _inp(ws, tests_passed=True):

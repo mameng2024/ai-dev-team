@@ -193,14 +193,21 @@ class ReviewPipeline:
                 result, out = self.reviewer.review(inp, diff_empty=diff.empty)
                 self._end_live(live)
                 break
-            except Exception as exc:  # noqa: BLE001 - stays REVIEWING; `review` command retries
+            except Exception as exc:  # noqa: BLE001 - give up -> escalate, never park in REVIEWING
                 self._end_live(live, f"{type(exc).__name__}: {exc}")
                 log.error("%s: review failed (attempt %d/%d): %s", task_id, attempt,
                           self.review_attempts, exc)
                 self.repo.add_artifact(task_id, "REVIEW_ERROR",
                                        {"error": str(exc)[:2000], "attempt": attempt})
                 if attempt == self.review_attempts or not _transient_text(str(exc)):
-                    return TaskStatus.REVIEWING
+                    # Giving up: escalate to BLOCKED with a decision question instead
+                    # of parking silently in REVIEWING. Nothing re-triggers a REVIEWING
+                    # task (the scheduler only fires on TESTING entry; resume_stuck
+                    # only runs on restart), and the board never surfaces the
+                    # REVIEW_ERROR artifact, so a parked task waits forever with no
+                    # feedback. BLOCKED surfaces under 需裁决; fix the Reviewer
+                    # config, then retry blocked tasks.
+                    return self.repo.fail_review_error(task_id, str(exc))
                 # Rate limits on shared free pools usually clear within a minute.
                 self.sleep(self.review_pause_s)
         self.repo.record_usage(out.model, out.input_tokens, out.output_tokens, "OK",
