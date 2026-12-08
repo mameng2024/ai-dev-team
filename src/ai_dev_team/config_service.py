@@ -84,10 +84,42 @@ def check(data: dict) -> tuple[list[str], list[str]]:
     return [], warnings
 
 
+# OpenCode ships these providers built in: at their default baseURL they need
+# no entry in opencode.json (the API key alone is enough). A custom baseURL
+# still needs an entry, as does any provider not listed here.
+OPENCODE_BUILTIN_BASES: dict[str, str] = {
+    "openrouter": "https://openrouter.ai/api/v1",
+    "anthropic": "https://api.anthropic.com/v1",
+    "openai": "https://api.openai.com/v1",
+    "google": "https://generativelanguage.googleapis.com/v1beta",
+    "deepseek": "https://api.deepseek.com/v1",
+    "xai": "https://api.x.ai/v1",
+    "groq": "https://api.groq.com/openai/v1",
+    "mistral": "https://api.mistral.ai/v1",
+    "ollama": "http://localhost:11434/v1",
+}
+
+
+def _opencode_configured_bases(doc: dict) -> dict[str, str]:
+    """baseURL -> entry name already present in opencode.json, from both the
+    ``provider`` section (``options.baseURL``) and the ``providers`` section
+    (``settings.baseURL``, falling back to ``options.baseURL``)."""
+    configured: dict[str, str] = {}
+    for section in ("provider", "providers"):
+        for name, entry in (doc.get(section) or {}).items():
+            entry = entry or {}
+            url = ((entry.get("settings") or {}).get("baseURL")
+                   or (entry.get("options") or {}).get("baseURL"))
+            if url:
+                configured.setdefault(str(url).rstrip("/"), name)
+    return configured
+
+
 def _opencode_provider_warnings(reg: ModelRegistry) -> list[str]:
     """Developers running through OpenCode need a matching provider entry (with the
     same baseURL) in ~/.config/opencode/opencode.json; warn for each custom-base
-    provider that is missing there. Never raises: this is advisory only."""
+    provider that is missing there. Built-in providers at their default baseURL
+    need no entry. Never raises: this is advisory only."""
     try:
         bases: dict[str, str] = {}
         for a in reg.by_role(AgentRole.DEVELOPER):
@@ -95,17 +127,17 @@ def _opencode_provider_warnings(reg: ModelRegistry) -> list[str]:
                 continue
             p = reg.providers.get(a.provider)
             if p is not None and p.api_base:
-                bases[p.api_base.rstrip("/")] = a.provider
+                base = p.api_base.rstrip("/")
+                if OPENCODE_BUILTIN_BASES.get(a.provider) == base:
+                    continue  # OpenCode ships this provider; no entry needed
+                bases[base] = a.provider
         if not bases:
             return []
-        configured: set[str] = set()
+        configured: dict[str, str] = {}
         cfg_path = Path.home() / ".config" / "opencode" / "opencode.json"
         if cfg_path.is_file():
             doc = json.loads(cfg_path.read_text(encoding="utf-8"))
-            for entry in (doc.get("provider") or {}).values():
-                url = ((entry or {}).get("options") or {}).get("baseURL")
-                if url:
-                    configured.add(str(url).rstrip("/"))
+            configured = _opencode_configured_bases(doc)
         return [f"Developer 使用 OpenCode 执行器，但 ~/.config/opencode/opencode.json 里"
                 f"没有 baseURL 为 {base} 的 provider（{name}）：Developer 调用会失败，"
                 "请在设置页的执行器区补上"
@@ -301,15 +333,19 @@ def _opencode_json_path() -> Path:
 def _opencode_needed_providers(reg: ModelRegistry) -> dict[str, dict]:
     """Providers that OpenCode-driven Developers use and that have a custom
     api_base: base -> {provider, api_key_env}. These need a matching provider
-    entry in opencode.json."""
+    entry in opencode.json. Built-in providers at their default baseURL are
+    not needed: OpenCode ships them."""
     out: dict[str, dict] = {}
     for a in reg.by_role(AgentRole.DEVELOPER):
         if a.executor != "opencode":
             continue
         p = reg.providers.get(a.provider)
         if p is not None and p.api_base:
-            out[p.api_base.rstrip("/")] = {"provider": a.provider,
-                                           "api_key_env": p.api_key_env}
+            base = p.api_base.rstrip("/")
+            if OPENCODE_BUILTIN_BASES.get(a.provider) == base:
+                continue
+            out[base] = {"provider": a.provider,
+                         "api_key_env": p.api_key_env}
     return out
 
 
@@ -329,11 +365,7 @@ def opencode_config_status(data: dict) -> dict:
     reg = ModelRegistry.model_validate(json.loads(json.dumps(data)))
     needed = _opencode_needed_providers(reg)
     doc = _read_opencode_json()
-    present: dict[str, str] = {}
-    for entry_name, entry in (doc.get("provider") or {}).items():
-        url = ((entry or {}).get("options") or {}).get("baseURL")
-        if url:
-            present[str(url).rstrip("/")] = entry_name
+    present = _opencode_configured_bases(doc)
     rows = [{"provider": info["provider"], "api_base": base,
              "api_key_env": info["api_key_env"],
              "present": base in present, "entry": present.get(base)}
@@ -353,10 +385,8 @@ def write_opencode_provider(data: dict, provider_name: str) -> dict:
     path = _opencode_json_path()
     doc = _read_opencode_json()
     providers = doc.setdefault("provider", {})
-    for entry in providers.values():
-        url = ((entry or {}).get("options") or {}).get("baseURL")
-        if url and str(url).rstrip("/") == base:
-            return opencode_config_status(data)  # already there; nothing to do
+    if base in _opencode_configured_bases(doc):
+        return opencode_config_status(data)  # already there; nothing to do
     backup = None
     if path.is_file():
         backup = path.with_name(f"opencode.json.bak-{datetime.now():%Y%m%d-%H%M%S}")
