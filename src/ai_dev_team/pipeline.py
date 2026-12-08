@@ -24,7 +24,7 @@ from .handoff import (
 )
 from .pretest import PreTestReport, PreTestValidator
 from .repository import TaskRepository
-from .reviewer import Reviewer, build_input
+from .reviewer import Reviewer, build_input, lint_attempt
 from .tester import Tester, TestReport, _workspace_stamp
 
 log = logging.getLogger(__name__)
@@ -172,6 +172,14 @@ class ReviewPipeline:
         """Reviewer stage: deterministic preflight first, then the Reviewer LLM."""
         ws = self.workspace_fn(task_id)
         report = report or self._reusable_report(task_id, ws)
+        # v10.40: lint auto-fix runs in the attempt worktree BEFORE the diff
+        # is collected, so the fixes land in the attempt's diff and get
+        # merged. --fix applies safe fixes only (no --unsafe-fixes), so the
+        # test report that already ran stays valid. A diff passed in from
+        # process() is re-collected when the fix touched anything.
+        lint = lint_attempt(ws, self._base(task_id))
+        if lint.fixed_files:
+            diff = None
         diff = diff or collect_diff(ws, self._base(task_id))
         task = self.repo.task_spec(task_id)
         attempt = (self.attempt_manager.latest(task_id)
@@ -215,6 +223,14 @@ class ReviewPipeline:
                   self.reviewer.verifier.command_checks(ws, contract)),
             ]
             self.repo.add_artifact(task_id, "CONTRACT_REPORT", contract_report)
+        if lint.remaining:
+            # v10.40: the exact ruff lines (file:line:col + rule + message)
+            # go back to the Developer as rework notes, so it knows
+            # precisely what to fix. The same-failure-twice rule in
+            # _requeue_rework still escalates to BLOCKED — a lint error the
+            # model cannot fix is a decision for a person, not a loop.
+            log.info("%s: lint still failing after auto-fix -> rework", task_id)
+            return self.repo.fail_review(task_id, lint.failures(), source="ruff · Lint")
         # v10.39: validate the tester->reviewer handoff before the Reviewer
         # model is called — a missing diff, test report or contract report
         # escalates instead of producing a hallucinated demand downstream.
@@ -225,7 +241,7 @@ class ReviewPipeline:
             return self.repo.fail_review_error(task_id, str(exc))
         inp = build_input(task, self.repo.rework_notes(task_id), diff, report,
                           contract=contract, contract_report=contract_report,
-                          workspace=ws)
+                          workspace=ws, lint=lint.summary())
         for attempt in range(1, self.review_attempts + 1):
             live = self._start_live(task_id)
             try:

@@ -18,8 +18,10 @@ critical/major findings or a low score all block a PASS.
 from __future__ import annotations
 
 import ast
+import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -30,7 +32,7 @@ from pydantic import BaseModel, Field
 from .contract import RequirementContract
 from .contract_verifier import ContractReport, ContractVerifier
 from .domain import ReviewFinding, ReviewResult, TaskSpec, allowed_files
-from .gitdiff import DiffBundle
+from .gitdiff import DiffBundle, is_junk
 from .tester import TestReport, resolve_command, scrubbed_env, workspace_env
 
 PASS_MIN_SCORE = 70
@@ -56,6 +58,10 @@ class ReviewInput(BaseModel):
     # percent/history/CLI tests existed; the diff only touched calc_demo.py).
     # Empty when no test run was available to map status onto.
     test_inventory: str = ""
+    # Lint state after `ruff check --fix` in the attempt worktree (v10.40).
+    # The Reviewer previously never saw lint until acceptance; the summary
+    # always carries something (clean, fixed, remaining, or the skip reason).
+    lint: str = ""
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -183,6 +189,139 @@ def test_inventory(workspace: Path, report: TestReport) -> str:
     return body
 
 
+# --- Lint auto-fix (v10.40) -------------------------------------------------
+#
+# The acceptance gate runs `ruff check` on the integration branch and a
+# failing lint blocks acceptance — but the Developer never got a chance to
+# fix it: no auto-fix ran, and the model never saw the exact locations.
+# So lint is fixed where the attempt still lives: in _review, before the
+# diff is collected, `ruff check --fix` runs on the changed Python files in
+# the attempt worktree (safe fixes only — no --unsafe-fixes, so the test
+# report that already ran stays valid), the files it touches land in the
+# attempt's diff and get merged like any other change, and the remaining
+# errors — quoted by ruff with exact file:line:col + rule + message — go
+# back to the Developer as rework notes. Only errors that survive auto-fix
+# AND a model rework can still block acceptance: the acceptance lint stays
+# a check-only final gate on the integration branch, because fixing there
+# would write to integration with no attempt, review or merge record.
+
+LINT_MAX_CHARS = 3000
+LINT_TIMEOUT_S = 120
+
+
+class LintResult(BaseModel):
+    """Outcome of the review-phase lint step for one attempt."""
+    clean: bool
+    skipped: str = ""        # non-empty when lint did not run at all
+    fixed_files: list[str] = Field(default_factory=list)
+    remaining: str = ""      # concise ruff output of the re-check, bounded
+
+    def failures(self) -> list[str]:
+        """One entry per remaining error, each carrying its exact location.
+
+        Only ruff's `path:line:col: CODE message` lines count — the trailing
+        "Found N errors." summary line is not a location and is dropped, so
+        a rework note never carries a bare count as a fix.
+        """
+        return [ln for ln in self.remaining.splitlines()
+                if re.match(r"^[^:\s]+:\d+:\d+: [A-Z]+\d+ ", ln)]
+
+    def summary(self) -> str:
+        """The lint section of the review prompt."""
+        if self.skipped:
+            return self.skipped
+        lines = []
+        if self.fixed_files:
+            lines.append(
+                f"ruff check --fix auto-fixed {len(self.fixed_files)} file(s) in the "
+                f"attempt worktree (safe fixes only): {', '.join(self.fixed_files)}")
+        if self.clean:
+            lines.append("ruff check: clean")
+        else:
+            lines.append("ruff check found problems (after auto-fix):\n" + self.remaining)
+        return "\n".join(lines)
+
+
+def _git_out(workspace: Path, *args: str) -> str:
+    r = subprocess.run(["git", "-C", str(workspace), *args], capture_output=True,
+                       text=True, check=False, timeout=60)
+    return r.stdout if r.returncode == 0 else ""
+
+
+def _changed_py_files(workspace: Path, base_ref: str) -> list[str]:
+    """Changed Python files in the attempt worktree, tracked + untracked.
+
+    Mirrors collect_diff's file collection (merge-base, diff --name-status,
+    ls-files --others) so the auto-fix scopes to exactly the files the
+    Reviewer will judge — never the whole tree, so a pre-existing lint
+    problem in an untouched file cannot leak into this task's diff.
+    Deleted files do not exist in the worktree and are excluded.
+    """
+    try:
+        merge_base = _git_out(workspace, "merge-base", base_ref, "HEAD").strip() or base_ref
+        paths: list[str] = []
+        for line in _git_out(workspace, "diff", "--name-only", "-M", merge_base).splitlines():
+            path = line.strip()
+            if path.endswith(".py") and (workspace / path).is_file():
+                paths.append(path)
+        for line in _git_out(workspace, "ls-files", "--others",
+                             "--exclude-standard").splitlines():
+            path = line.strip()
+            if (path.endswith(".py") and not is_junk(path)
+                    and (workspace / path).is_file()):
+                paths.append(path)
+        return sorted(set(paths))
+    except Exception:  # noqa: BLE001 - lint is best-effort; never break the review
+        return []
+
+
+def _file_hash(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def lint_attempt(workspace: Path, base_ref: str) -> LintResult:
+    """Auto-fix lint in the attempt worktree, then re-check to judge.
+
+    Runs `ruff check --fix` on the changed Python files (in place, so the
+    fixes land in the attempt's diff), then `ruff check` again; the
+    re-check's output is the authoritative remaining-error list. A skipped
+    lint (no Python files changed, ruff missing, ruff did not run) reports
+    clean with the reason — a missing linter must never fail a review.
+    """
+    py_files = _changed_py_files(workspace, base_ref)
+    if not py_files:
+        return LintResult(clean=True, skipped="(no Python files changed)")
+    binary = shutil.which("ruff")
+    base_argv = ([binary, "check"] if binary else
+                 [sys.executable, "-m", "ruff", "check"])
+    before = {p: _file_hash(workspace / p) for p in py_files}
+    try:
+        subprocess.run([*base_argv, "--fix", *py_files], cwd=workspace,
+                       capture_output=True, text=True, timeout=LINT_TIMEOUT_S,
+                       check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return LintResult(clean=True, skipped=f"(ruff --fix did not run: {exc})")
+    fixed = sorted(p for p in py_files if _file_hash(workspace / p) != before[p])
+    try:
+        proc = subprocess.run([*base_argv, "--output-format=concise", *py_files],
+                              cwd=workspace, capture_output=True, text=True,
+                              timeout=LINT_TIMEOUT_S, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return LintResult(clean=True, skipped=f"(ruff did not run: {exc})",
+                          fixed_files=fixed)
+    out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    if "No module named ruff" in out or "No module named 'ruff'" in out:
+        return LintResult(clean=True,
+                          skipped="(ruff is not installed in this environment; lint skipped)",
+                          fixed_files=fixed)
+    if proc.returncode == 0:
+        return LintResult(clean=True, fixed_files=fixed)
+    return LintResult(clean=False, fixed_files=fixed, remaining=out[:LINT_MAX_CHARS])
+
+
 # A contract file the task did not touch is invisible to the Reviewer: the
 # diff only carries the task's own change (T092: calc_demo.py was changed by
 # earlier tasks, so the Reviewer kept demanding its diff). Show the contract
@@ -268,7 +407,7 @@ def referenced_source(workspace: Path | None,
 def build_input(task: TaskSpec, previous_fixes: list[str], diff: DiffBundle,
                 tests: TestReport, contract: RequirementContract | None = None,
                 contract_report: dict | None = None,
-                workspace: Path | None = None) -> ReviewInput:
+                workspace: Path | None = None, lint: str = "") -> ReviewInput:
     warnings = []
     if diff.deleted_tests:
         warnings.append(f"test files deleted: {diff.deleted_tests}")
@@ -295,7 +434,7 @@ def build_input(task: TaskSpec, previous_fixes: list[str], diff: DiffBundle,
                        previous_fixes=previous_fixes, diff_files=files,
                        diff_patch=diff.patch, diff_truncated=diff.truncated,
                        test_summary=tests.summary(), tests_passed=tests.passed,
-                       referenced_source=ref, test_inventory=inventory,
+                       referenced_source=ref, test_inventory=inventory, lint=lint,
                        warnings=warnings)
 
 
@@ -324,6 +463,7 @@ def render_prompt(inp: ReviewInput) -> str:
            if inp.referenced_source else "")
     inventory = (f"\n## Existing tests (already in the codebase, not necessarily in this diff)\n"
                  f"{inp.test_inventory}\n" if inp.test_inventory else "")
+    lint_section = (f"\n## Lint (ruff, after auto-fix)\n{inp.lint}\n" if inp.lint else "")
     return f"""# Task {inp.task.id}: {inp.task.title}
 
 {inp.task.description}
@@ -342,7 +482,7 @@ def render_prompt(inp: ReviewInput) -> str:
 
 ## Test report
 {inp.test_summary}
-{inventory}
+{inventory}{lint_section}
 ## Changed files
 {chr(10).join(inp.diff_files) or "(none)"}
 
@@ -358,7 +498,11 @@ evidence instead of asking the Developer to "provide the result" of a
 command whose output is already quoted. The existing-tests list above shows
 the tests that already cover the behaviour, with their pass/fail — when a
 criterion is covered by a named, passing test there, identify that test
-instead of demanding the Developer "add or identify tests" for it. Look for: broken existing behaviour,
+instead of demanding the Developer "add or identify tests" for it. The lint
+section above already ran `ruff check --fix` in the attempt worktree and
+quotes any remaining errors with exact file:line:col locations — if one
+remains, list it in required_fixes with its exact location instead of
+asking the Developer to 'run the linter'. Look for: broken existing behaviour,
 concurrency and resource-release bugs, missed edge cases, security problems, tests that
 do not actually cover the requirement, and changes that only make tests pass without
 meeting the requirement. Every finding needs file/line evidence. REWORK must list concrete
