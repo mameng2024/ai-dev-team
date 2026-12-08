@@ -3,8 +3,10 @@
 Independence rules
 - The model call runs in a *separate OS process* (`python -m ai_dev_team.review_worker`),
   fresh session, its own model (config `reviewer`), read-only: it gets text, no tools.
-- Its input is only: task, acceptance criteria, earlier required fixes, the Git diff and
-  the test report. Never the Developer's stdout, reasoning or session id.
+- Its input is only: task, acceptance criteria, earlier required fixes, the Git diff,
+  the test report, the requirement contract with its check results, and the
+  source of contract files the diff does not touch. Never the Developer's
+  stdout, reasoning or session id.
 
 Veto power
 The Reviewer has two layers. Before the model is called, a deterministic preflight
@@ -15,6 +17,7 @@ critical/major findings or a low score all block a PASS.
 """
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import sys
@@ -43,6 +46,9 @@ class ReviewInput(BaseModel):
     diff_truncated: bool = False
     test_summary: str
     tests_passed: bool
+    # Source of contract artifacts the diff does not touch (see
+    # referenced_source). Empty when every artifact is in the diff.
+    referenced_source: str = ""
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -66,9 +72,92 @@ class ReviewOutput(BaseModel):
     calls: list[dict] = []  # each model call's prompt and reply, recorded by the pipeline
 
 
+# A contract file the task did not touch is invisible to the Reviewer: the
+# diff only carries the task's own change (T092: calc_demo.py was changed by
+# earlier tasks, so the Reviewer kept demanding its diff). Show the contract
+# artifacts that are absent from the diff, bounded, read-only.
+REFERENCED_SOURCE_MAX_CHARS = 6000
+REFERENCED_SOURCE_SMALL_FILE_LINES = 200
+
+
+def _symbol_source(source: str, name: str) -> str | None:
+    """Source text of one named symbol: `name`, or `Class.method`."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    wanted = name.split(".")
+
+    def find(nodes, depth: int) -> str | None:
+        for node in nodes:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if node.name != wanted[depth]:
+                continue
+            if depth == len(wanted) - 1:
+                return ast.get_source_segment(source, node)
+            if isinstance(node, ast.ClassDef):
+                return find(node.body, depth + 1)
+            return None
+        return None
+
+    return find(tree.body, 0)
+
+
+def referenced_source(workspace: Path | None,
+                      contract: RequirementContract | None,
+                      diff_paths: set[str]) -> str:
+    """Source of contract artifacts absent from the diff, for the Reviewer.
+
+    Read-only: reads files from the workspace, runs nothing. A small file
+    (<=200 lines) is shown in full — it contains the named symbols; a larger
+    file contributes only the named symbols' bodies; anything else gets a
+    headed truncation note. The whole section is capped; the cap is noted
+    when hit.
+    """
+    if workspace is None or contract is None:
+        return ""
+    paths = list(dict.fromkeys([*contract.artifacts, *contract.symbols]))
+    chunks: list[str] = []
+    for path in paths:
+        if path in diff_paths:
+            continue
+        if path.startswith(("/", "~", "../")) or ".." in Path(path).parts:
+            continue
+        target = workspace / path
+        if not target.is_file():
+            continue
+        try:
+            text = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            chunks.append(f"### {path}\n(unreadable)")
+            continue
+        names = contract.symbols.get(path, [])
+        lines = text.splitlines()
+        if len(lines) <= REFERENCED_SOURCE_SMALL_FILE_LINES:
+            chunks.append(f"### {path}\n```\n{text.rstrip()}\n```")
+        elif names and path.endswith(".py"):
+            bodies = []
+            for name in names:
+                body = _symbol_source(text, name)
+                bodies.append(body if body is not None
+                              else f"(symbol {name} not found in {path})")
+            chunks.append(f"### {path}\n```python\n" + "\n\n".join(bodies) + "\n```")
+        else:
+            head = "\n".join(lines[:40])
+            chunks.append(f"### {path}\n({len(lines)} lines; first 40 shown)\n```\n{head}\n```")
+    if not chunks:
+        return ""
+    body = "\n\n".join(chunks)
+    if len(body) > REFERENCED_SOURCE_MAX_CHARS:
+        body = body[:REFERENCED_SOURCE_MAX_CHARS] + "\n(truncated: referenced source exceeds the cap)"
+    return body
+
+
 def build_input(task: TaskSpec, previous_fixes: list[str], diff: DiffBundle,
                 tests: TestReport, contract: RequirementContract | None = None,
-                contract_report: dict | None = None) -> ReviewInput:
+                contract_report: dict | None = None,
+                workspace: Path | None = None) -> ReviewInput:
     warnings = []
     if diff.deleted_tests:
         warnings.append(f"test files deleted: {diff.deleted_tests}")
@@ -88,12 +177,13 @@ def build_input(task: TaskSpec, previous_fixes: list[str], diff: DiffBundle,
         warnings.append("deterministic contract checks failed: " + "; ".join(
             c.get("name", "") for c in contract_report.get("checks", []) if not c.get("passed")))
     files = [f"{f.status} {f.path} (+{f.added}/-{f.removed})" for f in diff.files]
+    ref = referenced_source(workspace, contract, {f.path for f in diff.files})
     return ReviewInput(task=task, original_request=contract.request if contract else "",
                        contract=contract, contract_report=contract_report,
                        previous_fixes=previous_fixes, diff_files=files,
                        diff_patch=diff.patch, diff_truncated=diff.truncated,
                        test_summary=tests.summary(), tests_passed=tests.passed,
-                       warnings=warnings)
+                       referenced_source=ref, warnings=warnings)
 
 
 def render_prompt(inp: ReviewInput) -> str:
@@ -117,6 +207,8 @@ def render_prompt(inp: ReviewInput) -> str:
             contract_lines.append(f"Contract check [{state}] {check.get('name', '')}"
                                   + (f": {check.get('detail')}" if check.get("detail") else ""))
     contract_text = "\n".join(contract_lines) or "(no explicit contract)"
+    ref = (f"\n## Referenced source (not in this diff)\n{inp.referenced_source}\n"
+           if inp.referenced_source else "")
     return f"""# Task {inp.task.id}: {inp.task.title}
 
 {inp.task.description}
@@ -143,8 +235,12 @@ def render_prompt(inp: ReviewInput) -> str:
 ```diff
 {inp.diff_patch}
 ```
-
-Check each acceptance criterion against the diff. Look for: broken existing behaviour,
+{ref}
+Check each acceptance criterion against the diff, the test report, the
+contract checks and the referenced source above. The test report and
+contract checks quote the actual command output — judge against that
+evidence instead of asking the Developer to "provide the result" of a
+command whose output is already quoted. Look for: broken existing behaviour,
 concurrency and resource-release bugs, missed edge cases, security problems, tests that
 do not actually cover the requirement, and changes that only make tests pass without
 meeting the requirement. Every finding needs file/line evidence. REWORK must list concrete

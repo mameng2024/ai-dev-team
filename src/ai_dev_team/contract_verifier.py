@@ -567,15 +567,17 @@ class ContractVerifier:
         passed = all(c.passed for c in checks)
         return ContractReport(task_id=task.id, passed=passed, checks=checks)
 
-    def verify_plan(self, workspace: Path,
-                    contract: RequirementContract) -> ContractReport:
-        checks: list[ContractCheck] = []
+    def command_checks(self, workspace: Path,
+                       contract: RequirementContract) -> list[ContractCheck]:
+        """Run the contract's commands; pass/fail is by exit code only.
+
+        A passing command records its bounded stdout tail as detail (T092: the
+        Reviewer kept demanding the CLI output because a passing check
+        contributed nothing but PASS). Failure detail is unchanged.
+        """
         from .acceptance import unsafe_command
-        for artifact in contract.artifacts:
-            checks.append(self._path_check(workspace, artifact))
-        for artifact, names in contract.symbols.items():
-            if names:
-                checks.append(self._symbol_check(workspace, artifact, names))
+
+        checks: list[ContractCheck] = []
         for argv in contract.commands:
             label = "command:" + shlex.join(argv)
             why = unsafe_command(argv, root=workspace)
@@ -594,11 +596,24 @@ class ContractVerifier:
                                             detail=str(exc)))
                 continue
             tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()[-15:]
+            if proc.returncode == 0:
+                detail = " | ".join(tail)
+            else:
+                detail = f"exit {proc.returncode}: " + " | ".join(tail)
             checks.append(ContractCheck(
-                name=label, kind="command", passed=proc.returncode == 0,
-                detail="" if proc.returncode == 0 else
-                f"exit {proc.returncode}: " + " | ".join(tail),
+                name=label, kind="command", passed=proc.returncode == 0, detail=detail,
             ))
+        return checks
+
+    def verify_plan(self, workspace: Path,
+                    contract: RequirementContract) -> ContractReport:
+        checks: list[ContractCheck] = []
+        for artifact in contract.artifacts:
+            checks.append(self._path_check(workspace, artifact))
+        for artifact, names in contract.symbols.items():
+            if names:
+                checks.append(self._symbol_check(workspace, artifact, names))
+        checks.extend(self.command_checks(workspace, contract))
         import_problems = contract_test_import_problems(workspace, contract)
         if import_problems:
             checks.append(ContractCheck(

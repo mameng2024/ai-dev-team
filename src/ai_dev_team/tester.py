@@ -69,6 +69,11 @@ class TestReport(BaseModel):
     def summary(self) -> str:
         # A narrowed run must never read as a whole-project pass: the header states the
         # scope, so stored TEST_REPORT artifacts and the Reviewer see it.
+        # T092: on a passing run the summary printed only `$ cmd -> exit 0`, so the
+        # Reviewer kept demanding the Developer "provide the result" of commands
+        # whose output the pipeline never showed it. A passing command now
+        # contributes the last 40 lines of its output (<=3000 chars, the same
+        # cap as the failure tail). Failure output is unchanged.
         header = ("overall: " + ("PASS" if self.passed else "FAIL")
                   + (" (targeted: task's own tests only)" if self.scope == "targeted" else ""))
         lines = [header]
@@ -79,6 +84,9 @@ class TestReport(BaseModel):
                          f"{' (timeout)' if c.timed_out else ''} in {c.duration_s:.1f}s")
             if c.exit_code != 0:
                 lines.append(c.output_tail[-3000:])
+            elif c.output_tail.strip():
+                tail = "\n".join(c.output_tail.strip().splitlines()[-40:])
+                lines.append(tail[-3000:])
         return "\n".join(lines)
 
     def failures(self) -> list[str]:

@@ -180,13 +180,30 @@ class ReviewPipeline:
             checked = self.reviewer.preflight(
                 ws, task, contract, diff_files=[f.path for f in diff.files],
                 base_ref=self._base(task_id))
-            self.repo.add_artifact(task_id, "CONTRACT_REPORT", checked.model_dump())
             if not checked.passed:
+                self.repo.add_artifact(task_id, "CONTRACT_REPORT", checked.model_dump())
                 log.info("%s: reviewer contract preflight failed -> rework", task_id)
                 return self.repo.fail_review(task_id, checked.failures())
             contract_report = checked.model_dump()
+            # The contract's commands are not part of the deterministic
+            # preflight (verify_task checks paths/symbols/scope only). Run
+            # them here so the Reviewer sees their actual output (T092: it
+            # kept demanding the CLI output because a passing check
+            # contributed nothing but PASS). Evidence only: this does not
+            # change the preflight verdict, so `passed` is left as the
+            # preflight decided it — a failing command still shows as a
+            # FAIL line in the prompt and, when test-covered, as a test
+            # failure. The stored artifact is the merged report, i.e. what
+            # the Reviewer actually saw.
+            contract_report["checks"] = [
+                *(contract_report.get("checks") or []),
+                *(c.model_dump() for c in
+                  self.reviewer.verifier.command_checks(ws, contract)),
+            ]
+            self.repo.add_artifact(task_id, "CONTRACT_REPORT", contract_report)
         inp = build_input(task, self.repo.rework_notes(task_id), diff, report,
-                          contract=contract, contract_report=contract_report)
+                          contract=contract, contract_report=contract_report,
+                          workspace=ws)
         for attempt in range(1, self.review_attempts + 1):
             live = self._start_live(task_id)
             try:
