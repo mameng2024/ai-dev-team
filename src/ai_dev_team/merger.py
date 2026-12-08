@@ -25,6 +25,110 @@ from .worktrees import GitError, WorktreeManager, git
 log = logging.getLogger(__name__)
 
 
+# --- Unmerged-work detection (v10.38) --------------------------------------
+#
+# Verification and obsolete completions never merge: a task can finish with
+# files that exist only on its attempt branch (T092: the 228-line
+# tests/test_integration_validation.py pinned the exact "分母不能为 0" and
+# last-5 --history assertions and was never merged to the integration
+# branch). Before such a completion closes the task, find_unmerged_source
+# scans attempt worktrees newest-first, then the legacy task worktree, and
+# returns the first one holding files the integration branch does not have.
+# The caller routes it through this same merge queue. Content is compared by
+# blob hash, so a file that merely matches integration is not "unmerged".
+
+def _ref_blob(wt: WorktreeManager, path: str, ref: str) -> str | None:
+    """Blob SHA of ``path`` on ``ref``, or None when the ref does not have it."""
+    result = git(wt.repo, "rev-parse", f"{ref}:{path}", check=False)
+    if result.returncode != 0:
+        return None
+    sha = result.stdout.strip()
+    return sha or None
+
+
+def _worktree_unmerged_files(wt: WorktreeManager, worktree: Path,
+                             owned_files: set[str]) -> list[str]:
+    """Files in ``worktree`` whose content differs from the integration branch.
+
+    Modified/deleted tracked files, plus untracked files that are owned or
+    live under tests/. Pipeline-created files outside the owned scope
+    (e.g. calc_history.json) are ignored — they are not the task's work.
+    """
+    from .gates import git_state
+
+    state = git_state(worktree, list(owned_files))
+    if state["error"]:
+        return []
+    ref = (wt.integration_branch if wt.branch_exists(wt.integration_branch)
+           else wt.default_branch)
+    unmerged: list[str] = []
+    for path in [*state["modified"], *state["untracked"], *state["conflicts"]]:
+        if path in state["untracked"] and path not in owned_files \
+                and not path.startswith("tests/"):
+            continue
+        target = worktree / path
+        ref_blob = _ref_blob(wt, path, ref)
+        if target.is_file():
+            if ref_blob is None:
+                unmerged.append(path)           # new file, not on the ref
+            else:
+                blob = git(worktree, "hash-object", path, check=False)
+                if blob.returncode != 0 or blob.stdout.strip() != ref_blob:
+                    unmerged.append(path)       # content differs from the ref
+        elif ref_blob is not None:
+            unmerged.append(path)               # deleted in the worktree
+    return unmerged
+
+
+def _branch_has_unmerged_commits(wt: WorktreeManager, attempt) -> bool:
+    """True when the attempt branch holds commits its base does not."""
+    if not attempt or not attempt.branch_name or not attempt.base_commit:
+        return False
+    if wt.is_branch_merged(attempt.branch_name):
+        return False
+    result = git(wt.repo, "rev-list", "--count",
+                 f"{attempt.base_commit}..{attempt.branch_name}", check=False)
+    try:
+        return int(result.stdout.strip() or "0") > 0
+    except ValueError:
+        return False
+
+
+def find_unmerged_source(wt: WorktreeManager, attempt_manager,
+                         task_id: str, owned_files=None) -> tuple[Path, str, object] | None:
+    """The worktree/branch/attempt holding files not on the integration branch.
+
+    Scans attempt worktrees newest-first, then the legacy task worktree.
+    Returns ``(path, branch, attempt)`` (attempt is None for the legacy
+    worktree) or None when nothing is unmerged.
+    """
+    owned = set(owned_files or ())
+    attempts = attempt_manager.history(task_id) if attempt_manager is not None else []
+    for attempt in reversed(attempts):
+        if not attempt.worktree_path:
+            continue
+        path = Path(attempt.worktree_path)
+        if not path.is_dir():
+            continue
+        if _worktree_unmerged_files(wt, path, owned) \
+                or _branch_has_unmerged_commits(wt, attempt):
+            return (path, attempt.branch_name, attempt)
+    legacy = wt.path_for(task_id)
+    if legacy.is_dir():
+        if _worktree_unmerged_files(wt, legacy, owned):
+            return (legacy, wt.branch_for(task_id), None)
+        branch = wt.branch_for(task_id)
+        if wt.branch_exists(branch) and not wt.is_branch_merged(branch):
+            result = git(wt.repo, "rev-list", "--count",
+                         f"{wt.integration_branch}..{branch}", check=False)
+            try:
+                if int(result.stdout.strip() or "0") > 0:
+                    return (legacy, branch, None)
+            except ValueError:
+                pass
+    return None
+
+
 class MergeQueue:
     def __init__(self, repo: TaskRepository, worktrees: WorktreeManager, tester: Tester,
                  cleanup: bool = True, attempt_manager=None):
@@ -43,8 +147,15 @@ class MergeQueue:
                 return attempt.worktree_path, attempt.branch_name
         return self.wt.path_for(task_id), self.wt.branch_for(task_id)
 
-    async def __call__(self, task_id: str) -> TaskStatus:
-        return await asyncio.to_thread(self.process, task_id)
+    async def __call__(self, task_id: str,
+                       source: tuple[Path, str, object] | None = None) -> TaskStatus:
+        """Merge ``task_id``; ``source`` overrides the default worktree/branch/attempt.
+
+        The scheduler passes the explicit source a verification/obsolete
+        completion found (v10.38): the attempt whose files are not yet on
+        integration — which is not necessarily the latest attempt.
+        """
+        return await asyncio.to_thread(self.process, task_id, source)
 
     def drain(self, project_id: str | None = None) -> dict[str, str]:
         out = {}
@@ -82,7 +193,8 @@ class MergeQueue:
             threading.Thread(target=run_cleanup, name=f"prune-{project_id}", daemon=True).start()
             return []
         return run_cleanup()
-    def process(self, task_id: str) -> TaskStatus:
+    def process(self, task_id: str,
+                source: tuple[Path, str, object] | None = None) -> TaskStatus:
         # Hold the repository lock from `before` through tests and reset/complete: the
         # tests run *after* the merge, so another process merging in that window would
         # have its commit wiped by this task's `reset --hard before` (or merge --abort).
@@ -92,9 +204,12 @@ class MergeQueue:
                 return status
             integ = self.wt.ensure_integration()
             self._clean_integration(integ)
-            path, branch = self._workspace_ref(task_id)
-            attempt = (self.attempt_manager.latest(task_id)
-                       if self.attempt_manager is not None else None)
+            if source is not None:
+                path, branch, attempt = source
+            else:
+                path, branch = self._workspace_ref(task_id)
+                attempt = (self.attempt_manager.latest(task_id)
+                           if self.attempt_manager is not None else None)
             if attempt is not None:
                 gate = self._integration_gate(task_id, attempt, path)
                 self.repo.add_artifact(task_id, "INTEGRATION_GATE", gate.as_dict())
@@ -105,7 +220,8 @@ class MergeQueue:
             head_task = self.wt.commit_workspace(path, f"{task_id}: reviewed changes",
                                                  branch=branch)
             if self.wt.is_branch_merged(branch):
-                return self._complete(task_id, git(integ, "rev-parse", "HEAD").stdout.strip())
+                return self._complete(task_id, git(integ, "rev-parse", "HEAD").stdout.strip(),
+                                      attempt=attempt)
             before = git(integ, "rev-parse", "HEAD").stdout.strip()
             m = git(integ, "merge", "--no-ff", "--no-edit", "-m",
                     f"Merge {task_id} ({head_task[:10]})", branch, check=False)
@@ -126,7 +242,7 @@ class MergeQueue:
                      "Make it pass together with the latest integration code."),
                     *report.failures()])
             sha = git(integ, "rev-parse", "HEAD").stdout.strip()
-            return self._complete(task_id, sha, before=before)
+            return self._complete(task_id, sha, before=before, attempt=attempt)
 
     # ---------------------------------------------------------------- helpers
     def _integration_scope(self, task_id: str, head_task: str) -> list[str] | None:
@@ -168,10 +284,12 @@ class MergeQueue:
             self.repo, task_id, attempt=attempt, workspace=path,
             test_report=report, diff=diff, worktrees=self.wt)
 
-    def _complete(self, task_id: str, sha: str, before: str | None = None) -> TaskStatus:
+    def _complete(self, task_id: str, sha: str, before: str | None = None,
+                  attempt=None) -> TaskStatus:
         self.repo.record_merge(task_id, sha)
-        attempt = (self.attempt_manager.latest(task_id)
-                   if self.attempt_manager is not None else None)
+        if attempt is None:
+            attempt = (self.attempt_manager.latest(task_id)
+                       if self.attempt_manager is not None else None)
         if attempt is not None:
             self.attempt_manager.finish(attempt, status="SUCCEEDED", final_commit=sha)
             if before:

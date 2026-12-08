@@ -42,6 +42,10 @@ log = logging.getLogger(__name__)
 WorkerFn = Callable[[TaskSpec, str], Awaitable[None]]
 WorkspaceFn = Callable[[Claim], Path]
 OnTesting = Callable[[str], Awaitable[None]]
+# Merges a task whose verification/obsolete completion found unmerged work
+# (v10.38): (task_id, source) -> final status. ``source`` is the
+# (worktree, branch, attempt) triple from find_unmerged_source.
+OnMergeQueued = Callable[[str, tuple], Awaitable[TaskStatus]]
 
 
 class Scheduler:
@@ -86,7 +90,8 @@ class DurableScheduler:
                  project_id: str | None = None, routing: dict[str, str] | None = None,
                  task_ids: list[str] | None = None,
                  verifier: VerificationRunner | None = None,
-                 attempt_manager: AttemptManager | None = None):
+                 attempt_manager: AttemptManager | None = None,
+                 on_merge_queued: OnMergeQueued | None = None):
         if not workers:
             raise ValueError("at least one developer worker is required")
         self.repo = repo
@@ -99,6 +104,7 @@ class DurableScheduler:
         self.timeout_seconds = timeout_seconds
         self.poll_seconds = poll_seconds
         self.on_testing = on_testing
+        self.on_merge_queued = on_merge_queued
         self.project_id = project_id
         self.routing = routing or {}
         # Only run the task batch from the latest plan.  Without this, reopening a
@@ -230,7 +236,9 @@ class DurableScheduler:
                 else:
                     result = await asyncio.to_thread(
                         self.verifier.run, workspace, claim.task, contract)
-                    status = self._finish_verification(claim, result)
+                    status, source = self._finish_verification(claim, result)
+                    if status == TaskStatus.MERGE_QUEUED:
+                        status = await self._drain_merge_queue(claim.task.id, source)
             else:
                 # One attempt owns one worktree and one branch. The attempt records a
                 # full SHA baseline before a Developer is even started.
@@ -247,7 +255,11 @@ class DurableScheduler:
                             if claim.attempt == 1 else None)
                 if obsolete:
                     log.info("%s: task is already done: %s", claim.task.id, obsolete)
-                    status = self.repo.complete_obsolete(claim, obsolete)
+                    source = self._unmerged_source(claim.task.id)
+                    status = self.repo.complete_obsolete(
+                        claim, obsolete, merge_queued=source is not None)
+                    if status == TaskStatus.MERGE_QUEUED:
+                        status = await self._drain_merge_queue(claim.task.id, source)
                 else:
                     prepare_prompt = getattr(self.executor, "prepare_prompt", None)
                     prompt = (prepare_prompt(claim.task, claim.rework_notes, workspace)
@@ -360,15 +372,54 @@ class DurableScheduler:
                     final_commit=final_commit)
         return status
 
+    def _unmerged_source(self, task_id: str) -> tuple | None:
+        """The attempt worktree/branch holding files not on integration, if any.
+
+        Best-effort: any failure returns None and the task completes as before,
+        so a detection error never blocks completion.
+        """
+        if self.attempt_manager is None:
+            return None
+        from .merger import find_unmerged_source
+
+        try:
+            owned = list(self.repo.task_spec(task_id).owned_files or [])
+        except (KeyError, ValueError):
+            owned = []
+        try:
+            return find_unmerged_source(
+                self.attempt_manager.wt, self.attempt_manager, task_id, owned)
+        except Exception as exc:  # noqa: BLE001 - detection must never block completion
+            log.warning("could not check %s for unmerged work: %s", task_id, exc)
+            return None
+
+    async def _drain_merge_queue(self, task_id: str, source: tuple) -> TaskStatus:
+        """Route a MERGE_QUEUED completion through the merge queue now.
+
+        Without a callback (no review/merge wiring) the task stays MERGE_QUEUED
+        for the next ``merge`` drain instead of silently completing.
+        """
+        if self.on_merge_queued is None:
+            return TaskStatus.MERGE_QUEUED
+        try:
+            return await self.on_merge_queued(task_id, source)
+        except Exception:  # a failed merge must not lose the task
+            log.exception("merge-queue callback failed for %s; left MERGE_QUEUED", task_id)
+            return TaskStatus.MERGE_QUEUED
+
     def _finish_verification(self, claim: Claim,
-                             result: VerificationResult) -> TaskStatus:
+                             result: VerificationResult) -> tuple[TaskStatus, tuple | None]:
         contract_report = result.contract.model_dump() if result.contract else None
         test_report = result.tests.model_dump() if result.tests else None
         if result.passed:
-            return self.repo.complete_verification(
-                claim, contract_report=contract_report, test_report=test_report)
+            source = self._unmerged_source(claim.task.id)
+            status = self.repo.complete_verification(
+                claim, contract_report=contract_report, test_report=test_report,
+                merge_queued=source is not None)
+            return status, source
         return self.repo.fail_verification(
-            claim, result.reason, contract_report=contract_report, test_report=test_report)
+            claim, result.reason, contract_report=contract_report,
+            test_report=test_report), None
 
     def _contract_for(self, task: TaskSpec) -> RequirementContract | None:
         data = self.repo.contract_for_task(task.id)

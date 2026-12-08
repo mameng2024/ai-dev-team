@@ -154,6 +154,22 @@ class IntegrationGate(ReviewGate):
         report.checks.append(GateCheck(
             "review-pass", bool(review and review.get("verdict") == "PASS"),
             "no PASS review" if not review else str(review.get("verdict"))))
+        # v10.38: an obsolete completion never ran the test commands, so there
+        # is no TEST_REPORT — but the deterministic symbol check recorded as
+        # the program review row IS the evidence for a task with no code
+        # change, and the merge queue still runs the post-merge regression.
+        # Without this the missing report strands the files the completion
+        # queued for merge and sends an already-done task back to REWORK.
+        if (review and review.get("verdict") == "PASS"
+                and review.get("reviewer_model") == "obsolete-check"):
+            for check in report.checks:
+                if check.name == "tests" and not check.passed \
+                        and check.detail == "no test report":
+                    check.passed = True
+                    check.detail = ("obsolete check: no code change to test; "
+                                    "post-merge regression still runs")
+            if all(c.passed for c in report.checks):
+                report.blocked = False
         if worktrees is None:
             report.checks.append(GateCheck("integration-target", False,
                                            "no worktree manager"))

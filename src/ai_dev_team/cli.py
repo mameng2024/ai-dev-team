@@ -396,6 +396,7 @@ def run(project_id: str,
     reg = settings.registry()
     devs = [WorkerSpec(a.id, a.model) for a in reg.by_role("DEVELOPER")]
     on_testing = None
+    on_merge_queued = None
     attempt_manager = None
     if dry_run:
         # Rehearse on a copy of the database: real task states never change.
@@ -499,6 +500,10 @@ def run(project_id: str,
             for tid, st in resume_stuck(repo, project_id, pipeline, merger).items():
                 print(f"resumed {tid} -> {st}")
             on_testing = review_then_merge(pipeline, merger)
+            # v10.38: a verification/obsolete completion whose attempt branch
+            # holds files not on integration routes them through this same
+            # merge queue instead of completing with "nothing merged".
+            on_merge_queued = lambda task_id, source: merger(task_id, source=source)
     latest = None if all_tasks else repo.latest_plan(project_id)
     scope_ids = latest["task_ids"] if latest else None
     if scope_ids is not None:
@@ -509,6 +514,7 @@ def run(project_id: str,
     eff_concurrency, _ = reg.effective_concurrency()
     sched = DurableScheduler(
         repo, executor, devs, workspace_fn, on_testing=on_testing,
+        on_merge_queued=on_merge_queued,
         routing=reg.developer_routing,
         max_concurrency=eff_concurrency,
         lease_seconds=reg.defaults.lease_seconds,

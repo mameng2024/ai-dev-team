@@ -87,12 +87,19 @@ class ReviewStore:
              "[]"),
         )
 
-    def complete_obsolete(self, claim: Claim, reason: str) -> TaskStatus:
+    def complete_obsolete(self, claim: Claim, reason: str,
+                          *, merge_queued: bool = False) -> TaskStatus:
         """Finish a claimed task whose work is already on the integration branch.
 
         BLOCKED would be wrong here: dependents wait for COMPLETED and would never run,
         and 重试 would just find the same functions again. Nothing is merged; the final
         整体验收 still checks the whole contract.
+
+        With ``merge_queued`` (v10.38) the attempt branch holds files not on the
+        integration branch — the task goes MERGE_QUEUED so the merge queue lands
+        them, instead of completing with "nothing merged" and stranding the work
+        on a dead branch (T092). The program review row is recorded either way,
+        so the integration gate can find it.
         """
         with self.db.transaction() as conn:
             self._check_owner(conn, claim)
@@ -124,21 +131,29 @@ class ReviewStore:
             # deterministic symbol check as the review row: without it
             # acceptance finds no reviewer verdict for this task at all.
             self._record_program_review(conn, claim, "obsolete-check", reason)
+            target = S.MERGE_QUEUED if merge_queued else S.COMPLETED
+            note = ("; files not on integration — queued for merge"
+                    if merge_queued else "")
             self._transition(
-                conn, claim.task.id, S.COMPLETED, expected=S.RUNNING,
-                reason=f"already done: {reason}",
+                conn, claim.task.id, target, expected=S.RUNNING,
+                reason=f"already done: {reason}{note}",
                 extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
                           "assigned_worker=NULL, commit_sha=NULL, last_error=NULL",
             )
             self._event(conn, "TASK_ALREADY_DONE", task_id=claim.task.id, cause=reason)
-            return S.COMPLETED
+            return target
 
     def complete_verification(self, claim: Claim, *, contract_report: dict | None = None,
-                              test_report: dict | None = None) -> TaskStatus:
+                              test_report: dict | None = None,
+                              merge_queued: bool = False) -> TaskStatus:
         """Finish a verification-only task without a Developer or a merge.
 
         There is no code change to review or merge. The deterministic contract check
         and the project's test commands are the evidence; both are stored as artifacts.
+
+        With ``merge_queued`` (v10.38) the attempt branch holds files not on the
+        integration branch (e.g. the validation test file the task wrote) — the
+        task goes MERGE_QUEUED so the merge queue lands them (T092).
         """
         with self.db.transaction() as conn:
             self._check_owner(conn, claim)
@@ -170,14 +185,17 @@ class ReviewStore:
                 conn, claim, "verification-check",
                 "verification passed: " + "; ".join(parts) if parts
                 else "verification passed")
+            target = S.MERGE_QUEUED if merge_queued else S.COMPLETED
+            note = ("; files not on integration — queued for merge"
+                    if merge_queued else "")
             self._transition(
-                conn, claim.task.id, S.COMPLETED, expected=S.RUNNING,
-                reason="verification passed",
+                conn, claim.task.id, target, expected=S.RUNNING,
+                reason="verification passed" + note,
                 extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
                           "assigned_worker=NULL, commit_sha=NULL, last_error=NULL",
             )
             self._event(conn, "VERIFICATION_PASSED", task_id=claim.task.id)
-            return S.COMPLETED
+            return target
 
     def fail_verification(self, claim: Claim, reason: str, *,
                           contract_report: dict | None = None,

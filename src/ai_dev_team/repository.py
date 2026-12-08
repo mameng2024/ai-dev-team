@@ -89,7 +89,11 @@ ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
     S.PENDING: {S.READY, S.BLOCKED, S.CANCELLED},
     S.READY: {S.ASSIGNED, S.BLOCKED, S.CANCELLED},
     S.ASSIGNED: {S.RUNNING, S.READY, S.FAILED, S.BLOCKED},
-    S.RUNNING: {S.TESTING, S.READY, S.REWORK, S.FAILED, S.BLOCKED, S.COMPLETED},
+    S.RUNNING: {S.TESTING, S.READY, S.REWORK, S.FAILED, S.BLOCKED, S.COMPLETED,
+                # v10.38: a verification/obsolete completion whose attempt branch
+                # holds files not on integration routes them through the merge
+                # queue instead of stranding them (T092).
+                S.MERGE_QUEUED},
     S.TESTING: {S.REVIEWING, S.REWORK, S.FAILED, S.CANCELLED},
     S.REVIEWING: {S.MERGE_QUEUED, S.REWORK, S.BLOCKED, S.CANCELLED},
     S.REWORK: {S.READY, S.BLOCKED, S.CANCELLED},
@@ -113,6 +117,9 @@ _TRANSITION_HINTS = {
     (S.RUNNING, S.TESTING): "Next: finish_execution(success=True) from the scheduler.",
     (S.TESTING, S.REVIEWING): "Next: start_review() after the test gate passes.",
     (S.REVIEWING, S.MERGE_QUEUED): "Next: apply_review(PASS); a REWORK verdict goes back to READY.",
+    (S.RUNNING, S.MERGE_QUEUED): "Next: complete_obsolete/complete_verification with "
+                                  "merge_queued=True when the attempt branch holds files "
+                                  "not on integration (v10.38).",
     (S.MERGE_QUEUED, S.MERGED): "Next: let the merge queue record_merge() into integration.",
     (S.MERGED, S.COMPLETED): "Next: mark the task COMPLETED after integration verification.",
     (S.BLOCKED, S.READY): "Next: retry_blocked() after fixing the cause (or re-plan).",

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -30,7 +31,7 @@ from .contract import RequirementContract
 from .contract_verifier import ContractReport, ContractVerifier
 from .domain import ReviewFinding, ReviewResult, TaskSpec, allowed_files
 from .gitdiff import DiffBundle
-from .tester import TestReport
+from .tester import TestReport, resolve_command, scrubbed_env, workspace_env
 
 PASS_MIN_SCORE = 70
 
@@ -49,6 +50,12 @@ class ReviewInput(BaseModel):
     # Source of contract artifacts the diff does not touch (see
     # referenced_source). Empty when every artifact is in the diff.
     referenced_source: str = ""
+    # Inventory of the tests that already exist for this task's scope, with
+    # pass/fail (v10.38). The reviewer judges the task's diff in isolation,
+    # so without this it cannot see tests that live in the base (T096: the
+    # percent/history/CLI tests existed; the diff only touched calc_demo.py).
+    # Empty when no test run was available to map status onto.
+    test_inventory: str = ""
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -70,6 +77,110 @@ class ReviewOutput(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     calls: list[dict] = []  # each model call's prompt and reply, recorded by the pipeline
+
+
+# --- Existing-test inventory (v10.38) -------------------------------------
+#
+# The Reviewer only ever saw the task's own diff plus a "96 passed" line, so
+# it kept demanding tests that already existed (T096, attempts 1-2). The
+# inventory lists the tests that already exist for the task's scope, with
+# their pass/fail, so the Reviewer can IDENTIFY an existing test instead of
+# demanding a new one. Cheap by design: pytest --collect-only is fast and
+# never runs the tests; pass/fail comes from the test report that already
+# ran. Deterministic, bounded (entry cap + character cap), and best-effort:
+# any failure to collect returns "" rather than breaking the review.
+
+TEST_INVENTORY_MAX_ENTRIES = 150
+TEST_INVENTORY_MAX_CHARS = 8000
+TEST_INVENTORY_COLLECT_TIMEOUT_S = 60
+
+
+def _pytest_scope_paths(command: list[str], workspace: Path) -> list[str]:
+    """Path arguments of a pytest command, for a --collect-only run.
+
+    Only tokens that name an existing path under the workspace are kept, so
+    option values (e.g. the expression after ``-k``) are never mistaken for
+    scope. An empty result means "collect the whole suite".
+    """
+    if "pytest" not in command:
+        return []
+    idx = command.index("pytest")
+    paths: list[str] = []
+    for token in command[idx + 1:]:
+        if token.startswith("-"):
+            continue
+        if (workspace / token).exists():
+            paths.append(token)
+    return paths
+
+
+def _collect_test_ids(command: list[str], workspace: Path) -> list[str]:
+    """Test IDs collected by ``pytest --collect-only -q`` for one command's scope."""
+    paths = _pytest_scope_paths(command, workspace)
+    try:
+        argv = resolve_command(
+            ["python", "-m", "pytest", "--collect-only", "-q", *paths], workspace)
+    except Exception:  # noqa: BLE001 - inventory is best-effort; never break the review
+        return []
+    try:
+        result = subprocess.run(argv, cwd=workspace, capture_output=True, text=True,
+                                check=False,
+                                timeout=TEST_INVENTORY_COLLECT_TIMEOUT_S,
+                                env={**scrubbed_env(), **workspace_env(workspace)})
+    except Exception:  # noqa: BLE001 - inventory is best-effort; never break the review
+        return []
+    ids: list[str] = []
+    for line in result.stdout.splitlines():
+        token = line.split()[0] if line.split() else ""
+        if "::" in token and token not in ids:
+            ids.append(token)
+    return ids
+
+
+def _failed_test_ids(output_tail: str) -> set[str]:
+    """Test IDs a pytest run reported as FAILED/ERROR in its output tail."""
+    return set(re.findall(r"^(?:FAILED|ERROR)\s+(\S+)", output_tail, re.MULTILINE))
+
+
+def test_inventory(workspace: Path, report: TestReport) -> str:
+    """The tests that already exist for this task's scope, with pass/fail.
+
+    Each of the task's test commands contributes its collected test IDs; the
+    status comes from the report of the run that already happened (exit 0 ->
+    all PASS, exit 1 -> FAILED/ERROR lines are FAIL, the rest PASS, anything
+    else -> "?"). ``""`` when no inventory could be built.
+    """
+    if not report.commands:
+        return ""
+    seen: dict[str, str] = {}
+    for run in report.commands:
+        if not run.command or "pytest" not in run.command:
+            continue
+        failed = _failed_test_ids(run.output_tail)
+        for test_id in _collect_test_ids(run.command, workspace):
+            if run.exit_code == 0:
+                status = "PASS"
+            elif run.exit_code == 1:
+                status = "FAIL" if test_id in failed else "PASS"
+            else:
+                status = "?"
+            if test_id not in seen or status == "FAIL":
+                seen[test_id] = status
+    if not seen:
+        return ""
+    lines = [f"{status} {test_id}" for test_id, status in seen.items()]
+    total = len(lines)
+    if total > TEST_INVENTORY_MAX_ENTRIES:
+        lines = lines[:TEST_INVENTORY_MAX_ENTRIES]
+    body = "\n".join(lines)
+    if len(body) > TEST_INVENTORY_MAX_CHARS:
+        # Cut at the last complete line so no test ID is ever half-printed.
+        body = body[:TEST_INVENTORY_MAX_CHARS]
+        cut = body.rfind("\n")
+        body = (body[:cut] if cut > 0 else body) + "\n(... truncated)"
+    if total > TEST_INVENTORY_MAX_ENTRIES:
+        body += f"\n(... and {total - TEST_INVENTORY_MAX_ENTRIES} more tests)"
+    return body
 
 
 # A contract file the task did not touch is invisible to the Reviewer: the
@@ -178,12 +289,14 @@ def build_input(task: TaskSpec, previous_fixes: list[str], diff: DiffBundle,
             c.get("name", "") for c in contract_report.get("checks", []) if not c.get("passed")))
     files = [f"{f.status} {f.path} (+{f.added}/-{f.removed})" for f in diff.files]
     ref = referenced_source(workspace, contract, {f.path for f in diff.files})
+    inventory = test_inventory(workspace, tests) if workspace is not None else ""
     return ReviewInput(task=task, original_request=contract.request if contract else "",
                        contract=contract, contract_report=contract_report,
                        previous_fixes=previous_fixes, diff_files=files,
                        diff_patch=diff.patch, diff_truncated=diff.truncated,
                        test_summary=tests.summary(), tests_passed=tests.passed,
-                       referenced_source=ref, warnings=warnings)
+                       referenced_source=ref, test_inventory=inventory,
+                       warnings=warnings)
 
 
 def render_prompt(inp: ReviewInput) -> str:
@@ -209,6 +322,8 @@ def render_prompt(inp: ReviewInput) -> str:
     contract_text = "\n".join(contract_lines) or "(no explicit contract)"
     ref = (f"\n## Referenced source (not in this diff)\n{inp.referenced_source}\n"
            if inp.referenced_source else "")
+    inventory = (f"\n## Existing tests (already in the codebase, not necessarily in this diff)\n"
+                 f"{inp.test_inventory}\n" if inp.test_inventory else "")
     return f"""# Task {inp.task.id}: {inp.task.title}
 
 {inp.task.description}
@@ -227,7 +342,7 @@ def render_prompt(inp: ReviewInput) -> str:
 
 ## Test report
 {inp.test_summary}
-
+{inventory}
 ## Changed files
 {chr(10).join(inp.diff_files) or "(none)"}
 
@@ -240,7 +355,10 @@ Check each acceptance criterion against the diff, the test report, the
 contract checks and the referenced source above. The test report and
 contract checks quote the actual command output — judge against that
 evidence instead of asking the Developer to "provide the result" of a
-command whose output is already quoted. Look for: broken existing behaviour,
+command whose output is already quoted. The existing-tests list above shows
+the tests that already cover the behaviour, with their pass/fail — when a
+criterion is covered by a named, passing test there, identify that test
+instead of demanding the Developer "add or identify tests" for it. Look for: broken existing behaviour,
 concurrency and resource-release bugs, missed edge cases, security problems, tests that
 do not actually cover the requirement, and changes that only make tests pass without
 meeting the requirement. Every finding needs file/line evidence. REWORK must list concrete
