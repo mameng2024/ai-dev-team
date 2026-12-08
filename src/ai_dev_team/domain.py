@@ -62,6 +62,12 @@ class TaskSpec(BaseModel):
     max_retries: int = 3
     # Set by "retry with a different model": beats routing and the worker default.
     model_override: str | None = None
+    # v10.39: opt-in single-model fast lane for a trivial task. Narrow
+    # eligibility (complexity simple, one owned file, no dependencies, not a
+    # verification task) is enforced by handoff.fast_lane_eligible and by the
+    # planner's validate_graph; the flag only skips the Reviewer model call —
+    # the program checks still run and still gate the merge.
+    fast_lane: bool = False
 
 
 GITIGNORE = ".gitignore"

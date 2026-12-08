@@ -42,6 +42,8 @@ MIGRATIONS_V2 = [
     ("model_calls", "cache_write_tokens", "INTEGER"),
     ("model_usage", "cache_read_tokens", "INTEGER"),
     ("model_usage", "cache_write_tokens", "INTEGER"),
+    # v10.39: per-task opt-in for the single-model fast lane.
+    ("tasks", "fast_lane", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 SCHEMA = """
@@ -80,6 +82,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     assigned_worker TEXT REFERENCES agents(id),
     assigned_model TEXT,
     model_override TEXT,
+    fast_lane INTEGER NOT NULL DEFAULT 0,
     retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count >= 0),
     max_retries INTEGER NOT NULL DEFAULT 3 CHECK(max_retries BETWEEN 0 AND 3),
     worktree_path TEXT,

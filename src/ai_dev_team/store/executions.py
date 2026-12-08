@@ -87,6 +87,10 @@ class ExecutionStore:
                 reference_files=refs,
                 model_override=(row["model_override"]
                                 if "model_override" in row.keys() else None),  # noqa: SIM118 - Row `in` tests values, not keys
+                # v10.39: the fast-lane flag must survive the claim, or the
+                # scheduler never sees the opt-in (task_spec reads it too).
+                fast_lane=(bool(row["fast_lane"])
+                           if "fast_lane" in row.keys() else False),  # noqa: SIM118 - Row `in` tests values, not keys
             )
             return Claim(
                 execution_id=execution_id, task=task, worker_id=worker_id, model_id=model_id,

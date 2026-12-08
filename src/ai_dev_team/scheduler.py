@@ -30,6 +30,13 @@ from .failures import (
     classify_execution,
     permanent_provider_marker,
 )
+from .gitdiff import collect_diff
+from .handoff import (
+    HandoffError,
+    fast_lane_eligible,
+    validate_developer_input,
+    validate_verification_input,
+)
 from .repository import TaskRepository, TransitionError
 from .verification import VerificationResult, VerificationRunner
 
@@ -234,11 +241,19 @@ class DurableScheduler:
                     status = self.repo.fail_verification(
                         claim, "contract data is missing or invalid")
                 else:
-                    result = await asyncio.to_thread(
-                        self.verifier.run, workspace, claim.task, contract)
-                    status, source = self._finish_verification(claim, result)
-                    if status == TaskStatus.MERGE_QUEUED:
-                        status = await self._drain_merge_queue(claim.task.id, source)
+                    # v10.39: validate the plan->verifier handoff before any
+                    # program check runs — a missing spec or workspace fails
+                    # fast instead of producing a misleading verification.
+                    try:
+                        validate_verification_input(claim.task, workspace, contract)
+                    except HandoffError as exc:
+                        status = self.repo.fail_verification(claim, f"[HANDOFF] {exc}")
+                    else:
+                        result = await asyncio.to_thread(
+                            self.verifier.run, workspace, claim.task, contract)
+                        status, source = self._finish_verification(claim, result)
+                        if status == TaskStatus.MERGE_QUEUED:
+                            status = await self._drain_merge_queue(claim.task.id, source)
             else:
                 # One attempt owns one worktree and one branch. The attempt records a
                 # full SHA baseline before a Developer is even started.
@@ -261,6 +276,22 @@ class DurableScheduler:
                     if status == TaskStatus.MERGE_QUEUED:
                         status = await self._drain_merge_queue(claim.task.id, source)
                 else:
+                    # v10.39: validate the plan->developer handoff before any
+                    # model call — a missing spec, contract or base commit
+                    # fails fast instead of producing a hallucinated demand
+                    # downstream.
+                    try:
+                        validate_developer_input(
+                            claim.task, workspace, self._contract_for(claim.task),
+                            attempt.base_commit if attempt is not None else None,
+                            require_base_commit=attempt is not None)
+                    except HandoffError as exc:
+                        self.report.fatal[claim.task.id] = {
+                            "code": "HANDOFF",
+                            "message": str(exc),
+                            "hint": "修好计划或尝试工作树后重试该任务。"}
+                        status = self.repo.fail_execution_fatal(claim, f"[HANDOFF] {exc}")
+                        return status
                     prepare_prompt = getattr(self.executor, "prepare_prompt", None)
                     prompt = (prepare_prompt(claim.task, claim.rework_notes, workspace)
                               if prepare_prompt else None)
@@ -323,7 +354,9 @@ class DurableScheduler:
                             claim, success=ok, exit_code=result.exit_code,
                             timed_out=result.timed_out, commit_sha=result.commit_sha,
                             error=None if ok else (result.stderr[-2000:] or "execution failed"))
-                        if status != TaskStatus.TESTING:
+                        if status == TaskStatus.TESTING:
+                            status = await self._try_fast_lane(claim, attempt, workspace)
+                        if status != TaskStatus.TESTING and not ok:
                             attempt_failure = failure or classify_execution(
                                 timed_out=result.timed_out, exit_code=result.exit_code,
                                 stderr=result.stderr)
@@ -420,6 +453,49 @@ class DurableScheduler:
         return self.repo.fail_verification(
             claim, result.reason, contract_report=contract_report,
             test_report=test_report), None
+
+    async def _try_fast_lane(self, claim: Claim, attempt, workspace: Path) -> TaskStatus:
+        """v10.39: single-model fast lane for a trivial task.
+
+        Only when the task opted in and is narrowly eligible, and only on
+        attempt 1 (a retry goes through the normal pipeline). The deterministic
+        program checks run here and must pass; anything less — ineligibility,
+        a failed check, an empty diff, no merge source — falls back to the
+        normal TESTING pipeline instead of failing silently.
+        """
+        eligible, _why = fast_lane_eligible(claim.task)
+        if not eligible or claim.attempt != 1:
+            return TaskStatus.TESTING
+        try:
+            contract = self._contract_for(claim.task)
+            result = await asyncio.to_thread(
+                self.verifier.run, workspace, claim.task, contract)
+            if not result.passed:
+                log.info("%s: fast-lane program checks failed (%s); normal pipeline",
+                         claim.task.id, result.reason)
+                return TaskStatus.TESTING
+            if attempt is None or attempt.base_commit is None:
+                log.info("%s: fast lane has no attempt baseline; normal pipeline",
+                         claim.task.id)
+                return TaskStatus.TESTING
+            if collect_diff(workspace, attempt.base_commit).empty:
+                log.info("%s: fast lane produced no diff; normal pipeline", claim.task.id)
+                return TaskStatus.TESTING
+            source = self._unmerged_source(claim.task.id)
+            if source is None:
+                log.info("%s: fast lane found no unmerged source; normal pipeline",
+                         claim.task.id)
+                return TaskStatus.TESTING
+            status = self.repo.complete_fast_lane(
+                claim,
+                contract_report=result.contract.model_dump() if result.contract else None,
+                test_report=result.tests.model_dump() if result.tests else None)
+        except Exception as exc:  # noqa: BLE001 - a fast-lane failure must never block the task
+            log.warning("%s: fast lane failed (%s); normal pipeline", claim.task.id, exc)
+            return TaskStatus.TESTING
+        if status == TaskStatus.MERGE_QUEUED:
+            status = await self._drain_merge_queue(claim.task.id, source)
+        return status
 
     def _contract_for(self, task: TaskSpec) -> RequirementContract | None:
         data = self.repo.contract_for_task(task.id)

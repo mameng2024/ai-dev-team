@@ -14,7 +14,7 @@ from typing import Literal, TypedDict
 from pydantic import BaseModel, Field, field_validator
 
 from ..contract import RequirementContract, extract_contract, validate_contract
-from ..contract_verifier import audit_plan, function_names
+from ..contract_verifier import audit_plan, function_names, is_verification_task
 from ..domain import TaskSpec
 from ..llm import LLMClient
 from ..repository import find_cycle
@@ -98,6 +98,11 @@ class PlannedTask(BaseModel):
     files: list[str] = Field(default_factory=list, description="repo-relative paths it owns")
     priority: int = Field(default=5, ge=1, le=10)
     complexity: str = Field(default="simple", description="simple | complex")
+    # v10.39: opt-in single-model fast lane. Only for a trivial task —
+    # complexity simple, exactly one owned file, no dependencies, not a
+    # verification task (see validate_graph). The flag only skips the Reviewer
+    # model call; the program checks still run and still gate the merge.
+    fast_lane: bool = False
 
     @field_validator("key")
     @classmethod
@@ -135,6 +140,28 @@ def validate_graph(graph: TaskGraph, max_tasks: int = 30) -> list[str]:
         for f in t.files:
             if UNSAFE_PATH.search(f):
                 problems.append(f"{t.key}: unsafe path {f!r}")
+        if t.fast_lane:
+            # v10.39: the fast lane is narrow by design — a task that does not
+            # meet the criteria must not be flagged for it. The scheduler
+            # re-checks eligibility at runtime (handoff.fast_lane_eligible).
+            if t.complexity != "simple":
+                problems.append(
+                    f"{t.key}: fast_lane requires complexity 'simple', "
+                    f"got {t.complexity!r}")
+            if len(t.files) != 1:
+                problems.append(
+                    f"{t.key}: fast_lane requires exactly one owned file, "
+                    f"got {len(t.files)}")
+            if t.dependencies:
+                problems.append(
+                    f"{t.key}: fast_lane requires no dependencies, "
+                    f"got {t.dependencies}")
+            probe = TaskSpec(id=t.key, project_id="", title=t.title,
+                             description=t.description,
+                             acceptance_criteria=t.acceptance_criteria)
+            if is_verification_task(probe):
+                problems.append(
+                    f"{t.key}: fast_lane cannot be used for a verification task")
     cycle = find_cycle({t.key: set(t.dependencies) for t in graph.tasks})
     if cycle:
         problems.append("dependency cycle: " + " -> ".join(cycle))
@@ -185,6 +212,7 @@ def to_task_specs(graph: TaskGraph, project_id: str, max_retries: int = 3,
             required_symbols=required,
             contract_refs=refs,
             priority=t.priority, max_retries=max_retries,
+            fast_lane=t.fast_lane,
         ))
     return specs
 

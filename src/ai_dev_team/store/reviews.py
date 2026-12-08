@@ -197,6 +197,54 @@ class ReviewStore:
             self._event(conn, "VERIFICATION_PASSED", task_id=claim.task.id)
             return target
 
+    def complete_fast_lane(self, claim: Claim, *, contract_report: dict | None = None,
+                           test_report: dict | None = None) -> TaskStatus:
+        """Fast-lane finish: one model did the work, deterministic program checks passed.
+
+        Called after ``finish_execution`` closed the execution as SUCCEEDED, so
+        unlike complete_verification it must NOT check the lease (already
+        released) — the task is TESTING here. The program checks are the
+        evidence, so they are stored exactly like a verification completion's:
+        the contract/test reports as artifacts and a program review row whose
+        reviewer_model is "fast-lane-check". The row is an honest program
+        verdict — it never pretends a Reviewer model passed the task. The task
+        enters MERGE_QUEUED; the caller drains the merge queue so the files
+        land on the integration branch.
+        """
+        with self.db.transaction() as conn:
+            def artifact(kind: str, metadata: dict) -> None:
+                conn.execute(
+                    """INSERT INTO artifacts(id,task_id,artifact_type,metadata_json)
+                       VALUES(?,?,?,?)""",
+                    (str(uuid.uuid4()), claim.task.id, kind,
+                     json.dumps(metadata, ensure_ascii=False)))
+
+            if contract_report is not None:
+                artifact("CONTRACT_REPORT", contract_report)
+            if test_report is not None:
+                artifact("TEST_REPORT", test_report)
+            parts = []
+            if contract_report is not None:
+                parts.append("contract checks passed")
+            if test_report is not None:
+                parts.append("test commands passed")
+            self._record_program_review(
+                conn, claim, "fast-lane-check",
+                "fast lane: one model implemented a trivial task; "
+                + ("; ".join(parts) if parts else "program checks passed"))
+            # The state machine only allows TESTING -> REVIEWING -> MERGE_QUEUED
+            # (never TESTING straight to MERGE_QUEUED); both steps happen in
+            # this one transaction, so no intermediate state is ever visible.
+            # The program review row above is the review stage's verdict, and
+            # it is what the MERGE_QUEUED assertion (rule 5) checks.
+            self._transition(conn, claim.task.id, S.REVIEWING, expected=S.TESTING,
+                             reason="fast-lane program review recorded")
+            self._transition(conn, claim.task.id, S.MERGE_QUEUED, expected=S.REVIEWING,
+                             reason="fast-lane program checks passed")
+            self._event(conn, "FAST_LANE_PASSED", task_id=claim.task.id,
+                        cause="fast-lane program checks passed")
+        return S.MERGE_QUEUED
+
     def fail_verification(self, claim: Claim, reason: str, *,
                           contract_report: dict | None = None,
                           test_report: dict | None = None) -> TaskStatus:
@@ -374,7 +422,8 @@ class ReviewStore:
             required_symbols=json.loads(t["required_symbols_json"] or "[]"),
             contract_refs=json.loads(t["contract_refs_json"] or "[]"),
             reference_files=refs,
-            dependencies=deps, priority=t["priority"], max_retries=t["max_retries"])
+            dependencies=deps, priority=t["priority"], max_retries=t["max_retries"],
+            fast_lane=bool(t.get("fast_lane") or 0))
 
     def rework_notes(self, task_id: str) -> list[str]:
         return json.loads(self.get_task(task_id)["rework_notes_json"] or "[]")

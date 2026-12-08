@@ -61,7 +61,10 @@ the task additive: preserve those functions and require only the missing ones; d
 a task to reimplement an existing function. If the contract cannot be satisfied, reject the plan with a clear
 conflict instead of inventing a different layout. Dependencies reference other task keys only and
 must not form a cycle. Mark complexity "complex" only when it truly needs the stronger
-model. Never reference secrets, home-directory paths, .env or SSH files.
+model. Set fast_lane=true only for a trivial task: complexity "simple", exactly one owned
+file, no dependencies, and not a verification task. The flag only skips the Reviewer model
+call; the program checks (tests, contract, lint) still run and still gate the merge.
+Never reference secrets, home-directory paths, .env or SSH files.
 Return structured JSON only."""
 
 DEVELOPER_SYSTEM = """You are a Developer. Implement only the assigned task in the

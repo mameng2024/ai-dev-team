@@ -16,6 +16,12 @@ from .domain import TaskStatus
 from .failures import FailureType, classify_test_output
 from .gates import git_state
 from .gitdiff import collect_diff
+from .handoff import (
+    HandoffError,
+    validate_merge_input,
+    validate_review_evidence,
+    validate_tester_input,
+)
 from .pretest import PreTestReport, PreTestValidator
 from .repository import TaskRepository
 from .reviewer import Reviewer, build_input
@@ -60,6 +66,14 @@ class ReviewPipeline:
         if status != TaskStatus.TESTING:
             raise ValueError(f"{task_id} is {status}, expected TESTING or REVIEWING")
         ws = self.workspace_fn(task_id)
+        # v10.39: validate the developer->tester handoff before any test
+        # command runs — a missing spec or workspace fails fast with a named
+        # error instead of producing a misleading test report.
+        try:
+            validate_tester_input(self.repo.task_spec(task_id), ws)
+        except HandoffError as exc:
+            return self.repo.fail_tests(task_id, [str(exc)], source="handoff",
+                                        reason="developer->tester input incomplete")
         pre = self._pretest(task_id, ws)
         if pre is not None:
             self.repo.add_artifact(task_id, "PRETEST_REPORT", pre.as_dict())
@@ -201,6 +215,14 @@ class ReviewPipeline:
                   self.reviewer.verifier.command_checks(ws, contract)),
             ]
             self.repo.add_artifact(task_id, "CONTRACT_REPORT", contract_report)
+        # v10.39: validate the tester->reviewer handoff before the Reviewer
+        # model is called — a missing diff, test report or contract report
+        # escalates instead of producing a hallucinated demand downstream.
+        try:
+            validate_review_evidence(task_id, diff, report, contract, contract_report)
+        except HandoffError as exc:
+            log.error("%s: reviewer input incomplete: %s", task_id, exc)
+            return self.repo.fail_review_error(task_id, str(exc))
         inp = build_input(task, self.repo.rework_notes(task_id), diff, report,
                           contract=contract, contract_report=contract_report,
                           workspace=ws)
@@ -238,6 +260,13 @@ class ReviewPipeline:
         self.repo.add_artifact(task_id, "DIFF_STATS", {
             "head": diff.head_sha, "files": [f.model_dump() for f in diff.files],
             "truncated": diff.truncated}, commit_sha=diff.head_sha)
+        # v10.39: the reviewer->merge handoff — validate the verdict before
+        # it is stored and the task enters the merge queue.
+        try:
+            validate_merge_input(task_id, result)
+        except HandoffError as exc:
+            log.error("%s: merge input incomplete: %s", task_id, exc)
+            return self.repo.fail_review_error(task_id, str(exc))
         status = self.repo.apply_review(result, execution["id"] if execution else None)
         if result.verdict != "PASS":
             self._set_attempt(task_id, "FAILED", FailureType.REVIEWER_REJECTION.value)

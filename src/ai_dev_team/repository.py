@@ -265,8 +265,8 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
                     """INSERT INTO tasks(
                         id,project_id,title,description,acceptance_criteria_json,
                         required_capabilities_json,owned_files_json,required_symbols_json,
-                        contract_refs_json,priority,max_retries,status
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        contract_refs_json,priority,max_retries,status,fast_lane
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         t.id, t.project_id, t.title, t.description,
                         json.dumps(t.acceptance_criteria, ensure_ascii=False),
@@ -275,6 +275,7 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
                         json.dumps(t.required_symbols, ensure_ascii=False),
                         json.dumps(t.contract_refs, ensure_ascii=False),
                         t.priority, min(t.max_retries, 3), S.PENDING.value,
+                        1 if t.fast_lane else 0,
                     ),
                 )
                 for dep in t.dependencies:

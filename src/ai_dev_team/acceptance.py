@@ -38,6 +38,7 @@ from .agents.planning import (
 )
 from .agents.prompts import MANAGER_ACCEPT_SYSTEM
 from .domain import TaskStatus
+from .handoff import missing_reviewer_evidence, review_evidence_warning
 from .llm import LLMError
 from .repository import TaskRepository
 from .tester import PROJECT_CONFIG, Tester, TestReport, resolve_command, scrubbed_env, workspace_env
@@ -450,6 +451,13 @@ class ManagerAcceptance:
         changes = self._changes()
         lint = self._lint(integ)
         reviews = self._review_summary(project_id, rec.get("task_ids") or [])
+        # v10.39: name the tasks with no reviewer evidence instead of letting
+        # the bare "(no reviewer verdicts stored yet)" reach the Manager.
+        task_ids = rec.get("task_ids") or []
+        evidence = {tid: self._reviewer_pass(tid) for tid in task_ids}
+        evidence_warning = review_evidence_warning(task_ids, evidence)
+        if evidence_warning is not None and not any(evidence.values()):
+            reviews = ""
 
         self._step(project_id, "manager")
         judgement, model_ok = None, True
@@ -458,7 +466,8 @@ class ManagerAcceptance:
             judgement = self.llm.complete_json(
                 self.manager_id, MANAGER_ACCEPT_SYSTEM,
                 self._prompt(plan, rec, project_id, tests, outcomes, changes, shots,
-                             lint=lint, reviews=reviews, contract_report=contract_report),
+                             lint=lint, reviews=reviews, contract_report=contract_report,
+                             evidence_warning=evidence_warning),
                 ManagerJudgement)
         except LLMError as exc:  # program checks still count; the rest goes to the person
             log.warning("manager acceptance model failed: %s", exc)
@@ -470,7 +479,6 @@ class ManagerAcceptance:
         # task must have PASS reviewer evidence, and a task with none at all
         # blocks it. _reviewer_pass also counts the deterministic completions
         # (obsolete / verification-only) that never had an LLM review.
-        task_ids = rec.get("task_ids") or []
         reviewer_all_pass = bool(task_ids) and all(
             self._reviewer_pass(tid) for tid in task_ids)
 
@@ -503,13 +511,18 @@ class ManagerAcceptance:
                               + "：请先充值或更换 Manager 模型，再重新做 Manager 验收。")
         gaps = (not model_ok) or (not tests.passed) or contract_failed \
             or any(c.status == "unmet" for c in criteria)
+        human_focus = list(judgement.human_focus) if judgement else []
+        if evidence_warning is not None:
+            human_focus.append(
+                "reviewer evidence missing for: "
+                + ", ".join(missing_reviewer_evidence(task_ids, evidence)))
         report = AcceptanceReport(
             verdict="GAPS" if gaps else "READY_FOR_HUMAN", criteria=criteria,
             contract_report=contract_report,
             tests_passed=tests.passed, test_summary=tests.summary()[-4000:], checks=outcomes,
             summary=(judgement.summary if judgement else
                      "Manager model unavailable; only the program checks were judged."),
-            follow_ups=follow_ups, human_focus=judgement.human_focus if judgement else [],
+            follow_ups=follow_ups, human_focus=human_focus,
             screenshots=shots, manager_model_ok=model_ok)
         self._step(project_id, "report")
         self.repo.add_acceptance(project_id, rec["id"], "MANAGER", report.verdict,
@@ -689,7 +702,8 @@ class ManagerAcceptance:
 
     def _prompt(self, plan, rec, project_id, tests, outcomes, changes, shots,
                 lint: str = "", reviews: str = "",
-                contract_report: dict | None = None) -> str:
+                contract_report: dict | None = None,
+                evidence_warning: str | None = None) -> str:
         tasks = [t for t in self.repo.list_tasks(project_id) if t["id"] in rec["task_ids"]]
         lines = ["Original request:", rec["request"], "", "Approved plan:",
                  plan.model_dump_json(indent=2), "", "Tasks:"]
@@ -697,6 +711,11 @@ class ManagerAcceptance:
         lines += ["", "Integration branch changes (stat + full diff):", changes, "",
                   "Lint (ruff on the changed Python files):", lint, "",
                   "Reviewer verdicts (latest per task):", reviews, ""]
+        if evidence_warning:
+            # v10.39: the gap is named, never the bare "(no reviewer verdicts
+            # stored yet)" — the Manager must know exactly which verdicts are
+            # absent before it judges.
+            lines += ["Reviewer evidence gap:", evidence_warning, ""]
         if contract_report is not None:
             lines += ["", "Requirement contract checks:"]
             for c in contract_report.get("checks") or []:
