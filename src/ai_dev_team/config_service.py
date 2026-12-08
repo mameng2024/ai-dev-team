@@ -115,7 +115,7 @@ OPENCODE_BUILTIN_PROVIDER = "opencode"
 
 _CLI_MODELS_TTL_S = 120.0
 _cli_models_cache: dict[str, tuple[float, dict]] = {}
-_ID_TOKEN = re.compile(r"^[^\s/]+/[^\s/]+$")
+_ID_TOKEN = re.compile(r"^[^\s/]+(?:/[^\s/]+)+$")
 
 
 def _cli_binary(which: str) -> str:
@@ -132,10 +132,12 @@ def _cli_binary(which: str) -> str:
 def _parse_cli_model_lines(text: str) -> list[str]:
     """Model ids from a CLI listing: one `provider/model` token per line.
 
-    `opencode models` prints one id per line; `omp models` (when the build
-    has it) prints the same shape. Anything that is not a bare
-    provider/model token is ignored, so headers and human notes cannot leak
-    into the picker.
+    The model part may itself be namespaced (`provider/namespace/model`,
+    e.g. 9router/ag/gemini-4-hydrogen-high), so the token allows more
+    than one slash. `opencode models` prints one id per line; `omp models`
+    (when the build has it) prints the same shape. Anything that is not a
+    bare provider/model token is ignored, so headers and human notes
+    cannot leak into the picker.
     """
     ids: list[str] = []
     seen: set[str] = set()
@@ -155,7 +157,11 @@ def list_opencode_models(binary: str | None = None, timeout_s: float = 10.0) -> 
     both read it, and the free list only changes when OpenCode rotates it.
     A failure is re-probed on the next read, so fixing the install (or the
     network) shows up without a restart. Returns the probe-style status
-    dict plus `models: [{id}]`.
+    dict plus `models: [{id}]` (the built-in free list, bare ids) and
+    `all_models: [{id}]` (every `provider/model` token `opencode models`
+    printed, built-ins plus every provider in opencode.json). The picker
+    offers `models`; the executor test must check `all_models`, or an
+    agent on a custom provider (e.g. 9router) can never pass it.
     """
     hit = _cli_models_cache.get("opencode")
     if hit and time.monotonic() - hit[0] < _CLI_MODELS_TTL_S:
@@ -165,11 +171,13 @@ def list_opencode_models(binary: str | None = None, timeout_s: float = 10.0) -> 
         proc = subprocess.run([binary, "models"], capture_output=True, text=True,
                               timeout=timeout_s, check=False)
         text = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        ids = [mid[len("opencode/"):] for mid in _parse_cli_model_lines(text)
+        all_ids = _parse_cli_model_lines(text)
+        ids = [mid[len("opencode/"):] for mid in all_ids
                if mid.startswith("opencode/")]
         if proc.returncode == 0 and ids:
             result: dict = {"provider": "opencode", "status": "ok",
-                            "models": [{"id": mid} for mid in ids]}
+                            "models": [{"id": mid} for mid in ids],
+                            "all_models": [{"id": mid} for mid in all_ids]}
             _cli_models_cache["opencode"] = (time.monotonic(), result)
             return result
         detail = (proc.stderr or proc.stdout or "").strip()[:160]
@@ -290,7 +298,16 @@ def test_executor_model(data: dict, executor: str, model: str) -> dict:
         if probe.get("status") != "ok":
             return {"ok": False, "found": False,
                     "detail": probe.get("detail") or "读不到 OpenCode 的模型列表"}
-        full = {"opencode/" + m["id"] for m in probe.get("models") or []}
+        # The executor runs any model OpenCode knows: its built-in free
+        # list plus every provider in opencode.json. Checking only the
+        # built-in list made a developer on a custom provider (e.g.
+        # 9router/ag/...) fail even when the model is real and callable
+        # (the same model passes the manager's live LiteLLM test).
+        all_models = probe.get("all_models")
+        if all_models is None:  # older probe shape (mocked): built-ins only
+            full = {"opencode/" + m["id"] for m in probe.get("models") or []}
+        else:
+            full = {m["id"] for m in all_models}
         found = mapped in full
         return {"ok": found, "found": found,
                 "detail": "" if found else "OpenCode 的模型列表里没有这个模型（可能已下线或拼写不对）"}
