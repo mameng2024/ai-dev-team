@@ -524,6 +524,15 @@ function attachPicker(input, roleFn, provFn, set, onProv, execFn){
       // explains itself instead of leaving a blank box.
       const sibs=providerSiblings(prov);
       const ordered=[prov, ...sibs.filter(s=>s!==prov)];
+      // An OpenCode executor runs any model OpenCode knows (its built-in
+      // free list plus every provider in opencode.json) as well as any
+      // model the selected provider serves: always show the opencode
+      // group too, so a developer lists the selected provider's full
+      // models (e.g. 9router's live list) next to the built-ins instead
+      // of needing them hand-added to opencode.json to be seen. Picking
+      // a model from the other group switches the provider, as with
+      // siblings above.
+      if(exec==="opencode" && !ordered.includes("opencode")) ordered.push("opencode");
       const rowFor=(s,m,meta)=>el("div",{class:"pi"+(m===input.value?" cur":""),"data-val":m,
         onmousedown:e=>{e.preventDefault(); pick(m); if(s!==prov && onProv) onProv(s);}},
         el("span",{class:"id"},m), meta?el("div",{class:"meta"},meta):"");
