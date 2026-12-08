@@ -14,13 +14,23 @@ without a shell (for example ["python","-m","pytest","-q","tests/test_export.py"
 ["npm","run","build"], ["npx","playwright","test","e2e/settings.spec.ts"],
 ["xcodebuild","test","-scheme","App","-destination","platform=iOS Simulator,name=iPhone 16"])
 whose exit code 0 proves the criterion; the tests it names may be ones the team will
-write. Use kind "manual" with short how_to_verify steps for what only a person can judge
-(visual design, wording, feel, real devices). Never put secrets, network downloads,
+write. Anything a program can check must be a command check, never manual:
+running the project's own CLI (for example ["python","-m","calc_demo","percent","25","200"]
+— a module that lives in the repository is allowed), lint
+(["python","-m","ruff","check","<changed .py files>"]), and the test suite.
+kind "manual" is ONLY for what a program cannot check (visual design, wording,
+feel, real devices); give it short how_to_verify steps. Never write a manual
+twin of a command check: one criterion, one check — if a program can prove it,
+the command check is the whole verification. Never put secrets, network downloads,
 sudo, deletion or paths outside the repository in a command. Return JSON only."""
 
 MANAGER_ACCEPT_SYSTEM = """You are the Manager doing final acceptance of a finished project.
 You get the approved plan, every task with its status, the change summary of the
 integration branch, the full test run and the result of each command check.
+You also get the full diff (not just --stat), the lint result, the reviewers'
+verdicts and the requirement contract results: judge code preservation and
+lint from that evidence, and use needs_human only for what only a person can
+judge or where the evidence is genuinely missing.
 For each completion criterion decide: "met" only when concrete evidence in the input
 proves it (a passing check or test, a file in the change summary); "unmet" when the
 evidence shows it is missing or broken; "needs_human" when only a person can judge it

@@ -51,9 +51,23 @@ class ProjectPlan(BaseModel):
         default_factory=list, description="one entry per completion criterion")
 
     def checks(self) -> list[AcceptanceCheck]:
-        """Every completion criterion with its check; criteria without one are manual."""
-        by = {c.criterion: c for c in self.acceptance_checks}
-        out = list(self.acceptance_checks)
+        """Every completion criterion with its check; criteria without one are manual.
+
+        One check per criterion: a command check wins over a manual twin.
+        The planner used to write the same criterion twice (a pytest command
+        plus a "reviewer confirms" manual), so the acceptance page showed
+        both "通过・程序判定" and "需你判断" for the same words.
+        """
+        by: dict[str, AcceptanceCheck] = {}
+        order: list[str] = []
+        for c in self.acceptance_checks:
+            prev = by.get(c.criterion)
+            if prev is None:
+                by[c.criterion] = c
+                order.append(c.criterion)
+            elif prev.kind == "manual" and c.kind == "command":
+                by[c.criterion] = c  # the program check is the whole verification
+        out = [by[k] for k in order]
         for crit in self.completion_criteria:
             if crit not in by:
                 out.append(AcceptanceCheck(criterion=crit, kind="manual"))

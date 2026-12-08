@@ -334,11 +334,12 @@ def test_probe_failure_not_cached_for_success_ttl(flaky_http, monkeypatch):
     monkeypatch.setenv("PROBE_TEST_KEY", "secret")
     cfg = _cfg("http://127.0.0.1:20128/v1")
     assert probe_provider(cfg, "router")["status"] == "unreachable"
-    assert flaky_http.calls == 1
+    # v10.35: a down service costs two GETs (initial + one retry).
+    assert flaky_http.calls == 2
     # Within the short failure TTL the cached failure is still served, so
     # polling cannot hammer a service that is genuinely down.
     assert probe_provider(cfg, "router")["status"] == "unreachable"
-    assert flaky_http.calls == 1
+    assert flaky_http.calls == 2
     # Once the service is up, ageing past the *failure* TTL (far below the
     # 20 s success TTL) is enough for the next probe to fetch fresh and
     # report the router as connected.
@@ -346,7 +347,7 @@ def test_probe_failure_not_cached_for_success_ttl(flaky_http, monkeypatch):
     _age_cache(2.1)
     out = probe_provider(cfg, "router")
     assert out["status"] == "ok" and out["models"] == 2
-    assert flaky_http.calls == 2
+    assert flaky_http.calls == 3
 
 
 def test_probe_success_keeps_long_ttl(flaky_http, monkeypatch):
@@ -365,13 +366,14 @@ def test_probe_force_bypasses_cached_failure(flaky_http, monkeypatch):
     assert probe_provider(cfg, "router")["status"] == "unreachable"
     flaky_http.healthy = True
     # The 重新检测 button path: force must fetch fresh immediately, with no
-    # ageing and no waiting for any TTL to expire.
+    # ageing and no waiting for any TTL to expire. (2 calls so far: the
+    # first probe retried once, v10.35.)
     out = probe_provider(cfg, "router", force=True)
     assert out["status"] == "ok"
-    assert flaky_http.calls == 2
+    assert flaky_http.calls == 3
     # The fresh success also replaces the cache entry for plain probes.
     assert probe_provider(cfg, "router")["status"] == "ok"
-    assert flaky_http.calls == 2
+    assert flaky_http.calls == 3
 
 
 def test_registry_listing_and_factory():

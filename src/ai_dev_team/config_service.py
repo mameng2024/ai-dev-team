@@ -702,6 +702,18 @@ def _remember_auto_prices(raw: list | None) -> None:
             _auto_prices[str(mid).lower()] = price
 
 
+def _probe_cache_key(data: dict, name: str) -> str | None:
+    """Cache key for a provider's /models fetch, or None when there is no
+    HTTP endpoint to fetch (unknown provider, no api_base)."""
+    p = (data.get("providers") or {}).get(name)
+    if p is None:
+        return None
+    base = (p.get("api_base") or "").rstrip("/")
+    if not base:
+        return None
+    return f"{name}|{base}|{p.get('api_key_env')}"
+
+
 def _fetch_models(data: dict, name: str, timeout_s: float,
                   force: bool = False):
     """One GET <api_base>/models for a provider, shared by the probe and the
@@ -733,7 +745,7 @@ def _fetch_models(data: dict, name: str, timeout_s: float,
     key = get_secret(p.get("api_key_env") or "")
     if not key:
         return {**result, "status": "no_key"}, None
-    cache_key = f"{name}|{base}|{p.get('api_key_env')}"
+    cache_key = _probe_cache_key(data, name)
     now = time.monotonic()
     hit = _probe_cache.get(cache_key)
     if hit is not None and not force:
@@ -766,6 +778,33 @@ def _fetch_models(data: dict, name: str, timeout_s: float,
     return result, raw
 
 
+# Consecutive fresh "unreachable" probes before the vendor counts as down.
+# One failed probe is not evidence: a local router that is still starting
+# (or slow to answer /models) would otherwise grey its roles most of the
+# time while real calls still succeed.
+_PROBE_DOWN_AFTER = 2
+_probe_failure_streak: dict[str, int] = {}
+
+
+def _probe_cli_provider(name: str, force: bool = False) -> dict:
+    """Liveness of an executor pseudo-provider: its CLI list must read.
+
+    "opencode" and "omp" are not HTTP providers — no api_base exists for
+    them — so a readable CLI listing is "ok" and anything else is
+    "unreachable", never "unknown_provider".
+    """
+    if force:
+        _cli_models_cache.pop(name, None)
+    probe = list_opencode_models() if name == OPENCODE_BUILTIN_PROVIDER else list_omp_models()
+    status = probe.get("status", "error")
+    out: dict = {"provider": name, "status": status}
+    if status == "ok":
+        out["models"] = len(probe.get("models") or [])
+    elif probe.get("detail"):
+        out["detail"] = probe["detail"]
+    return out
+
+
 def probe_provider(data: dict, name: str, timeout_s: float = 2.5,
                    force: bool = False) -> dict:
     """Liveness of one provider's /models endpoint.
@@ -774,8 +813,45 @@ def probe_provider(data: dict, name: str, timeout_s: float = 2.5,
     Successes are cached for a few seconds so page polling cannot hammer a
     sick local service; failures only briefly (see _PROBE_FAIL_TTL_S), and
     force=True bypasses the cache read entirely for an explicit re-check.
+
+    Flaky local routers (v10.35): a fresh "unreachable" is retried once
+    with a longer timeout, and only the second consecutive fresh failure
+    reports unreachable without "transient": true. The board treats a
+    transient failure as still available; deterministic statuses
+    (auth/no_key/error/unknown_provider) are never transient.
     """
+    providers = data.get("providers") or {}
+    if name not in providers and name in (OPENCODE_BUILTIN_PROVIDER, "omp"):
+        return _probe_cli_provider(name, force=force)
+    key = _probe_cache_key(data, name)
+    before = _probe_cache.get(key) if key is not None else None
     result, raw = _fetch_models(data, name, timeout_s, force=force)
+    served_from_cache = before is not None and _probe_cache.get(key) is before
+    if result.get("status") == "unreachable" and not served_from_cache:
+        # A local router that is still starting (or slow to answer
+        # /models) must not read as down on one slow GET: retry once,
+        # longer, before counting the failure.
+        retry, raw = _fetch_models(data, name, max(timeout_s, 5.0), force=True)
+        result = retry
+    if result.get("status") == "unreachable":
+        if served_from_cache:
+            # A re-read inside the failure TTL is the same observation,
+            # not a second failure: keep whatever transient flag the
+            # fetch stored, or mark it transient if it has none.
+            if "transient" not in result:
+                result = {**result, "transient": True,
+                          "failures": _probe_failure_streak.get(name, 0) + 1}
+            return result
+        streak = _probe_failure_streak.get(name, 0) + 1
+        _probe_failure_streak[name] = streak
+        result = {**result, "transient": streak < _PROBE_DOWN_AFTER,
+                  "failures": streak}
+        if key is not None:
+            # Store the enriched verdict so a re-read inside the failure
+            # TTL agrees instead of looking like a confirmed failure.
+            _probe_cache[key] = (time.monotonic(), result, raw)
+        return result
+    _probe_failure_streak.pop(name, None)
     if result.get("status") == "ok":
         return {**result, "models": len(raw) if raw is not None else None}
     return result

@@ -578,7 +578,7 @@ class ContractVerifier:
                 checks.append(self._symbol_check(workspace, artifact, names))
         for argv in contract.commands:
             label = "command:" + shlex.join(argv)
-            why = unsafe_command(argv)
+            why = unsafe_command(argv, root=workspace)
             if why:
                 checks.append(ContractCheck(name=label, kind="command", passed=False,
                                             detail=why))

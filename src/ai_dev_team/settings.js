@@ -268,7 +268,11 @@ async function renderRouterCards(){
                    auth:["err","Key 被拒绝（401/403）"],
                    no_key:["warn","还没有设置 Key"],
                    error:["err","检测失败"], unknown_provider:["err","厂商不存在"]};
-        const [cls,text]=map[r.status]||["err","检测失败"];
+        // A transient failure is one unconfirmed probe, not a down vendor:
+        // show it as "unstable" (warn) and let the auto-retry confirm it
+        // instead of pinning "未连接" on screen.
+        const [cls,text]= r.transient ? ["warn","连接不稳定（正在重试）"]
+                                      : (map[r.status]||["err","检测失败"]);
         dot.className="sdot "+cls; status.textContent=text;
         status.className = cls==="ok" ? "ok" : (cls==="warn" ? "warn" : "err");
         steps.innerHTML="";
@@ -281,7 +285,7 @@ async function renderRouterCards(){
         step(hasKey,"填写 API Key（"+g.keyEnv+"）");
         step(r.status==="ok","启动本地服务并保持连接");
         step(r.status==="ok" && (r.models==null || r.models>0),"在服务控制台里添加模型");
-        syncDownCheck(r.status!=="ok");
+        syncDownCheck(r.status!=="ok" && !r.transient);
         if(r.status==="ok") retries=0;
         else if(retries<3){ retries++;
           retryTimer=setTimeout(()=>probe(),3000); }
@@ -922,7 +926,8 @@ function renderProviders(){
                    unreachable:["err","未连接（服务未启动或地址不对）"],
                    auth:["err","Key 被拒绝（401/403）"], no_key:["warn","还没有设置 Key"],
                    error:["err","检测失败"], unknown_provider:["err","厂商不存在"]};
-        const [cls,text]=map[r.status]||["err","检测失败"];
+        const [cls,text]= r.transient ? ["warn","连接不稳定（单次探测失败，未确认）"]
+                                      : (map[r.status]||["err","检测失败"]);
         res.className="testres "+cls; res.textContent=text;
       }catch(e){ res.className="testres err"; res.textContent="检测失败："+e.message; }
     }},"测试连接");

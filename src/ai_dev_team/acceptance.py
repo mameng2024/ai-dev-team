@@ -13,10 +13,13 @@ Why three layers
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shlex
+import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Literal
@@ -36,6 +39,10 @@ log = logging.getLogger(__name__)
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 DEFAULT_ARTIFACT_DIR = ".ai-dev-team/acceptance"
+# Full-diff cap for the Manager prompt: enough for a small feature's diff
+# (calc-demo's is ~100 lines), small enough that a huge branch cannot
+# flood the model's context.
+_FULL_DIFF_LIMIT = 12000
 # Acceptance checks are model-written; use an allowlist of test/build/inspection programs
 # and reject dangerous arguments inside those programs. This is deliberately narrower
 # than the old blacklist: an unknown tool must be added explicitly (or wrapped in a
@@ -66,12 +73,42 @@ def _program_name(arg: str) -> str:
     return re.sub(r"(?:\d+(?:\.\d+)*)$", "", name)
 
 
-def unsafe_command(cmd: list[str]) -> str | None:
+def _repo_module_path(root: Path, module: str) -> Path | None:
+    """File for `python -m <module>` when it lives inside the repo, else None.
+
+    Only dotted identifiers resolve, so `..`, `/` and `-` can never smuggle
+    a path out of the repository. Both a plain module file and a package
+    with __main__.py count: the check runs the project's own CLI exactly
+    the way a developer would.
+    """
+    parts = module.split(".")
+    if not parts or any(not p.isidentifier() for p in parts):
+        return None
+    base = root.resolve()
+    for candidate in (base.joinpath(*parts).with_suffix(".py"),
+                      base.joinpath(*parts, "__main__.py")):
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if resolved.is_relative_to(base) and resolved.is_file():
+            return resolved
+    return None
+
+
+def unsafe_command(cmd: list[str], root: Path | None = None) -> str | None:
     """Why a model-written check command must not run, or None when it may.
 
     The program allowlist is the first gate; each runner also gets a small argument
     schema (`git` read-only subcommands, `python -m` test modules, package test/run,
     known `npx` tools). Paths and secrets are checked last.
+
+    `python -m` may run the fixed test modules, or — when `root` is given — a
+    module that resolves to a file inside that repository, so an acceptance
+    check can run the project's own CLI (`python -m calc_demo percent 25 200`)
+    the way a developer would. Anything else (stdlib, third-party, missing
+    file, traversal) is still refused, and without `root` the old strict
+    rule applies.
     """
     if not cmd or not all(isinstance(a, str) and a for a in cmd):
         return "empty command"
@@ -88,8 +125,16 @@ def unsafe_command(cmd: list[str]) -> str | None:
             return "inline code is not allowed; put the check in a test file"
         if "-m" in args:
             i = args.index("-m")
-            if i + 1 >= len(args) or args[i + 1] not in ALLOWED_PYTHON_MODULES:
-                return "python -m may only run pytest/unittest/compileall/mypy/ruff"
+            if i + 1 >= len(args):
+                return "python -m needs a module"
+            mod = args[i + 1]
+            if mod in ALLOWED_PYTHON_MODULES:
+                pass
+            elif root is not None and _repo_module_path(root, mod) is not None:
+                pass  # the project's own module: running it is the check
+            else:
+                return ("python -m may only run pytest/unittest/compileall/mypy/ruff "
+                        "or a module inside this repository")
         else:
             scripts = [a for a in args if not a.startswith("-")]
             if scripts and not scripts[0].endswith(".py"):
@@ -223,7 +268,7 @@ def run_command_checks(workspace: Path, checks: list[AcceptanceCheck], timeout_s
     for chk in checks:
         if chk.kind != "command":
             continue
-        why = unsafe_command(chk.command)
+        why = unsafe_command(chk.command, root=workspace)
         if why:
             out.append(CheckOutcome(criterion=chk.criterion, command=chk.command, refused=why))
             continue
@@ -347,6 +392,8 @@ class ManagerAcceptance:
         self._step(project_id, "changes")
         shots = collect_screenshots(integ)
         changes = self._changes()
+        lint = self._lint(integ)
+        reviews = self._review_summary(project_id, rec.get("task_ids") or [])
 
         self._step(project_id, "manager")
         judgement, model_ok = None, True
@@ -354,7 +401,8 @@ class ManagerAcceptance:
         try:
             judgement = self.llm.complete_json(
                 self.manager_id, MANAGER_ACCEPT_SYSTEM,
-                self._prompt(plan, rec, project_id, tests, outcomes, changes, shots),
+                self._prompt(plan, rec, project_id, tests, outcomes, changes, shots,
+                             lint=lint, reviews=reviews, contract_report=contract_report),
                 ManagerJudgement)
         except LLMError as exc:  # program checks still count; the rest goes to the person
             log.warning("manager acceptance model failed: %s", exc)
@@ -447,20 +495,114 @@ class ManagerAcceptance:
         self.repo.add_event("ACCEPTANCE_STEP", project_id=project_id, step=step)
 
     def _changes(self) -> str:
+        """Stat plus the full unified diff of the integration branch.
+
+        The Manager used to get only `git diff --stat`, which says a file
+        changed but never whether existing functions kept their signatures
+        — so every preservation claim fell back to the person. The diff is
+        capped so a huge branch cannot flood the prompt.
+        """
         try:
             rng = f"{self.wt.default_branch}...{self.wt.integration_branch}"
             stat = git(self.wt.repo, "diff", "--stat", rng, check=False).stdout
-            return stat[-6000:] or "(no changes)"
+            diff = git(self.wt.repo, "diff", rng, check=False).stdout
         except GitError as exc:
             return f"(could not read changes: {exc})"
+        out = stat[-6000:] or "(no changes)"
+        if diff.strip():
+            shown = diff[:_FULL_DIFF_LIMIT]
+            out += "\n\nFull diff:\n" + shown
+            if len(diff) > _FULL_DIFF_LIMIT:
+                out += (f"\n(diff truncated: showing the first {_FULL_DIFF_LIMIT} "
+                        f"of {len(diff)} chars)")
+        return out
 
-    def _prompt(self, plan, rec, project_id, tests, outcomes, changes, shots) -> str:
+    def _lint(self, integ: Path) -> str:
+        """ruff on the Python files the integration branch changed.
+
+        ruff is in the check allowlist, so a lint check can also be a plan
+        command; this runs it here so the Manager judges from its output
+        instead of from a claim. When ruff is not installed the step says
+        so instead of failing the acceptance.
+        """
+        try:
+            rng = f"{self.wt.default_branch}...{self.wt.integration_branch}"
+            names = git(self.wt.repo, "diff", "--name-only", rng,
+                        check=False).stdout.splitlines()
+        except GitError as exc:
+            return f"(could not list changed files: {exc})"
+        py_files = sorted({n.strip() for n in names if n.strip().endswith(".py")})
+        if not py_files:
+            return "(no Python files changed)"
+        binary = shutil.which("ruff")
+        argv = ([binary, "check", "--output-format=concise", *py_files] if binary else
+                [sys.executable, "-m", "ruff", "check", "--output-format=concise", *py_files])
+        try:
+            proc = subprocess.run(argv, cwd=integ, capture_output=True, text=True,
+                                  timeout=120, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return f"(ruff did not run: {exc})"
+        out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        if "No module named ruff" in out or "No module named 'ruff'" in out:
+            return "(ruff is not installed in this environment; lint skipped)"
+        if proc.returncode == 0:
+            return "ruff check: clean (" + ", ".join(py_files) + ")"
+        return "ruff check found problems:\n" + out[:3000]
+
+    def _review_summary(self, project_id: str, task_ids: list[str]) -> str:
+        """Latest reviewer verdict per plan task, so the Manager judges code
+        quality from the reviewer's own record instead of re-deriving it
+        from a --stat. A missing review table never breaks acceptance."""
+        lines = []
+        for tid in task_ids:
+            try:
+                row = self.repo.latest_review(tid)
+            except Exception:  # noqa: BLE001 - a missing review table must not break acceptance
+                row = None
+            if row is None:
+                continue
+            line = f"{tid}: {row.get('verdict') or '?'}"
+            if row.get("score") is not None:
+                line += f" (score {row['score']})"
+            if row.get("reviewer_model"):
+                line += f" by {row['reviewer_model']}"
+            try:
+                findings = json.loads(row.get("findings_json") or "[]")
+            except (ValueError, TypeError):
+                findings = []
+            bits = []
+            for f in findings[:3]:
+                if not isinstance(f, dict):
+                    continue
+                text = (f.get("description") or f.get("text") or "").strip()
+                where = (f.get("file_path") or "")
+                if f.get("line") is not None:
+                    where += f":{f['line']}"
+                bits.append((f"{where} {text}".strip() or str(f))[:200])
+            if bits:
+                line += " — " + "; ".join(bits)
+            lines.append(line)
+        return "\n".join(lines) if lines else "(no reviewer verdicts stored yet)"
+
+    def _prompt(self, plan, rec, project_id, tests, outcomes, changes, shots,
+                lint: str = "", reviews: str = "",
+                contract_report: dict | None = None) -> str:
         tasks = [t for t in self.repo.list_tasks(project_id) if t["id"] in rec["task_ids"]]
         lines = ["Original request:", rec["request"], "", "Approved plan:",
                  plan.model_dump_json(indent=2), "", "Tasks:"]
         lines += [f"- {t['id']} [{t['status']}] {t['title']}" for t in tasks]
-        lines += ["", "Integration branch changes (git diff --stat):", changes, "",
-                  ("Full test run recorded by the verification task on this integration "
+        lines += ["", "Integration branch changes (stat + full diff):", changes, "",
+                  "Lint (ruff on the changed Python files):", lint, "",
+                  "Reviewer verdicts (latest per task):", reviews, ""]
+        if contract_report is not None:
+            lines += ["", "Requirement contract checks:"]
+            for c in contract_report.get("checks") or []:
+                entry = f"- {c.get('name')}: {'passed' if c.get('passed') else 'FAILED'}"
+                if c.get("detail"):
+                    entry += f" — {c['detail']}"
+                lines.append(entry)
+            lines += [""]
+        lines += [("Full test run recorded by the verification task on this integration "
                    f"commit ({tests.commit_sha or 'unknown'}):"),
                   tests.summary()[-3000:], "",
                   "Command checks (exit code decides; you cannot change these):"]

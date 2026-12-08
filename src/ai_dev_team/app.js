@@ -1267,8 +1267,13 @@ function acceptanceWaiting(){
 // disable themselves; the probes reuse /api/router-status (the same endpoint
 // the settings page uses) and are throttled — the server caches probe
 // failures for 2s and successes for 20s.
+// v10.35: a transient (single, unconfirmed) probe failure does not grey
+// the card — the settings page already retries the same way, and a slow
+// local router would otherwise pin its roles grey while real calls still
+// succeed. While any provider is transient the re-probe throttle drops to
+// 5 s, so a vendor that really is down still greys within seconds.
 let providerStatus = {};
-let providerProbeAt = 0, providerProbeSet = "";
+let providerProbeAt = 0, providerProbeSet = "", providerTransient = false;
 const PROBE_CN = {ok:"已连接", unreachable:"未连接", auth:"Key 被拒绝",
   no_key:"未设置 Key", error:"检测失败", unknown_provider:"厂商不存在"};
 function providerOf(model){ return (model || "").split("/")[0] || ""; }
@@ -1279,14 +1284,17 @@ async function refreshProviderStatus(){
   for(const d of flowData?.developers || []) if(providerOf(d.model)) names.add(providerOf(d.model));
   const key = [...names].sort().join(",");
   const now = Date.now();
-  if(key === providerProbeSet && now - providerProbeAt < 30000) return;
+  if(key === providerProbeSet && now - providerProbeAt < (providerTransient ? 5000 : 30000)) return;
   providerProbeSet = key; providerProbeAt = now;
   const next = {};
   await Promise.all([...names].map(async n => {
     try { const r = await api("/api/router-status?provider=" + encodeURIComponent(n));
-      next[n] = {ok: r.status === "ok", label: PROBE_CN[r.status] || "检测失败"}; }
+      next[n] = {ok: r.status === "ok" || r.transient === true,
+                 label: r.transient ? "连接不稳定" : (PROBE_CN[r.status] || "检测失败"),
+                 transient: r.transient === true}; }
     catch(e){ next[n] = {ok: false, label: "检测失败"}; }
   }));
+  providerTransient = Object.values(next).some(v => v.transient);
   providerStatus = next;
   if(flowData){
     // renderEdges can throw on odd flow data (fixed: last_at is an ISO
