@@ -562,6 +562,13 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                 return self._send(404, {"error": "没有这条记录"})
             call["cost_usd"] = call_cost(call.get("model"), call.get("input_tokens"),
                                          call.get("output_tokens"), overrides, auto)
+            # Same human-readable one-liner as the list rows, so the call
+            # modal can lead with it instead of the raw traceback (v10.43).
+            if call.get("status") in ("FAILED", "ERROR"):
+                from .llm_errors import summarize_llm_error
+
+                call["error_summary"] = summarize_llm_error(
+                    (call.get("output_text") or "")[:1000], call.get("model"))
             return self._send(200, call)
 
         def do_POST(self):

@@ -489,6 +489,7 @@ async function loadDraft(){
   } catch(e){ /* draft panel is optional chrome */ }
 }
 let lastKey = "";
+let lastRenderedProject = null;
 function saveOpenDetails(root){
   return new Set([...root.querySelectorAll("details[data-det-key][open]")].map(d=>d.dataset.detKey));
 }
@@ -504,8 +505,20 @@ function renderAll(force){
   if(!force && (active==="req" || active==="accnote" || active==="flowaccnote"
       || document.activeElement?.classList?.contains("draft-title"))) return;
   lastKey = key;
-  const scroller = $("detail")?.closest(".mid");
-  const keepScroll = (!force && scroller) ? scroller.scrollTop : null;
+  const projectChanged = current !== lastRenderedProject;
+  // Polling re-renders rebuild #detail from scratch: emptying it destroys
+  // the browser's own scroll anchor, so when the rebuilt content above
+  // the viewport changes height (e.g. the draft panel appearing adds
+  // ~230px), the same scrollTop shows different content and the user
+  // loses their reading position (v10.43). Keep the position two ways:
+  // the scrollTop value itself, and the topmost visible card (keyed by
+  // its heading) put back at the same viewport offset. The run page
+  // scrolls inside .mid on wide layouts and inside #runView on narrow
+  // ones (max-width 1100px, where .mid is overflow:visible); cover both.
+  // Only switching to another project resets to the top.
+  const scrollers = [$("runView"), $("detail")?.closest(".mid")].filter(Boolean);
+  const anchors = scrollers.map(el => scrollAnchor(el));
+  const keepScroll = projectChanged ? null : scrollers.map(el => el.scrollTop);
   renderDetail();
   renderFlowAcc();
   // The issues page used to freeze at the moment it was opened: a running
@@ -513,7 +526,41 @@ function renderAll(force){
   // with the rest, inside the same scroll save/restore; expanded queue items
   // are kept open by issuesExpanded.
   if($("issuesView")?.classList.contains("on")) renderIssues();
-  if(keepScroll !== null && scroller) scroller.scrollTop = keepScroll;
+  if(keepScroll !== null) scrollers.forEach((el, i) => restoreScrollAnchor(el, anchors[i], keepScroll[i]));
+  lastRenderedProject = current;
+}
+// The topmost visible card inside a scroller, keyed by its heading, so a
+// full rebuild can put the same content back under the viewport even when
+// the content above it changed height. Returns null when the scroller is
+// hidden or no headed card is visible; the caller then falls back to the
+// plain scrollTop value.
+function scrollAnchor(scroller){
+  if(!scroller || !scroller.clientHeight) return null;
+  const top = scroller.getBoundingClientRect().top;
+  // First card that STARTS in view: a tall card merely extending into the
+  // viewport (e.g. the flow card, whose top sits far above) is a bad
+  // anchor — it sits above where #detail changes height, so restoring it
+  // moves nothing while the content below it shifts.
+  for(const c of scroller.querySelectorAll(".card")){
+    const r = c.getBoundingClientRect();
+    if(r.top < top - 1) continue;
+    const key = c.querySelector("h3")?.textContent.trim();
+    if(!key) continue;
+    return {key, dy: r.top - top};
+  }
+  return null;
+}
+function restoreScrollAnchor(scroller, anchor, fallbackTop){
+  if(!scroller || !scroller.clientHeight){ return; }
+  if(anchor){
+    for(const c of scroller.querySelectorAll(".card")){
+      if((c.querySelector("h3")?.textContent.trim() || "") !== anchor.key) continue;
+      const top = scroller.getBoundingClientRect().top;
+      scroller.scrollTop += (c.getBoundingClientRect().top - top) - anchor.dy;
+      return;
+    }
+  }
+  scroller.scrollTop = fallbackTop;
 }
 let ovLoaded = false;
 /* Project switching: the status bar shows the current project name; clicking
@@ -1343,6 +1390,25 @@ function paintUnavail(box, av){
     note.textContent = `不可用：${av.provider} ${av.label}`;
   } else if(note) note.remove();
 }
+// The last model call failed: show the humanised one-liner (and the next
+// action) under the model line, so a dead role does not read as idle
+// (v10.43). The full raw error stays in the inspector's call list.
+function paintError(box, info){
+  const sum = (!info.thinking && info.last_done?.error_summary) || null;
+  let line = box.querySelector(".err-line");
+  let act = box.querySelector(".err-action");
+  if(sum){
+    if(!line){ line = el("div",{class:"meta err-line"});
+      box.querySelector(".model")?.after(line); }
+    line.textContent = sum.summary;
+    line.title = sum.summary;
+    if(sum.action){
+      if(!act){ act = el("div",{class:"meta err-action"}); line.after(act); }
+      act.textContent = sum.action;
+      act.title = sum.action;
+    } else if(act) act.remove();
+  } else { line?.remove(); act?.remove(); }
+}
 function paintLastDone(box, info){
   const ld = box.querySelector(".lastdone");
   if(!ld) return;
@@ -1402,7 +1468,13 @@ function renderAgents(d){
     const waiting = !info.thinking && ((r === "manager" && !!draftState) ||
                                        (r === "reviewer" && acceptanceWaiting()));
     box.classList.toggle("waiting", waiting);
-    const state = info.thinking ? `工作中 ${flowSecs(info.elapsed_s)}` : isBlocked ? "阻塞" : waiting ? "等我处理" : "空闲";
+    // A failed last call is its own state: without it the card read "空闲"
+    // after a Manager 403 and the error was invisible on the run page
+    // (v10.43). Blocked (a task stuck at this stage) still wins the capsule.
+    const isErr = !info.thinking && info.last_done &&
+      (info.last_done.status === "FAILED" || info.last_done.status === "ERROR");
+    box.classList.toggle("errored", !!isErr);
+    const state = info.thinking ? `工作中 ${flowSecs(info.elapsed_s)}${info.retries ? ` · 已重试 ${info.retries} 次` : ""}` : isBlocked ? "阻塞" : isErr ? "出错" : waiting ? "等我处理" : "空闲";
     const st = box.querySelector(".state");
     if(st.textContent !== state){ st.textContent = state; st.title = state; }
     const m = box.querySelector(".model");
@@ -1422,6 +1494,7 @@ function renderAgents(d){
       : waiting ? (r === "manager" ? "计划草稿待你批准" : "整体验收待你处理") : "";
     t.title = t.textContent;
     paintLastDone(box, info);
+    paintError(box, info);
     paintUnavail(box, roleAvail(r));
     bindMetaActions(box, info);
   }
@@ -1466,7 +1539,10 @@ function renderDevelopers(d){
         ...(dev.name ? [el("small",{},"Developer"), el("span",{class:"devid"}, dev.id)] : []));
       name.title = dev.id; }
     const st = box.querySelector(".state");
-    const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}` : devBlocked ? "阻塞" : "空闲";
+    const devErr = !dev.thinking && dev.last_done &&
+      (dev.last_done.status === "FAILED" || dev.last_done.status === "ERROR");
+    box.classList.toggle("errored", !!devErr);
+    const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}${dev.retries ? ` · 已重试 ${dev.retries} 次` : ""}` : devBlocked ? "阻塞" : devErr ? "出错" : "空闲";
     if(st.textContent !== state){ st.textContent = state; st.title = state; }
     const m = box.querySelector(".model");
     const mText = shortModel(dev.model || "");
@@ -1484,6 +1560,7 @@ function renderDevelopers(d){
     const tText = dev.thinking ? (dev.task_title || (dev.task_id ? "任务 " + dev.task_id : "进行中")) : "";
     if(t.textContent !== tText){ t.textContent = tText; t.title = tText; }
     paintLastDone(box, dev);
+    paintError(box, dev);
     paintUnavail(box, devAvail(dev));
     bindMetaActions(box, dev);
   }
@@ -1732,6 +1809,7 @@ function syncInspector(force){
   const found=agentInfo(inspectKey); if(!found) return;
   const {info, role, name}=found;
   const sig=[info.thinking?"1":"0", info.task_id||"", info.last_done?.task_id||"", info.last_done?.status||"",
+    info.last_done?.error_summary?.summary||"", info.retries||0,
     info.usage?.run_tokens||0, info.usage?.total_tokens||0, info.usage?.total_unmetered||0].join("|");
   document.querySelectorAll("#flow .agent").forEach(b=>b.classList.toggle("sel", b.id==="ag-"+inspectKey));
   if(!force && sig===inspectSig) return;
@@ -1742,10 +1820,15 @@ function syncInspector(force){
     el("span",{class:"hint"},role==="developer"?("Developer · "+inspectKey):role),
     el("button",{class:"btn btn-sm x",onclick:closeInspector},"关闭"));
   const body=$("inspBody"); body.innerHTML="";
-  const state = info.thinking ? `执行中 ${flowSecs(info.elapsed_s||0)}`
+  const state = info.thinking ? `执行中 ${flowSecs(info.elapsed_s||0)}${info.retries ? ` · 已重试 ${info.retries} 次` : ""}`
     : info.last_done ? (info.last_done.status==="OK" ? "已完成" : "上次未成功") : "尚未开始";
   const meta=el("div",{class:"insp-meta"});
   meta.append(el("div",{},"状态："+state));
+  if(info.last_done?.error_summary && !info.thinking){
+    const es = info.last_done.error_summary;
+    meta.append(el("div",{class:"insp-err"},"出错原因："+es.summary));
+    if(es.action) meta.append(el("div",{},"建议："+es.action));
+  }
   if(info.model) meta.append(el("div",{},"模型：",el("span",{class:"mono"},info.model+(info.executor&&info.executor!=="llm"?" · "+info.executor:""))));
   if(info.thinking && (info.task_title||info.task_id)) meta.append(el("div",{},"当前任务："+(info.task_title||info.task_id)));
   if(info.last_done){ const dn=info.last_done;
@@ -1782,7 +1865,10 @@ function callRow(c){
         ? el("span",{class:"tm",title:"执行器没有上报这次调用的用量"},"未计量")
         : el("span",{class:"tm"},`入 ${c.input_tokens||0} / 出 ${c.output_tokens||0}`),
       c.cost_usd!=null ? el("span",{class:"tm"},fmtUsd(c.cost_usd)) : ""),
-    c.output_preview ? el("div",{class:"pv"},c.output_preview) : "");
+    // A failed call leads with the human-readable one-liner (v10.43);
+    // the raw output is one click away, as before.
+    failed && c.error_summary ? el("div",{class:"pv",style:"color:var(--err)"}, c.error_summary.summary)
+      : (c.output_preview ? el("div",{class:"pv"},c.output_preview) : ""));
   let open=false, det=null;
   row.addEventListener("click",async()=>{
     if(open){ det?.remove(); det=null; open=false; return; }

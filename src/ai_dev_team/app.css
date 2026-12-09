@@ -427,6 +427,15 @@ textarea { min-height: 96px; resize: vertical; }
 .agent.thinking { border: 1.5px solid var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: breathe 2.6s ease-in-out infinite; }
 @keyframes breathe { 50% { box-shadow: 0 0 0 5px var(--accent-soft); } }
 .agent.blocked { border: 1.5px solid var(--err); background: var(--err-soft); }
+/* Last model call failed (v10.43): red border and capsule like blocked,
+   but no error-tinted background — the card is not stuck, it is done
+   and failed. The one-line reason sits under the model line. */
+.agent.errored { border: 1.5px solid var(--err); }
+.agent.errored .state { background: var(--err-soft); color: var(--err); }
+.agent .meta.err-line { color: var(--err); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.35; }
+.agent .meta.err-action { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.35; }
+.agent .meta.err-line:empty, .agent .meta.err-action:empty { display: none; }
+.insp-meta .insp-err { color: var(--err); }
 /* Vendor down (v10.22): the card greys out and names the reason under the
    model line; the status capsule keeps its own colour so the state stays
    readable. */

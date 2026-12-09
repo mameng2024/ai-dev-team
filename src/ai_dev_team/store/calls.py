@@ -8,6 +8,7 @@ import os
 import uuid
 from pathlib import Path
 
+from ..llm_errors import summarize_llm_error
 from ..secrets import home_dir
 
 log = logging.getLogger(__name__)
@@ -168,12 +169,20 @@ class CallStore:
                     duration_ms, created_at,
                     length(input_text) AS input_chars, length(output_text) AS output_chars,
                     substr(output_text, 1, 160) AS output_preview,
+                    CASE WHEN status IN ('FAILED','ERROR')
+                         THEN substr(output_text, 1, 1000) ELSE '' END AS error_text,
                     CAST((julianday('now') - julianday(created_at)) * 86400 AS INTEGER)
                         AS age_s
                     FROM model_calls {where} ORDER BY id DESC LIMIT ?""",
                 (*params, limit))]
         for r in rows:
             age = r.pop("age_s") or 0
+            # A failed call carries a human-readable one-liner (model, HTTP
+            # status, reset window, next action) so the board can say what
+            # went wrong without opening the call (v10.43).
+            r["error_summary"] = (summarize_llm_error(r.pop("error_text") or "",
+                                                       r.get("model"))
+                                  if r["status"] in ("FAILED", "ERROR") else None)
             if r["status"] == "RUNNING":
                 if age > self.STALE_RUNNING_S.get(r["kind"], 900):
                     r["status"] = "STALE"

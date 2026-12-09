@@ -453,7 +453,15 @@ function renderCalls(){
         ? `$${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`
         : el("span",{title:unmetered?"未计量：执行器没有上报这次调用的用量，金额估算不含这类调用":""},"—")),
       el("td",{class:"num mute"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
-      el("td",{class:"mute outprev"},summarizeOutput(c.output_preview),
+      el("td",{class:"mute outprev"},
+        // A failed call leads with the human-readable one-liner (v10.43);
+        // the raw output stays one click away in the modal.
+        (failed && c.error_summary)
+          ? el("div",{class:"call-err",title:c.error_summary.summary},c.error_summary.summary)
+          : summarizeOutput(c.output_preview),
+        (failed && c.error_summary?.action)
+          ? el("div",{class:"call-err-action",title:c.error_summary.action},c.error_summary.action)
+          : "",
         failed?el("span",{class:"call-view-hint"},"点击查看详情 ›"):""));
     row.onclick=()=>openCall(c.id); tb.append(row);
   }
@@ -500,7 +508,11 @@ async function openCall(id){
   const c=await r.json(); openText={in:c.input_text,out:c.output_text};
   document.getElementById("callTitle").textContent=`${ROLE[c.role]||c.role} · ${c.model||""} · ${CALLST[c.status]||c.status}${c.task_id?" · "+c.task_id:""}`;
   document.getElementById("callIn").textContent=c.input_text||"（空）";
-  document.getElementById("callOut").textContent=c.output_text||"（空）";
+  // A failed call leads with the human-readable one-liner (v10.43);
+  // the raw output follows unchanged below it.
+  const es = c.error_summary;
+  document.getElementById("callOut").textContent =
+    (es ? es.summary + "\n" + (es.action || "") + "\n\n" : "") + (c.output_text||"（空）");
   lastFocus=document.activeElement;
   document.getElementById("callBox").classList.add("on");
   document.getElementById("closeCall").focus();

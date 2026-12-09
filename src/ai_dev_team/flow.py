@@ -25,6 +25,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+from .llm_errors import summarize_llm_error
 from .repository import TaskRepository
 
 ROLES = ("manager", "architect", "developer", "reviewer")
@@ -212,7 +213,7 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
     conn = sqlite3.connect(db_path, timeout=2.0)  # reads only
     conn.row_factory = sqlite3.Row
     try:
-        running, recent, events, usage_rows = _read(conn, project_id)
+        running, recent, events, usage_rows, retry_counts = _read(conn, project_id)
         blocked = _blocked_tasks(conn, project_id, role_map,
                                  {d["id"].lower() for d in devs_out})
     except sqlite3.OperationalError:  # database from before v0.7 (no call log yet)
@@ -231,6 +232,9 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
     # role keeps showing (when it finished, on which task, how long it took).
     # Derived from model_calls on every poll, so it survives page reloads and
     # app restarts; ``recent`` is newest first, so the first hit per role wins.
+    # A failed call also carries a human-readable one-liner (model, HTTP
+    # status, reset window, next action) so the role card can say what went
+    # wrong instead of reading as idle (v10.43).
     for c in recent:
         r = role_of(c["role"], c["kind"], role_map)
         if r and roles[r]["last_done"] is None and c["finished_at"]:
@@ -241,9 +245,16 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
                 "age_s": (None if c["finished_age_s"] is None
                           else max(0, int(c["finished_age_s"]))),
                 "duration_ms": c["duration_ms"],
+                "error_summary": (summarize_llm_error(c.get("error_text") or "",
+                                                       c.get("model"))
+                                  if c["status"] in ("FAILED", "ERROR") else None),
             }
 
-    # Thinking: RUNNING calls that are not stale.
+    # Thinking: RUNNING calls that are not stale. ``retries`` is how many
+    # transient retries the current call has already burned (model_usage
+    # rows with status RETRY written after the call started); it is only
+    # attached when > 0, so a call that never retried shows elapsed time
+    # alone (v10.43).
     stale = TaskRepository.STALE_RUNNING_S
     devs: list[dict] = []
     for c in running:  # oldest first
@@ -255,12 +266,18 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
         info = {"id": c["role"], "model": c["model"], "task_id": c["task_id"],
                 "task_title": c["task_title"], "since": _iso(c["created_at"]),
                 "elapsed_s": max(0, int(c["age_s"]))}
+        n_retries = retry_counts.get(c["call_id"], 0)
+        if n_retries:
+            info["retries"] = n_retries
         if r == "developer":
             devs.append(info)
         if not roles[r]["thinking"]:
-            roles[r].update(thinking=True, model=c["model"] or roles[r]["model"],
-                            task_id=c["task_id"], task_title=c["task_title"],
-                            since=info["since"], elapsed_s=info["elapsed_s"])
+            upd = {"thinking": True, "model": c["model"] or roles[r]["model"],
+                   "task_id": c["task_id"], "task_title": c["task_title"],
+                   "since": info["since"], "elapsed_s": info["elapsed_s"]}
+            if n_retries:
+                upd["retries"] = n_retries
+            roles[r].update(upd)
     roles["developer"].update(count=len(devs), active=devs)
 
     # Per-Developer enrichment: attribute calls by exact agent id (the value
@@ -289,6 +306,9 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
                 "age_s": (None if c["finished_age_s"] is None
                           else max(0, int(c["finished_age_s"]))),
                 "duration_ms": c["duration_ms"],
+                "error_summary": (summarize_llm_error(c.get("error_text") or "",
+                                                       c.get("model"))
+                                  if c["status"] in ("FAILED", "ERROR") else None),
             }
         if not d.get("_used_model") and c["model"]:
             d["model"] = c["model"]
@@ -298,9 +318,14 @@ def flow_state(db_path: Path | str | None, project_id: str | None = None,
             continue
         d = owner(c)
         if d is not None and not d["thinking"]:
-            d.update(thinking=True, model=c["model"] or d["model"],
-                     task_id=c["task_id"], task_title=c["task_title"],
-                     since=_iso(c["created_at"]), elapsed_s=max(0, int(c["age_s"])))
+            upd = {"thinking": True, "model": c["model"] or d["model"],
+                   "task_id": c["task_id"], "task_title": c["task_title"],
+                   "since": _iso(c["created_at"]),
+                   "elapsed_s": max(0, int(c["age_s"]))}
+            n_retries = retry_counts.get(c["call_id"], 0)
+            if n_retries:
+                upd["retries"] = n_retries
+            d.update(upd)
     for d in devs_out:
         d.pop("_used_model", None)
 
@@ -398,13 +423,15 @@ AGE = "(julianday('now') - julianday({col})) * 86400"
 def _read(conn: sqlite3.Connection, project_id: str | None):
     pc, pp = ("AND c.project_id=?", (project_id,)) if project_id else ("", ())
     running = [dict(r) for r in conn.execute(
-        f"""SELECT c.role, c.kind, c.model, c.task_id, t.title AS task_title,
+        f"""SELECT c.id AS call_id, c.role, c.kind, c.model, c.task_id, t.title AS task_title,
             c.created_at, {AGE.format(col='c.created_at')} AS age_s
             FROM model_calls c LEFT JOIN tasks t ON t.id = c.task_id
             WHERE c.status='RUNNING' {pc} ORDER BY c.id""", pp)]
     recent = [dict(r) for r in conn.execute(
-        f"""SELECT c.role, c.kind, c.model, c.task_id, c.status, c.created_at,
+        f"""SELECT c.id AS call_id, c.role, c.kind, c.model, c.task_id, c.status, c.created_at,
             c.finished_at, c.duration_ms, c.run_id, t.title AS task_title,
+            CASE WHEN c.status IN ('FAILED','ERROR')
+                 THEN substr(c.output_text, 1, 1000) ELSE '' END AS error_text,
             {AGE.format(col='c.finished_at')} AS finished_age_s
             FROM model_calls c LEFT JOIN tasks t ON t.id = c.task_id
             WHERE c.status<>'RUNNING' {pc}
@@ -427,4 +454,20 @@ def _read(conn: sqlite3.Connection, project_id: str | None):
             {AGE.format(col='e.created_at')} AS age_s
             FROM events e LEFT JOIN tasks t ON t.id = e.task_id {ev_where}
             ORDER BY e.id DESC LIMIT 400""", ev_params)]
-    return running, recent, events, usage_rows
+    # Retries burned so far by each RUNNING call: model_usage rows with
+    # status RETRY written after the call started (same model; same task
+    # when the call has one — a planning call has task_id NULL, and so do
+    # its retries). Two concurrent calls on one model share the count;
+    # the number is a live hint, not an audit figure.
+    retry_counts: dict[int, int] = {}
+    for c in running:
+        q = ("SELECT COUNT(*) FROM model_usage "
+             "WHERE status='RETRY' AND model_id=? AND created_at >= ?")
+        params: list = [c["model"], c["created_at"]]
+        if c["task_id"]:
+            q += " AND task_id=?"
+            params.append(c["task_id"])
+        else:
+            q += " AND task_id IS NULL"
+        retry_counts[c["call_id"]] = conn.execute(q, params).fetchone()[0]
+    return running, recent, events, usage_rows, retry_counts

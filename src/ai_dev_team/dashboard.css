@@ -67,6 +67,11 @@ tr.jk-on { outline: 2px solid var(--accent); outline-offset: -2px; }
 #tableView td.deps .dep-list { max-width: 160px; }
 #pane-calls td { white-space: nowrap; }
 #pane-calls td.outprev { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 380px; }
+/* A failed call leads with the human-readable one-liner (v10.43): it
+   wraps to two lines inside the otherwise single-line preview cell. */
+#pane-calls td.outprev .call-err { white-space: normal; color: var(--err);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#pane-calls td.outprev .call-err-action { white-space: normal; color: var(--mute); }
 .diffstat .add { color: var(--mute); }
 .diffstat .del { color: var(--mute); }
 .mergechip { border: 1px solid var(--warn); color: var(--warn); border-radius: 99px; padding: 1px 8px; white-space: nowrap; }
