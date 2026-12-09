@@ -1,7 +1,7 @@
 header {
   position: sticky; top: 0; z-index: 5;
   background: var(--card); border-bottom: 1px solid var(--line);
-  padding: 10px 20px; display: flex; align-items: center; gap: 14px;
+  padding: 10px 20px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
 }
 header h1 { font-size: var(--text-lg); margin: 0; }
 header .path { color: var(--mute); font-size: var(--text-sm); }
@@ -9,13 +9,14 @@ header .path { color: var(--mute); font-size: var(--text-sm); }
 main { max-width: 1360px; margin: 0 auto; padding: 16px 20px 72px;
   display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 22px; align-items: start; }
 #sideNav { position: sticky; top: 66px; display: flex; flex-direction: column; gap: 2px; }
-/* Section nav is one step smaller than body text, and its selected state
-   is deliberately blue: blue marks the SECONDARY (section) nav, while the
-   app rail uses grey for the primary nav — two levels, two treatments. */
+/* Section nav is one step smaller than body text. Its selected state is
+   blue, like every other selected control in the app (v10.44, Fable 2-6):
+   one selected language, not one per nav level. The 1px border costs 1px
+   of padding per side so the item's outer box does not move. */
 #sideNav a { padding: 6px 10px; border-radius: 8px; color: var(--ink); text-decoration: none;
   font-size: var(--text-sm); white-space: nowrap; }
 #sideNav a:hover { color: var(--ink); background: var(--surface-2); }
-#sideNav a.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+#sideNav a.on { background: var(--accent-soft); color: var(--accent-ink); border: 1px solid var(--accent); padding: 5px 9px; font-weight: 600; }
 /* The in-app rail sits directly left of this nav; no rule between the
    two — the selected item's own highlight carries the separation. */
 @media (max-width: 900px) {
@@ -62,10 +63,11 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 0; }
    default to rely on — pin stretch at container and item level so a
    future align change cannot silently bring back uneven rows. A card
    with less content simply leaves the slack at its bottom. The "add
-   Developer" placeholder is a single short row, not a stretched card. */
+   Developer" button stretches to the row height like a card (v10.44,
+   Fable 3-2). */
 #agents { align-items: stretch; }
 #agents > .card { align-self: stretch; }
-#agents > .adddev { align-self: start; }
+#agents > .adddev { align-self: stretch; }
 /* v10.20: cards are vertical flex, and the bottom action row ("依次测试
    全部") pins itself to the bottom with margin-top:auto — cards in one
    row share a height, so their action rows line up instead of floating
@@ -79,27 +81,32 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 0; }
    72px of arithmetic is not enough. 88px leaves a margin and still
    covers the large-font mode (6 x 13px = 78px). */
 #agents .row > label { min-width: 88px; }
-/* Dropdowns share one fixed width so the control column reads as a
-   column instead of a staircase (2-7). The display-name input is the
-   exception: it takes the rest of its row. */
-#agents .row > select { width: 180px; flex: none; }
+/* Dropdowns share the control column: they stretch like the inputs
+   instead of sitting at a fixed 180px while the inputs run full width
+   (v10.44, Fable 2-4). The display-name input is the exception: it
+   takes the rest of its row. Agent rows breathe a little wider than the
+   8px default gap, so the control column starts at 100px. */
+#agents .row { gap: 12px; }
+#agents .row > select { flex: 1; min-width: 180px; }
 #agents .row .namein { flex: 1; width: auto; min-width: 0; }
-/* Notes aligned to the control column (label 88px + 8px gap): the
-   executor note, the provider warning and the card's action rows (3-2/3-4). */
-.ctrl-note { margin-left: 96px; font-size: var(--text-sm); }
+/* Notes aligned to the control column (label 88px + 12px gap). */
+.ctrl-note { margin-left: 100px; font-size: var(--text-sm); }
 /* Section descriptions wrap at a readable measure instead of running
    the full card width (2-9). */
-.sec-desc { max-width: 600px; }
+.sec-desc { max-width: 800px; }
 
 .settings-pair { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; margin-top: 8px; }
 .settings-pair h2 { margin-top: 12px; }
 @media (max-width: 900px) { .settings-pair { grid-template-columns: 1fr; } }
 
-.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+/* A row's vertical margin must not touch its horizontal margins: the
+   `margin: 8px 0` shorthand used to zero the left offset of rows that
+   also carry .ctrl-note (v10.44, Fable 2-4 root cause). */
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-block: 8px; }
 label { color: var(--mute); font-size: var(--text-sm); min-width: 68px; }
 input, select, textarea { font: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--card); color: var(--ink); }
-input.model { flex: 1; min-width: 180px; font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-base); }
-textarea { width: 100%; font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-base); min-height: 48px; }
+input.model { flex: 1; min-width: 180px; font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-sm); }
+textarea { width: 100%; font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-sm); min-height: 48px; resize: none; }
 
 button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 5px 11px; cursor: pointer; white-space: nowrap; }
 button:hover { border-color: var(--line-strong); }
@@ -147,8 +154,31 @@ button:disabled { opacity: .5; cursor: default; }
 details.adv { margin-top: 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg, 10px); padding: 12px 14px; }
 details.adv > summary { cursor: pointer; color: var(--mute); font-size: var(--text-base); font-weight: 600; }
 details.adv > summary:hover { color: var(--ink); }
+/* Native disclosure triangles are replaced by the same SVG chevron as
+   the provider rows (v10.44, Fable 3-7); #diffWrap keeps its own. */
+details.adv > summary::-webkit-details-marker, details.hint > summary::-webkit-details-marker { display: none; }
+details.adv > summary::marker, details.hint > summary::marker { content: none; }
+details.adv .chev, details.hint .chev { display: inline-block; transition: transform .15s; color: var(--mute); margin-right: 6px; vertical-align: -1px; }
+details.adv .chev svg, details.hint .chev svg { width: 12px; height: 12px; display: block; }
+details.adv[open] .chev, details.hint[open] .chev { transform: rotate(90deg); }
 details.adv .card { margin-top: 10px; border: none; background: transparent; padding: 0; }
 .settings-pair details.adv { margin-top: 0; }
+
+/* Role icon chip on agent card titles (v10.44, Fable 2-8): same set as
+   the run page (app.css). */
+.role-ic { display: inline-flex; align-items: center; justify-content: center; align-self: center;
+  width: 22px; height: 22px; border-radius: 6px; flex: none; }
+.role-ic svg { width: 14px; height: 14px; stroke-width: 2.4; }
+.role-ic.manager { background: var(--role-manager-soft); color: var(--role-manager); }
+.role-ic.architect { background: var(--role-architect-soft); color: var(--role-architect); }
+.role-ic.developer { background: var(--role-developer-soft); color: var(--role-developer); }
+.role-ic.reviewer { background: var(--role-reviewer-soft); color: var(--role-reviewer); }
+
+/* Run-parameter grid (v10.44, Fable 3-4): two columns of label + 90px
+   number input, so four parameters stop stretching across the card. */
+.defaults-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
+.def-item { display: flex; gap: 8px; align-items: center; }
+.def-item label { flex: 1; min-width: 0; }
 
 .title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; min-width: 0; }
 /* Narrow-width title rows (v10.18): flex items default to min-width:auto,
@@ -178,8 +208,18 @@ th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); }
 /* Check rows read as one-line banners: the icon leads, the text is one
    line, and only the severity colour differs (2-2). */
 #checks li.err { background: var(--err-soft); border-radius: 8px; padding: 10px 12px; }
-#checks li.warn { background: var(--warn-soft); border-radius: 8px; padding: 10px 12px; }
+#checks li.warn { background: var(--warn-soft); border-radius: 8px; padding: 10px 12px; color: #8a5200; }
+html[data-theme="dark"] #checks li.warn { color: var(--warn); }
 #checks li a { color: var(--accent); }
+/* Severity badge disc (v10.44, Fable 2-2): the old bare ✕ / ! glyphs
+   read as stray punctuation. The warn disc is darkened from #b26a00 to
+   #8a5200 so the amber text clears 4.5:1 on the pale warn background;
+   in dark mode the disc takes the theme amber instead. */
+.check-badge { display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 50%; font-weight: 700; flex: none; vertical-align: -4px; }
+.check-badge.err { background: var(--err); color: var(--err-soft); }
+.check-badge.warn { background: #8a5200; color: var(--warn-soft); }
+html[data-theme="dark"] .check-badge.warn { background: var(--warn); }
 
 .row-flash td { background: var(--warn-soft); transition: background .3s; }
 
@@ -201,7 +241,7 @@ body.embed header { display: none; }
 .sdot.ok { background: var(--ok); }
 .sdot.warn { background: var(--warn); }
 .sdot.err { background: var(--err); }
-.router-steps { margin: 6px 0 2px; padding-left: 4px; font-size: var(--text-base); list-style: none; }
+.router-steps { margin: 6px 0 2px; padding-left: 4px; font-size: var(--text-sm); list-style: none; }
 .router-steps li { margin: 2px 0; display: flex; gap: 6px; align-items: center; }
 .step-ic { display: inline-flex; flex: none; }
 .step-ic svg { width: 14px; height: 14px; }
@@ -220,9 +260,9 @@ body.embed header { display: none; }
 .prov-sub td { background: var(--surface-2); color: var(--mute); font-size: var(--text-sm); }
 .prov-sub td input { width: 100%; min-width: 0; }
 .exec-block { padding: 10px 0 4px; }
-.exec-block + .exec-block { border-top: 1px solid var(--line); margin-top: 8px; }
+.exec-block + .exec-block { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 4px; }
 .exec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; min-width: 0; }
-.exec-head b { font-size: var(--text-base); white-space: nowrap; }
+.exec-head b { font-size: var(--text-md); white-space: nowrap; }
 /* Same narrow-width guard as .title (v10.18): the detail hint ellipsizes
    instead of pushing the status out of the block. */
 .exec-head > .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -232,7 +272,7 @@ body.embed header { display: none; }
 button.icon-del { color: var(--mute); border-color: var(--line); padding: 3px 7px; }
 button.icon-del svg { width: 14px; height: 14px; display: block; }
 button.icon-del:hover { color: var(--err); border-color: var(--err); background: var(--err-soft); }
-button.adddev { border: 1px solid var(--line-strong); border-radius: var(--r-lg, 10px); color: var(--mute); font-size: var(--text-base); min-height: 56px; }
+button.adddev { border: 1px solid transparent; border-radius: var(--r-lg, 10px); background: var(--surface-2); color: var(--mute); font-size: var(--text-base); min-height: 56px; }
 button.adddev:hover { color: var(--ink); border-color: var(--accent); }
 
 .diffbox { margin-top: 8px; }

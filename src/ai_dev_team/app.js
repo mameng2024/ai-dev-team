@@ -212,7 +212,7 @@ function renderIssues(){
   const queue = pendP.filter(p => inScope(p.id));
   const otherN = pendP.length - queue.length;
   let qCount = queue.length + ((draftState && inScope(current)) ? 1 : 0);
-  const sec1 = el("div",{class:"card"+((!qCount && !otherN) ? " card-slim" : "")}, el("h3",{},`待你处理（${qCount}）`));
+  const sec1 = el("div",{class:"card"}, el("h3",{},`待你处理（${qCount}）`));
   if(draftState && inScope(current)){
     sec1.append(el("div",{class:"row"}, el("span",{},(ov.projects.find(p=>p.id===current)||{}).name || current),
       el("span",{class:"hint"},"计划草稿待你批准"),
@@ -268,7 +268,17 @@ function renderIssues(){
       detail.hidden = false; toggleBtn.textContent = "收起"; buildDetail();
     }
   }
-  if(!qCount) sec1.append(el("span",{class:"hint"},"没有等你处理的事。"));
+  // Fully empty (v10.44, Fable 1-5): a centred block with a check badge
+  // and a button to the run page, instead of the old single-line row.
+  // With other projects still waiting, keep the old two hint lines.
+  if(!qCount && !otherN){
+    sec1.append(el("div",{class:"issues-empty"},
+      el("span",{class:"issues-empty-ic"},"✓"),
+      el("span",{class:"hint"},"没有等你处理的事。"),
+      el("button",{class:"btn btn-sm",onclick:()=>showTab("run")},"去运行页看看")));
+  } else if(!qCount){
+    sec1.append(el("span",{class:"hint"},"没有等你处理的事。"));
+  }
   if(otherN > 0) sec1.append(el("div",{class:"hint"},`另有 ${otherN} 个项目也在等你处理，切到「全部项目」查看。`));
   box.append(sec1);
 }
@@ -1516,7 +1526,7 @@ function renderDevelopers(d){
     col.replaceChildren(...roster.map(dev => {
       const box = el("div",{class:"agent dev", id:"ag-"+dev.id});
       box.append(el("div",{class:"body"},
-        el("div",{class:"name"}), el("div",{class:"state"}),
+        el("div",{class:"top-row"}, el("div",{class:"name"}), el("div",{class:"state"})),
         el("div",{class:"meta mono model"}), el("div",{class:"meta exec"}),
         el("div",{class:"meta task"}),
         el("div",{class:"meta lastdone"})));
@@ -1535,7 +1545,7 @@ function renderDevelopers(d){
     const name = box.querySelector(".name");
     const nsig = (dev.name || "") + "|" + dev.id;
     if(box.dataset.nsig !== nsig){ box.dataset.nsig = nsig;
-      name.replaceChildren(roleIcon("developer"), document.createTextNode(dev.name || dev.id),
+      name.replaceChildren(roleIcon("developer"), document.createTextNode(dev.name || ("开发 " + dev.id)),
         ...(dev.name ? [el("small",{},"Developer"), el("span",{class:"devid"}, dev.id)] : []));
       name.title = dev.id; }
     const st = box.querySelector(".state");

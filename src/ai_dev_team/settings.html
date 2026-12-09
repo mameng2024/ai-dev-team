@@ -15,6 +15,8 @@
   <nav class="pagenav" aria-label="页面导航"><a id="navRun" href="#">项目与运行</a><a id="navBoard" href="#">看板</a><a id="navIssues" href="#">问题</a><a id="navSettings" class="on" href="#" aria-current="page">模型设置</a></nav>
   <span class="spacer"></span>
   <span id="saveStateTop" class="hint" role="status"></span>
+  <button class="btn-sm" id="previewDiff" disabled>变更预览</button>
+  <button class="btn-sm" id="restoreBackup" hidden>恢复上次备份</button>
   <select class="theme-select" id="themeMode" data-theme-select aria-label="显示模式">
     <option value="system">跟随系统</option>
     <option value="light">浅色</option>
@@ -43,7 +45,7 @@
     <a href="#sec-about">关于</a>
   </nav>
   <div class="settings-body">
-  <div class="card" id="checkbox"><div class="title"><b>检查结果</b><span id="saveState" class="hint">修改会自动保存</span><span style="flex:1"></span><button class="btn-sm" id="previewDiff" disabled>变更预览</button><button class="btn-sm" id="restoreBackup" hidden>恢复上次备份</button></div><ul id="checks"></ul><details id="diffWrap" class="diffbox" hidden><summary>与磁盘配置差异</summary><pre id="cfgDiff"></pre></details></div>
+  <div class="card" id="checkbox"><div class="title"><b>检查结果</b></div><ul id="checks"></ul><details id="diffWrap" class="diffbox" hidden><summary>与磁盘配置差异</summary><pre id="cfgDiff"></pre></details></div>
   <div id="routerCards"></div>
   <div class="card" id="liveCard" style="display:none"><div class="title"><b>当前运行</b><span class="hint">实时</span></div><div class="row" id="liveModels"></div></div>
 
@@ -55,7 +57,7 @@
     <div>
       <h2 id="sec-routing">Developer 复杂度路由</h2>
       <details class="adv">
-        <summary>可选，按任务复杂度覆盖主模型</summary>
+        <summary><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span>可选，按任务复杂度覆盖主模型</summary>
         <div class="card" id="routing"></div>
       </details>
     </div>
@@ -67,18 +69,18 @@
 
   <h2 id="sec-providers">厂商与 API Key</h2>
   <div class="card">
-    <div class="tablewrap"><table><thead><tr><th>厂商</th><th>Key 状态</th><th>API Base</th><th></th></tr></thead>
+    <div class="tablewrap"><table><thead><tr><th>厂商</th><th>Key 状态</th><th>API Base</th><th>操作</th></tr></thead>
       <tbody id="providers"></tbody></table></div>
     <div class="row"><input id="newProvider" placeholder="厂商名，例如 openrouter、openai、moonshot" autocomplete="off" style="width:290px">
-      <button id="addProvider">+ 添加厂商</button>
-      <span class="hint">Key 只保存在本机 ~/.ai-dev-team/secrets.env（权限 600），页面不会回显；环境变量优先。</span></div>
+      <button id="addProvider">+ 添加厂商</button></div>
+    <div class="hint">Key 只保存在本机 ~/.ai-dev-team/secrets.env（权限 600），页面不会回显；环境变量优先。</div>
   </div>
 
   <h2 id="sec-prices">模型价格</h2>
   <div class="card">
     <div id="prices"></div>
     <div class="hint">按模型名包含的字符串匹配（取最长匹配），单位是美元 / 每百万令牌；没填的模型用内置价格表。</div>
-    <details class="hint"><summary style="cursor:pointer">计价说明</summary>价格不用你填：应用拉厂商在线名单时自动读取厂商返回的单价（目前主要是 OpenRouter），读不到的用内置官方价表，免费模型按 0 计；这里填覆盖价只是兜底，用来手动纠正个别模型的价格，覆盖价优先于自动读到的价。用量日志与状态栏的金额都是按这张表折算的<b>估算值</b>，走免费额度时实际不花钱；没有价格的模型只显示令牌数，未计量的调用不计入金额。</details>
+    <details class="hint"><summary style="cursor:pointer"><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span>计价说明</summary>价格不用你填：应用拉厂商在线名单时自动读取厂商返回的单价（目前主要是 OpenRouter），读不到的用内置官方价表，免费模型按 0 计；这里填覆盖价只是兜底，用来手动纠正个别模型的价格，覆盖价优先于自动读到的价。用量日志与状态栏的金额都是按这张表折算的<b>估算值</b>，走免费额度时实际不花钱；没有价格的模型只显示令牌数，未计量的调用不计入金额。</details>
   </div>
 
   <div class="settings-pair">

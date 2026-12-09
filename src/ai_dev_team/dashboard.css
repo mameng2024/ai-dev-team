@@ -65,7 +65,21 @@ tr.jk-on { outline: 2px solid var(--accent); outline-offset: -2px; }
    依赖 column, whose chips already wrap. */
 #tableView td.upd { white-space: nowrap; min-width: 96px; }
 #tableView td.deps .dep-list { max-width: 160px; }
-#pane-calls td { white-space: nowrap; }
+#pane-calls table { table-layout: fixed; }
+/* Fixed column widths (v10.44, Fable 5-3): the auto layout let the long
+   output column squeeze the rest and hard-cut the table at the card edge.
+   Widths sum to 1164px, inside the card's 1170px content width at a
+   1400px viewport (card padding 12px 14px). */
+#pane-calls th:nth-child(1) { width: 104px; }
+#pane-calls th:nth-child(2) { width: 140px; }
+#pane-calls th:nth-child(3) { width: 180px; }
+#pane-calls th:nth-child(4) { width: 104px; }
+#pane-calls th:nth-child(5) { width: 84px; }
+#pane-calls th:nth-child(6) { width: 150px; }
+#pane-calls th:nth-child(7) { width: 88px; }
+#pane-calls th:nth-child(8) { width: 84px; }
+#pane-calls th:nth-child(9) { width: 230px; }
+#pane-calls td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #pane-calls td.outprev { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 380px; }
 /* A failed call leads with the human-readable one-liner (v10.43): it
    wraps to two lines inside the otherwise single-line preview cell. */
@@ -85,11 +99,15 @@ tr.jk-on { outline: 2px solid var(--accent); outline-offset: -2px; }
   font: inherit; color: var(--ink);
 }
 .chip:hover { border-color: var(--line-strong); background: var(--surface-2); }
-/* Toggle-style controls share one segmented look app-wide (rail tabs,
-   .seg, records tabs): grey fill when on. Solid accent is reserved for the
-   one primary action per page, so these filter chips are grey too. */
+/* The filter chips stay grey when on: they are counts, not a selection.
+   (The toggle-style controls they used to match — rail tabs, .seg,
+   records tabs — now read blue when selected, v10.44, except the records
+   tabs and the board's table/cards toggle, which are still under
+   judgment.) Solid accent is reserved for the one primary action per page. */
 .chip.on { border-color: var(--line-strong); background: var(--surface-3); color: var(--ink); }
 .chip b { display: block; font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
+/* A zero count reads as quiet, not as a headline number (v10.44, Fable 5-10). */
+.chip.zero b { color: var(--mute); font-weight: 400; }
 .chip span { font-size: var(--text-sm); color: var(--mute); }
 .chip.on span { color: var(--mute); }
 .task-search { width: 240px; max-width: 100%; height: 32px; font-size: var(--text-base); }
@@ -128,7 +146,7 @@ th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); white-spac
 .mono { font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-sm); }
 .err { color: var(--err); font-size: var(--text-sm); max-width: 320px; white-space: pre-wrap; }
 .rework { color: var(--warn); font-size: var(--text-sm); max-width: 420px; white-space: pre-wrap; margin-top: 3px; }
-.review-pass { color: var(--ink); font-weight: 600; }
+.review-pass { color: var(--ink); font-weight: 500; }
 .review-rework { color: var(--err); font-weight: 600; }
 .review-warn { color: var(--warn); }
 
@@ -136,10 +154,11 @@ select { font: inherit; color: var(--ink); border: 1px solid var(--line); border
 body.embed header h1, body.embed nav, body.embed .theme-select { display: none; }
 /* Embedded in the app shell, the header is the page's head row: page title,
    live-sync stamp and the table/cards toggle on one line. Standalone it
-   keeps the full app header instead. */
+   keeps the full app header instead. In the shell there is no sticky white
+   bar: the app already has its own top bar above (v10.44, Fable 5-6). */
 .embed-title { display: none; }
 body.embed .embed-title { display: block; font-size: var(--text-lg); font-weight: 700; }
-body.embed header { padding: 8px 16px; }
+body.embed header { position: static; background: transparent; border-bottom: 0; padding: 8px 16px; }
 /* v10.20: the calls table scrolls inside its card, so its header sticks
    to the top of that scroll area. It cannot stick to the viewport: the
    card's horizontal scroll (overflow-x:auto) makes the card itself the
@@ -148,8 +167,10 @@ body.embed header { padding: 8px 16px; }
 #pane-calls thead th { position: sticky; top: 0; background: var(--card); z-index: 3; }
 #pane-calls thead th:first-child { z-index: 4; }
 /* Number columns (tokens / cost / duration): right-aligned, tabular
-   figures, body text size (v10.20). */
+   figures, body text size (v10.20). The cache share is its own line under
+   the token pair (v10.44, Fable 5-4), not squeezed into the same cell. */
 #pane-calls th.num, #pane-calls td.num { text-align: right; font-variant-numeric: tabular-nums; }
+#pane-calls td.num .cachepct { display: block; font-size: var(--text-sm); color: var(--mute); }
 /* Model ids ellipsize instead of stretching the table (v10.20); hover
    shows the full id (title set in renderCalls). */
 #pane-calls td.modelcol { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
@@ -200,7 +221,12 @@ table.attempts th, table.attempts td { text-align: left; padding: 3px 8px 3px 0;
 .run-details { margin-top: 18px; }
 .details-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .details-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
-.details-tabs .btn.on { background: var(--surface-3); border-color: var(--line); color: var(--ink); font-weight: 600; }
+/* Selected detail tab reads blue like the rest of the app (v10.44,
+   Fable 5-2). The button base already carries the 1px border and the
+   30px height, so only the border colour changes — no size shift. The
+   selector carries the button element on purpose: the plain .btn:hover
+   rule is (0,3,1) and would otherwise turn a hovered selected tab grey. */
+.details-tabs button.btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .filter-pill { display: inline-flex; align-items: center; gap: 6px; background: var(--accent-soft); color: var(--accent-ink); border-radius: 99px; padding: 2px 10px; font-size: var(--text-sm); font-weight: 500; }
 .dtab-pane[hidden] { display: none; }
 
@@ -213,8 +239,15 @@ table.attempts th, table.attempts td { text-align: left; padding: 3px 8px 3px 0;
 #callBox .pane { display: flex; flex-direction: column; min-height: 0; }
 #callBox pre { flex: 1; overflow: auto; margin: 6px 0 0; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: var(--text-sm)/1.45 var(--font-mono, ui-monospace, Menlo, monospace); white-space: pre-wrap; word-break: break-word; color: var(--ink); }
 
-.viewtoggle { display: flex; gap: 4px; }
-.viewtoggle .btn.on { background: var(--surface-3); border-color: var(--line); color: var(--ink); font-weight: 600; }
+/* Table/cards toggle uses the shared segmented control (v10.44, Fable
+   5-6): the .seg rules from the run page (app.css), copied here because
+   the board does not load app.css. The copy deliberately keeps the grey
+   selected state: the toggle is still under judgment while the run
+   page's .seg went blue (Fable 1-4), so the two copies differ by that
+   one rule for now. */
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: transparent; padding: 5px 12px; font: inherit; color: var(--mute); cursor: pointer; }
+.seg button.on { background: var(--surface-3); color: var(--ink); font-weight: 600; }
 #cardView { display: none; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-bottom: 12px; }
 .taskcard { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
 .taskcard.is-blocked { border-left: 3px solid var(--err); }

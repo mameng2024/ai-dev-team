@@ -66,7 +66,7 @@ async function load(){
                ["完成",doneClosed,"DONE_OR_CLOSED"]];
   for(const [lbl,num,key] of picks){
     const title = key==="DONE_OR_CLOSED" ? "包含已合并和已关闭任务" : key==="IN_PROGRESS" ? "包含待合并任务" : "";
-    const btn = el("button",{type:"button",class:"chip"+(statusFilter===key?" on":""),title,
+    const btn = el("button",{type:"button",class:"chip"+(num===0?" zero":"")+(statusFilter===key?" on":""),title,
       onclick:()=>{ statusFilter = statusFilter===key ? "" : key; load(); }},
       el("b",{},String(num)), el("span",{},lbl));
     c.append(btn);
@@ -86,7 +86,7 @@ async function load(){
     return true;
   }).sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
   document.getElementById("runHint").textContent=d.run
-    ? "· "+(d.run.id===((d.runs||[])[0]||{}).id?"最近一次运行":"历史运行")+" "+(d.run.label||d.run.kind||"")
+    ? "· "+(d.run.id===((d.runs||[])[0]||{}).id?"最近一次运行":"历史运行")+(runKindLabel(d.run)?" "+runKindLabel(d.run):"")
     : allTasks.length ? "（本次启动暂无新运行，以下为历史任务）" : "（本次启动还没有运行）";
   if(!tasks.length) tb.append(el("tr",{},el("td",{colspan:7,class:"mute"},
     d.run?"没有匹配当前筛选的任务。":"本次启动还没有运行。点「项目与运行」开始一次规划或开发，计数会从 0 开始。")));
@@ -103,7 +103,7 @@ async function load(){
       el("td",{},el("div",{class:"ttl",title:(t.title||"")+(t.branch_name?" · "+t.branch_name:"")},
            el("span",{class:"mono mute"},t.id.split(":").pop())," ",t.title||""),
          taskExtras(t),
-         lastNote?longText("rework","最近返工："+lastNote,notes.join("\n"),"tbl:"+t.id+":rework"):"",
+         (lastNote && t.status!=="COMPLETED")?longText("rework","最近返工："+lastNote,notes.join("\n"),"tbl:"+t.id+":rework"):"",
          t.last_error?longText("err",t.last_error.slice(0,80),t.last_error,"tbl:"+t.id+":err"):""),
       el("td",{class:"deps"}, renderDeps(t.depends_on, taskMap)),
       el("td",{},el("div",{title:t.assigned_worker||""},whoName(t)),
@@ -129,7 +129,7 @@ async function load(){
           (ROLE[t.active_role]||t.active_role||"")+" · "+modelLabel(t.active_model)):""),
       el("h3",{},t.title||t.id),
       el("div",{class:"mono meta"},t.id+(whoName(t)?" · "+whoName(t):"")),
-      lastNote?el("details",{"data-det-key":"card:"+t.id+":rework"},el("summary",{},"最近返工"),el("div",{class:"rework"},notes.join("\n"))):"",
+      (lastNote && t.status!=="COMPLETED")?el("details",{"data-det-key":"card:"+t.id+":rework"},el("summary",{},"最近返工"),el("div",{class:"rework"},notes.join("\n"))):"",
       t.last_error?el("details",{"data-det-key":"card:"+t.id+":err"},el("summary",{},"最近错误"),el("div",{class:"err"},t.last_error)):"",
       el("div",{class:"meta"},`依赖 ${t.depends_on||"—"} · 返工 ${t.retry_count}/${t.max_retries} · ${ago(t.updated_at)}`),
       taskExtras(t));
@@ -147,7 +147,7 @@ async function load(){
   if(!d.events.length) ev.append(el("tr",{},el("td",{class:"mute"},"暂无事件：任务被创建、状态变化时，会按时间记在这里。")));
   const us=document.getElementById("usage"); us.innerHTML="";
   for(const u of d.usage) us.append(el("tr",{},el("td",{class:"mono"},u.model_id+(u.status!=="OK"?" ("+u.status+")":"")),
-    el("td",{},String(u.calls)),el("td",{},String(u.input_tokens||0)),el("td",{},String(u.output_tokens||0)),
+    el("td",{},String(u.calls)),el("td",{},(u.input_tokens||0).toLocaleString("en-US")),el("td",{},(u.output_tokens||0).toLocaleString("en-US")),
     el("td",{},(u.cache_read_tokens>0&&u.input_tokens>0)?Math.round(u.cache_read_tokens/u.input_tokens*100)+"%":"—")));
   if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:5,class:"mute"},"暂无用量：还没有被计量的模型调用。运行一次规划或开发后，这里会按模型汇总调用次数与令牌。")));
   renderTaskDrawer(taskMap.get(taskFilter), taskMap);
@@ -155,6 +155,11 @@ async function load(){
   document.getElementById("stamp").textContent=((sseOpen||IN_IFRAME)?"实时同步 · ":"每 5 秒刷新 · ")+new Date().toLocaleTimeString("zh-CN",{hour12:false});
 }
 const RUNST={running:"进行中",succeeded:"完成",failed:"失败",stopped:"已停止"};
+// The run kind doubles as the label when no label was given ("run" ->
+// "运行"): showing it next to 最近一次运行 / in the run switch repeats
+// the word three times on one bar (v10.44, Fable 5-7). A bare kind of
+// "运行" reads as no label at all; any other kind still shows.
+function runKindLabel(r){ const k = (r.label || r.kind || ""); return k === "运行" ? "" : k; }
 function runTime(ts){ return ts?new Date(ts*1000).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}):"—"; }
 function modelLabel(m){ const s=(m||"").replace(/^openrouter\//,""); return s.split("/").pop()||s; }
 function taskExtras(t){
@@ -197,7 +202,7 @@ function renderRuns(d){
   const bar=el("div",{class:"run"},
     el("span",{class:"dot "+(r.status||"")}),
     el("div",{},el("b",{},r.id===runs[0].id?"最近一次运行":"历史运行"),
-      el("span",{class:"when"}," · "+(r.label||r.kind)+" · "+runTime(r.started))),
+      el("span",{class:"when"}," · "+(runKindLabel(r)?runKindLabel(r)+" · ":"")+runTime(r.started))),
     el("span",{class:"st "+runStatusClass(r.status)},RUNST[r.status]||r.status||""),
     running?el("span",{class:"mute"},"进行中 "+running):"",
     failed?el("span",{class:"mute"},"失败 "+failed):"");
@@ -207,7 +212,7 @@ function renderRuns(d){
     const sel=el("select",{class:"run-switch",title:"切换到另一次运行",
       onchange:e=>selectRun(e.target.value)},
       runs.map(x=>{ const o=el("option",{value:x.id},
-        `${runTime(x.started)} · ${x.label||x.kind||""} · ${RUNST[x.status]||x.status||""}`);
+        `${runTime(x.started)} · ${runKindLabel(x)?runKindLabel(x)+" · ":""}${RUNST[x.status]||x.status||""}`);
         if(x.id===r.id) o.selected=true; return o; }));
     bar.append(el("span",{class:"spacer"}), el("span",{class:"mute"},"运行记录"), sel);
   }
@@ -419,7 +424,10 @@ function roleBase(role){
 function shortTaskId(id){ return (id||"").split(":").pop() || "（规划/验收）"; }
 const KIND={llm:"",opencode:"OpenCode",direct:"直连"};
 const CALLST=AIDT.words.call;
-function secs(ms){ return ms==null?"":ms<1000?`${ms} ms`:`${(ms/1000).toFixed(1)} 秒`; }
+function secs(ms){ if(ms==null) return ""; if(ms<1000) return `${ms} ms`;
+  // Same shape as app.js flowSecs (v10.44, Fable 5-11): sub-second stays in
+  // ms, under a minute in seconds, longer in minutes + seconds.
+  const s=Math.floor(ms/1000); return s<60?`${s} 秒`:`${Math.floor(s/60)} 分 ${s%60} 秒`; }
 let callsCache=[], callsLimit=30, callsKey="", callsFailed=false;
 function renderCalls(){
   const tb=document.getElementById("calls"); tb.innerHTML="";
@@ -448,7 +456,9 @@ function renderCalls(){
       el("td",{},statusCell),
       el("td",{class:"num"},unmetered
         ? el("span",{title:"未计量：执行器没有上报这次调用的用量，金额估算不含这类调用"},"—")
-        : `${c.input_tokens} / ${c.output_tokens}`+((c.cache_read_tokens>0&&c.input_tokens>0)?`（缓存 ${Math.round(c.cache_read_tokens/c.input_tokens*100)}%）`:"")),
+        : [`${(c.input_tokens||0).toLocaleString("en-US")} / ${(c.output_tokens||0).toLocaleString("en-US")}`,
+            (c.cache_read_tokens>0&&c.input_tokens>0)
+              ? el("div",{class:"cachepct"},`缓存 ${Math.round(c.cache_read_tokens/c.input_tokens*100)}%`) : ""]),
       el("td",{class:"num"},(!unmetered && c.cost_usd!=null)
         ? `$${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`
         : el("span",{title:unmetered?"未计量：执行器没有上报这次调用的用量，金额估算不含这类调用":""},"—")),

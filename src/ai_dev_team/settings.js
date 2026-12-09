@@ -30,12 +30,9 @@ function modelLabel(m){ const s=(m||"").replace(/^openrouter\//,""); return s.sp
 // The old subtitle hard-coded "(经 OpenCode)" for every Developer, and the
 // executor hint fell through to "由程序直接调用模型 API" for omp — which
 // is a CLI executor (executors/omp.py runs the oh-my-pi binary in the
-// task worktree), not a direct API call. Both texts are recomputed from
-// the executor on every render, so changing the dropdown updates them.
-function executorSuffix(name){
-  return {opencode:"（经 OpenCode）", omp:"（经 oh-my-pi）",
-          direct:"（直连）", llm:"（内置直连）"}[name||"llm"] || "";
-}
+// task worktree), not a direct API call. The executor now lives only in
+// its own line under the executor row (executorBlurb); the subtitle
+// carries just the role description (v10.44, Fable 3-3).
 function executorBlurb(name){
   return {opencode:"通过 OpenCode CLI 在 worktree 里执行；模型来自 OpenCode 的厂商与内置免费模型",
           omp:"通过 oh-my-pi CLI 在 worktree 里执行；模型来自 omp 自身的厂商配置",
@@ -98,8 +95,7 @@ function setDirty(v){ dirty=v; const b=document.getElementById("previewDiff"); i
 // Changes save themselves: once the config checks out, ~0.8 s after the last edit.
 // The first save of a page visit backs up the old file; later ones don't, so backups don't pile up.
 let backedUp=false, saving=false;
-function saveState(text, cls){ const s=document.getElementById("saveState"); s.textContent=text; s.className=cls||"hint";
-  const t=document.getElementById("saveStateTop"); if(t){ t.textContent=text; t.className=cls||"hint"; } }
+function saveState(text, cls){ const t=document.getElementById("saveStateTop"); if(t){ t.textContent=text; t.className=cls||"hint"; } }
 async function refreshDiff(){
   const wrap=document.getElementById("diffWrap"), pre=document.getElementById("cfgDiff");
   if(!wrap || !pre) return;
@@ -148,7 +144,9 @@ function renderChecks(errors, warnings){
   const ul=document.getElementById("checks"); ul.innerHTML="";
   const seen=new Set(); let shown=0;
   const add=(cls, text)=>{ if(!text || seen.has(text)) return; seen.add(text); shown++;
-    const li=el("li",{class:cls}, (cls === "err" ? "✕ " : "! ") + text);
+    // Bare ✕ / ! glyphs read as stray punctuation; the severity is a
+    // badge disc instead (v10.44, Fable 2-2).
+    const li=el("li",{class:cls}, el("span",{class:"check-badge "+cls}, cls === "err" ? "✕" : "!"), " " + text);
     // A check that names its own fix should carry the fix: the OpenCode
     // provider warning used to send the user hunting for the one-click
     // write button in the executor section below.
@@ -179,7 +177,7 @@ function renderChecks(errors, warnings){
       const a=el("a",{href:"#"+x.anchor, onclick:(e)=>{ e.preventDefault();
         document.getElementById(x.anchor)?.scrollIntoView({behavior:"smooth", block:"start"}); }},
         x.text + " → 查看");
-      ul.append(el("li",{class:"warn"}, "！ ", a));
+      ul.append(el("li",{class:"warn"}, el("span",{class:"check-badge warn"},"!"), " ", a));
       return;
     }
     const t = typeof x === "string" ? x : x.text;
@@ -282,7 +280,9 @@ async function renderRouterCards(){
             ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg>'
             : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg>';
           li.append(ic, label); steps.append(li); };
-        step(hasKey,"填写 API Key（"+g.keyEnv+"）");
+        // The Key step duplicated the Key row below it (same env name,
+        // same set/unset state), so the steps start at the service itself
+        // (v10.44, Fable 2-3).
         step(r.status==="ok","启动本地服务并保持连接");
         step(r.status==="ok" && (r.models==null || r.models>0),"在服务控制台里添加模型");
         syncDownCheck(r.status!=="ok" && !r.transient);
@@ -621,6 +621,26 @@ function attachPicker(input, roleFn, provFn, set, onProv, execFn){
   });
 }
 
+// Same role icons as the run page and the board (v10.44, Fable 2-8).
+const ROLE_ICONS = {
+  manager: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V3"/><path d="M4 4c4-2 8 2 12 0v9c-4 2-8-2-12 0"/></svg>',
+  architect: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><path d="M11 7 5 21M13 7l6 14M8.6 14h6.8"/></svg>',
+  developer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg>',
+  reviewer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg>',
+};
+function roleIcon(role){
+  const s=document.createElement("span");
+  s.className="role-ic "+role;
+  s.innerHTML=ROLE_ICONS[role]||"";
+  return s;
+}
+// Agent roles are uppercase ("DEVELOPER"); worker ids carry a suffix
+// ("developer-a") — both fold to the base role.
+function roleBase(role){
+  const r=(role||"").toLowerCase();
+  return r.startsWith("developer") ? "developer" : r;
+}
+
 function renderAgents(){
   const box=document.getElementById("agents"); box.innerHTML="";
   for (const [id,a] of Object.entries(cfg.agents||{})) {
@@ -700,16 +720,9 @@ function renderAgents(){
     // subtitle reads as a stutter (Opus ②-5). A hint without " · " is
     // left untouched.
     const roleDesc=(ROLE_CN[a.role]||"").replace(/^[^·]+·\s*/,"");
-    // Subtitle and executor note follow the current executor (v10.20):
-    // the old text said "(经 OpenCode)" for every Developer even when the
-    // agent ran through omp or direct.
-    const execSuffix=a.role==="DEVELOPER"?executorSuffix(a.executor):"";
-    const execNote=a.role==="DEVELOPER"
-      ?(a.executor==="opencode"?"；模型通过 OpenCode --model 传入"
-        :a.executor==="omp"?"；模型原样传入 omp CLI":""):"";
-    // The delete action reads as a grey trash icon at rest and only turns
-    // red on hover (3-5); the display-name input is the first form row
-    // and the role badge is gone — the title keeps the mono id (2-6).
+    // The name input is the first form row and the role badge is gone —
+    // the title keeps the mono id (2-6). The title also carries the
+    // coloured role icon (v10.44, Fable 2-8), same set as the run page.
     const namein=el("input",{class:"namein",value:a.name||"",placeholder:"显示名（可选）",
       oninput:e=>{a.name=e.target.value; changed();}});
     const delBtn = a.role==="DEVELOPER"
@@ -720,10 +733,10 @@ function renderAgents(){
     const execNoteRow = a.role==="DEVELOPER"
       ? el("div",{class:"hint ctrl-note"}, executorBlurb(a.executor)) : null;
     box.append(el("div",{class:"card",id:"ag-card-"+id},
-      el("div",{class:"title"},el("b",{title:a.name || cnRole || id},a.name || cnRole || id),
+      el("div",{class:"title"},roleIcon(roleBase(a.role)),el("b",{title:a.name || cnRole || id},a.name || cnRole || id),
         (a.name || cnRole) && (a.name || cnRole) !== id ? el("span",{class:"hint mono",title:id},id) : "",
         ...(delBtn ? [el("span",{style:"flex:1"}), delBtn] : [])),
-      el("div",{class:"hint"},roleDesc+execSuffix, execNote),
+      el("div",{class:"hint"},roleDesc),
       el("div",{class:"row"},el("label",{},"显示名"),namein),
       // v10.20: provider and reasoning each get their own row — sharing
       // one flex-wrap row left the reasoning label stranded at the end
@@ -1018,11 +1031,13 @@ function renderDefaults(){
   const box=document.getElementById("defaults"); box.innerHTML=""; cfg.defaults=cfg.defaults||{};
   const F=[["timeout_s","单次模型调用超时（秒）"],["max_retries","最多返工次数（≤3）"],
            ["max_concurrency","并发 Developer 数"],["lease_seconds","任务租约（秒）"]];
-  const row=el("div",{class:"row"});
-  for (const [k,lab] of F) row.append(el("label",{},lab),
+  // Two-column grid (v10.44, Fable 3-4): one row per parameter used to
+  // stretch four label+input pairs across the whole card width.
+  const grid=el("div",{class:"defaults-grid"});
+  for (const [k,lab] of F) grid.append(el("div",{class:"def-item"},el("label",{},lab),
     el("input",{type:"number",value:cfg.defaults[k]??"",style:"width:90px",
-      oninput:e=>{cfg.defaults[k]=e.target.value===""?undefined:Number(e.target.value); changed();}}));
-  box.append(row);
+      oninput:e=>{cfg.defaults[k]=e.target.value===""?undefined:Number(e.target.value); changed();}})));
+  box.append(grid);
 }
 
 function renderPrices(){
@@ -1064,8 +1079,10 @@ async function loadAbout(){
     box.innerHTML="";
     const lines=[["版本","AI Dev Team "+a.version],["配置文件",a.config_path],
       ["数据库",a.db_path],["数据目录",a.data_dir]];
-    for(const [k,v] of lines)
-      box.append(el("div",{class:"row"},el("label",{},k),el("span",{class:"mono"},v)));
+    // The version is a name, not a path: it reads in body type, while the
+    // three paths stay mono (v10.44, Fable 3-8).
+    for(const [i,[k,v]] of lines.entries())
+      box.append(el("div",{class:"row"},el("label",{},k),el("span",i===0?{}:{class:"mono"},v)));
     box.append(el("div",{class:"row"},
       el("button",{class:"btn-sm",onclick:async()=>{
         const text=["AI Dev Team "+a.version,"config: "+a.config_path,"db: "+a.db_path,

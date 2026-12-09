@@ -129,7 +129,7 @@ def settings_url_v1020(tmp_path):
     developer-a has a long model id whose prefix (dashscope) differs from
     its selected provider (deepseek) — long enough to need the middle
     ellipsis and mismatched enough to trip the provider warning;
-    developer-b runs through omp, so its subtitle must say oh-my-pi."""
+    developer-b runs through omp, so its executor hint must say oh-my-pi."""
     import yaml
 
     cfg = tmp_path / "agents.yaml"
@@ -254,26 +254,29 @@ def test_recommend_is_a_real_button_at_test_height(settings_url_v1020):
 
 
 def test_executor_wording_follows_executor(settings_url_v1020):
-    """2-5: the subtitle suffix and the executor hint follow the agent's
-    current executor — omp says oh-my-pi (a CLI executor), opencode says
-    OpenCode, and roles without an executor carry no suffix. The hint sits
-    on its own line under the executor row (v10.23 3-2), not inside it."""
+    """2-5 (v10.44 3-3): the executor hint follows the agent's current
+    executor — omp says oh-my-pi (a CLI executor), opencode says OpenCode.
+    The subtitle no longer carries an executor suffix: it is just the role
+    description, so the executor is named exactly once, on the hint's own
+    line under the executor row (v10.23 3-2), not in the subtitle."""
     p, browser, page = _v1020_page(settings_url_v1020, 1150)
     try:
         res = page.evaluate(_MEASURE_V1020_JS)
     finally:
         browser.close(); p.stop()
     dev_b = res["cards"]["ag-card-developer-b"]
-    assert "oh-my-pi" in (dev_b["subtitle"] or ""), f"omp subtitle: {dev_b['subtitle']!r}"
+    assert dev_b["subtitle"] == "写代码", f"omp subtitle: {dev_b['subtitle']!r}"
+    assert "oh-my-pi" not in (dev_b["subtitle"] or "")
     assert "oh-my-pi CLI" in (dev_b["execHint"] or ""), f"omp hint: {dev_b['execHint']!r}"
     # Opus ②-5: the subtitle no longer repeats the role name up front —
     # the role is already the card title.
     assert not (dev_b["subtitle"] or "").startswith("开发"), dev_b["subtitle"]
-    assert "写代码" in (dev_b["subtitle"] or ""), dev_b["subtitle"]
     mgr = res["cards"]["ag-card-manager"]
     assert mgr["subtitle"] == "拆需求/排优先级", mgr["subtitle"]
     dev_a = res["cards"]["ag-card-developer-a"]
-    assert "OpenCode" in (dev_a["subtitle"] or ""), f"opencode subtitle: {dev_a['subtitle']!r}"
+    assert dev_a["subtitle"] == "写代码", f"opencode subtitle: {dev_a['subtitle']!r}"
+    assert "OpenCode" not in (dev_a["subtitle"] or "")
+    assert "OpenCode CLI" in (dev_a["execHint"] or ""), f"opencode hint: {dev_a['execHint']!r}"
     assert "oh-my-pi" not in (dev_a["subtitle"] or "")
 
 
