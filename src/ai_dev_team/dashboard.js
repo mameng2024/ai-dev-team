@@ -162,6 +162,14 @@ const RUNST={running:"进行中",succeeded:"完成",failed:"失败",stopped:"已
 function runKindLabel(r){ const k = (r.label || r.kind || ""); return k === "运行" ? "" : k; }
 function runTime(ts){ return ts?new Date(ts*1000).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}):"—"; }
 function modelLabel(m){ const s=(m||"").replace(/^openrouter\//,""); return s.split("/").pop()||s; }
+// Long model ids collapse to first 15 + "…" + last 13 (v10.47, Fable 4-4):
+// the full id stays in the title attribute, and the CSS tail-ellipsis
+// remains as the narrow-window fallback.
+function midEllipsis(s, max=30){
+  s = s || "";
+  if(s.length <= max) return s;
+  return s.slice(0, 15) + "…" + s.slice(-13);
+}
 function taskExtras(t){
   const bits=[];
   if(t.diff) bits.push(el("span",{class:"diffstat",title:"最近一次审核时的改动量"},
@@ -449,9 +457,9 @@ function renderCalls(){
       ? el("span",{class:"call-ok"},el("span",{class:"call-dot"}),"成功")
       : el("span",{class:"st "+c.status},CALLST[c.status]||c.status);
     const row=el("tr",{class:"click",title:"点击查看完整输入和输出"},
-      el("td",{class:"mute",style:"white-space:nowrap"},ago(c.created_at)),
+      el("td",{class:"mute aux",style:"white-space:nowrap"},ago(c.created_at)),
       el("td",{},roleIcon(roleBase(c.role))," ",(ROLE[c.role]||c.role)+(KIND[c.kind]?` · ${KIND[c.kind]}`:"")),
-      el("td",{class:"mono mute modelcol",title:c.model||""},c.model||""),
+      el("td",{class:"mono mute modelcol aux",title:c.model||""},midEllipsis(c.model||"")),
       el("td",{class:"mono",title:c.task_id||""},shortTaskId(c.task_id)),
       el("td",{},statusCell),
       el("td",{class:"num"},unmetered
@@ -462,13 +470,13 @@ function renderCalls(){
       el("td",{class:"num"},(!unmetered && c.cost_usd!=null)
         ? `$${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`
         : el("span",{title:unmetered?"未计量：执行器没有上报这次调用的用量，金额估算不含这类调用":""},"—")),
-      el("td",{class:"num mute"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
+      el("td",{class:"num"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
       el("td",{class:"mute outprev"},
         // A failed call leads with the human-readable one-liner (v10.43);
         // the raw output stays one click away in the modal.
         (failed && c.error_summary)
           ? el("div",{class:"call-err",title:c.error_summary.summary},c.error_summary.summary)
-          : summarizeOutput(c.output_preview),
+          : summarizeOutput(c.output_preview) || "—",
         (failed && c.error_summary?.action)
           ? el("div",{class:"call-err-action",title:c.error_summary.action},c.error_summary.action)
           : "",

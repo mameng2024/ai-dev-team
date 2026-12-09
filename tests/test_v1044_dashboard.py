@@ -152,7 +152,14 @@ def _close(srv, pw, browser):
 
 def test_calls_table_fixed_column_widths(tmp_path):
     """5-3: fixed layout, declared column widths, long model ellipsised
-    instead of squeezing the rest of the table."""
+    instead of squeezing the rest of the table.
+
+    v10.47, Fable 4-4: the long id is now cut in JS (first 15 + "…" +
+    last 13), so the CSS ellipsis no longer engages — the old
+    scrollWidth > clientWidth probe is replaced by the truncated form
+    itself, with the full id in the title. The column widths above
+    still prove the table does not stretch.
+    """
     srv, pw, browser, page, errors = _open_board(tmp_path / "w", _seed_calls)
     try:
         page.wait_for_selector("#calls tr", timeout=20000)
@@ -168,11 +175,13 @@ def test_calls_table_fixed_column_widths(tmp_path):
         assert page.evaluate(
             "() => getComputedStyle(document.querySelector('#pane-calls table'))"
             ".tableLayout") == "fixed"
-        ellipsis = page.evaluate("""() => {
+        cell = page.evaluate("""() => {
           const cell = [...document.querySelectorAll('#calls td.modelcol')]
-            .find(td => td.textContent.length > 100);
-          return cell ? cell.scrollWidth > cell.clientWidth : false; }""")
-        assert ellipsis, "170-char model name must ellipsize"
+            .find(td => td.title.length > 100);
+          return cell ? {text: cell.textContent, title: cell.title} : null; }""")
+        assert cell is not None, "no long-model cell"
+        assert cell["title"] == LONG_MODEL, cell
+        assert cell["text"] == LONG_MODEL[:15] + "…" + LONG_MODEL[-13:], cell
         assert not errors
     finally:
         _close(srv, pw, browser)

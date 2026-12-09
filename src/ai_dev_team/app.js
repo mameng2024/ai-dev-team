@@ -179,7 +179,9 @@ function renderIssues(){
   // decision question the escalation wrote into last_error. This is NOT the
   // old blocked/failed list (removed in v10.25): only escalations that need
   // a human ruling appear, and the section stays hidden when there are none.
-  const decSec = el("div",{class:"card"}, el("h3",{},"需裁决"));
+  // v10.47, Fable 1-5: the title carries the count like 待你处理（N）.
+  const decTitle = el("h3",{},"需裁决");
+  const decSec = el("div",{class:"card"}, decTitle);
   const decGen = ++issuesGen; // guard: renderIssues re-runs on poll
   (async ()=>{
     const rows = [];
@@ -190,7 +192,8 @@ function renderIssues(){
     }
     if(decGen !== issuesGen) return; // a newer render took over
     if(!rows.length) return; // nothing to rule on: the section stays unmounted
-    decSec.append(el("div",{class:"hint"},"同一失败重复出现或返工次数用完，系统已停止自动重试，等你裁定以哪边为准。"));
+    decTitle.textContent = `需裁决（${rows.length}）`;
+    decSec.append(el("div",{class:"hint dec-intro"},"同一失败重复出现或返工次数用完，系统已停止自动重试，等你裁定以哪边为准。"));
     for(const {p, t} of rows){
       // v10.46: ruling actions — the dispute only had a "去查看" jump before,
       // no way to actually decide. Support completes a verification task on
@@ -203,18 +206,34 @@ function renderIssues(){
           renderIssues();
         }catch(e){ toast("裁决失败："+e.message); }
       };
-      decSec.append(el("div",{class:"row"},
-        el("span",{}, p.name || p.id),
-        el("span",{class:"hint"}, t.title || t.id),
-        el("span",{style:"flex:1"}),
-        el("button",{class:"btn btn-sm",onclick:()=>decide("support",
-          "支持开发者异议：接受零改动，按测试报告通过该任务吗？只有验证任务能这样通过，通过后任务标记为已完成。",
-          "已支持开发者异议，任务按测试报告通过。")},"支持开发者"),
-        el("button",{class:"btn btn-sm",onclick:()=>decide("reject",
-          "驳回异议：把该任务重新排队再跑一次吗？重试次数会清零。",
-          "已驳回异议，任务重新排队。")},"驳回异议"),
-        el("button",{class:"btn btn-sm",onclick:()=>jump(p.id, t.id)},"去查看")));
-      decSec.append(el("div",{class:"hint",style:"color:var(--err)"}, t.last_error));
+      // v10.47, Fable 1-1/1-2/1-3: the two ruling buttons form one group at
+      // equal weight; "去查看" is a borderless text link 16px from the
+      // group. The task title is the main info (dark, semibold); the
+      // project reads as a small grey tag on the same baseline.
+      const item = el("div",{class:"dec-item"},
+        el("div",{class:"row dec-row"},
+          el("span",{class:"dec-title"}, t.title || t.id),
+          el("span",{class:"dec-proj"}, p.name || p.id),
+          el("span",{style:"flex:1"}),
+          el("span",{class:"dec-actions"},
+            el("button",{class:"btn btn-sm",onclick:()=>decide("support",
+              "支持开发者异议：接受零改动，按测试报告通过该任务吗？只有验证任务能这样通过，通过后任务标记为已完成。",
+              "已支持开发者异议，任务按测试报告通过。")},"支持开发者"),
+            el("button",{class:"btn btn-sm",onclick:()=>decide("reject",
+              "驳回异议：把该任务重新排队再跑一次吗？重试次数会清零。",
+              "已驳回异议，任务重新排队。")},"驳回异议")),
+          el("button",{class:"btn btn-sm dec-jump",onclick:()=>jump(p.id, t.id)},"去查看 ›")));
+      // v10.47, Fable 1-4: the dispute reads as a small amber tag plus dark
+      // body text; the "需裁决：" prefix duplicates the card title, so the
+      // display drops it. The stored last_error keeps the prefix — the
+      // 需裁决 filter depends on startsWith("需裁决").
+      const err = (t.last_error || "").replace(/^需裁决：/, "");
+      const dm = err.match(/^开发者异议：([\s\S]*)$/);
+      const disp = el("div",{class:"dec-dispute"});
+      if(dm) disp.append(el("span",{class:"dec-tag"},"开发者异议"), document.createTextNode(dm[1]));
+      else disp.textContent = err;
+      item.append(disp);
+      decSec.append(item);
     }
     // Mount only once the rows are known, ahead of the approval queue:
     // mounting the empty card first and removing it after the fetch flashed
@@ -1406,35 +1425,58 @@ function downReason(roles){
     if(!a.ok) return `${CN[r] || r} 不可用：${a.provider} ${a.label}`; }
   return "";
 }
-// Grey the card and show why, or clear it. The note sits under the model
-// line so it never collides with the status capsule at the top right.
+// Grey the card and show why, or clear it. The note heads the error group
+// (v10.47, Fable 2-2/2-3) so state and error read together, and it is amber,
+// not red: a config/offline state is not a run error; red is reserved for
+// errors.
 function paintUnavail(box, av){
   box.classList.toggle("unavail", !av.ok);
   let note = box.querySelector(".unavail-note");
   if(!av.ok){
     if(!note){ note = el("div",{class:"meta unavail-note"});
-      box.querySelector(".model")?.after(note); }
+      errorGroup(box).prepend(note); }
     note.textContent = `不可用：${av.provider} ${av.label}`;
-  } else if(note) note.remove();
+  } else if(note){ note.remove(); clearErrorGroup(box); }
+}
+// v10.47, Fable 2-2: the error block groups under the identity block (after
+// .task, or after .exec/.model when the card has no task row), so the
+// summary, its suggested action and any unavailability note share one
+// visual group instead of scattering across the card. An empty group is
+// removed, never left behind.
+function errorGroup(box){
+  let g = box.querySelector(".err-group");
+  if(!g){
+    g = el("div",{class:"err-group"});
+    const anchor = box.querySelector(".task") || box.querySelector(".exec") || box.querySelector(".model");
+    anchor ? anchor.after(g) : box.append(g);
+  }
+  return g;
+}
+function clearErrorGroup(box){
+  const g = box.querySelector(".err-group");
+  if(g && !g.children.length) g.remove();
 }
 // The last model call failed: show the humanised one-liner (and the next
 // action) under the model line, so a dead role does not read as idle
 // (v10.43). The full raw error stays in the inspector's call list.
 function paintError(box, info){
   const sum = (!info.thinking && info.last_done?.error_summary) || null;
-  let line = box.querySelector(".err-line");
-  let act = box.querySelector(".err-action");
+  const host = errorGroup(box);
+  let line = host.querySelector(".err-line");
+  let act = host.querySelector(".err-action");
   if(sum){
-    if(!line){ line = el("div",{class:"meta err-line"});
-      box.querySelector(".model")?.after(line); }
+    if(!line){ line = el("div",{class:"meta err-line"}); host.append(line); }
     line.textContent = sum.summary;
     line.title = sum.summary;
     if(sum.action){
-      if(!act){ act = el("div",{class:"meta err-action"}); line.after(act); }
-      act.textContent = sum.action;
-      act.title = sum.action;
+      // v10.47, Fable 2-2: the suggested action reads as dark body text
+      // with a "建议：" prefix, not as another grey meta line.
+      if(!act){ act = el("div",{class:"meta err-action"}); host.append(act); }
+      act.textContent = "建议：" + sum.action;
+      act.title = "建议：" + sum.action;
     } else if(act) act.remove();
   } else { line?.remove(); act?.remove(); }
+  clearErrorGroup(box);
 }
 function paintLastDone(box, info){
   const ld = box.querySelector(".lastdone");

@@ -187,8 +187,10 @@ def test_provider_down_greys_card_and_disables_start(tmp_path, monkeypatch):
 
 def test_router_down_checks_summary_is_a_link(tmp_path, monkeypatch):
     # Opus ②-1: a down router appears in the checks list as one amber
-    # summary link ("deadprov 未连接 → 查看") that scrolls to the router
-    # card; the red flag lives only on the card's own status line.
+    # summary row ("deadprov 未连接") with only "→ 查看" as the link that
+    # scrolls to the router card; the red flag lives only on the card's
+    # own status line. v10.47, Fable 3-4: the whole row used to be one
+    # link, so the body text rendered blue like a link.
     monkeypatch.setenv("DEAD_KEY", "x")
     monkeypatch.setenv("STUB_KEY", "y")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
@@ -206,9 +208,16 @@ def test_router_down_checks_summary_is_a_link(tmp_path, monkeypatch):
                 "#checks li a[href='#router-card-deadprov']", timeout=30000)
             link = page.locator("#checks li a[href='#router-card-deadprov']")
             assert link.count() == 1
-            assert link.inner_text() == "deadprov 未连接 → 查看"
-            assert "err" not in (link.locator("xpath=ancestor::li[1]")
-                                 .get_attribute("class") or "")
+            assert link.inner_text() == "→ 查看"
+            li = link.locator("xpath=ancestor::li[1]")
+            body = page.evaluate(
+                "() => { const li = document.querySelector("
+                "\"#checks li a[href='#router-card-deadprov']\").closest('li');"
+                " return [...li.childNodes]"
+                " .filter(n => n.nodeType === Node.TEXT_NODE)"
+                " .map(n => n.textContent).join('').trim(); }")
+            assert body == "deadprov 未连接", body
+            assert "err" not in (li.get_attribute("class") or "")
             assert page.locator("#checks li.err", has_text="deadprov").count() == 0
             # The link scrolls the router card into view.
             page.evaluate("window.scrollTo(0, document.body.scrollHeight)")

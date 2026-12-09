@@ -166,22 +166,33 @@ function renderChecks(errors, warnings){
       li.append(acts);
     }
     ul.append(li); };
-  errors.forEach(e=>add("err", e));
-  warnings.forEach(w=>add(isBlockingCheck(w) ? "err" : "warn", w));
+  // Router-down summary: one amber link row per down router that scrolls
+  // to the router card. The red flag lives only on the card itself, not
+  // twice (Opus ②-1). Only "→ 查看" is a link (v10.47, Fable 3-4): the
+  // body text reads like every other check row.
+  const addAnchor=(x)=>{ if(seen.has(x.text)) return; seen.add(x.text); shown++;
+    const a=el("a",{href:"#"+x.anchor, onclick:(e)=>{ e.preventDefault();
+      document.getElementById(x.anchor)?.scrollIntoView({behavior:"smooth", block:"start"}); }},
+      "→ 查看");
+    ul.append(el("li",{class:"warn"}, el("span",{class:"check-badge warn"},"!"), " ",
+      document.createTextNode(x.text + " "), a)); };
+  // Severity groups, red before yellow (v10.47, Fable 3-3): the old code
+  // rendered warnings in their own order, so a plain warning could sit
+  // above later warnings promoted to error severity, and the router-down
+  // rows appended last — the list read yellow, red×5, yellow. Bucketing
+  // keeps first-seen-wins dedup (an error still wins over a same-text
+  // warning) and the within-group order (errors, warnings, extraChecks).
+  const errs=[], warns=[];
+  (errors||[]).forEach(e=>errs.push({cls:"err", text:e}));
+  (warnings||[]).forEach(w=>{ const c=isBlockingCheck(w)?"err":"warn";
+    (c==="err"?errs:warns).push({cls:c, text:w}); });
   extraChecks.forEach(x=>{
-    if(x && x.anchor){
-      // Router-down summary: one amber link row per down router that
-      // scrolls to the router card. The red flag lives only on the card
-      // itself, not twice (Opus ②-1).
-      if(seen.has(x.text)) return; seen.add(x.text); shown++;
-      const a=el("a",{href:"#"+x.anchor, onclick:(e)=>{ e.preventDefault();
-        document.getElementById(x.anchor)?.scrollIntoView({behavior:"smooth", block:"start"}); }},
-        x.text + " → 查看");
-      ul.append(el("li",{class:"warn"}, el("span",{class:"check-badge warn"},"!"), " ", a));
-      return;
-    }
+    if(x && x.anchor){ warns.push({anchor:x}); return; }
     const t = typeof x === "string" ? x : x.text;
-    const c = typeof x === "string" ? "warn" : (x.cls || "warn"); add(c, t); });
+    const c = typeof x === "string" ? "warn" : (x.cls || "warn");
+    (c==="err"?errs:warns).push({cls:c, text:t}); });
+  errs.forEach(r=>add(r.cls, r.text));
+  warns.forEach(r=> r.anchor ? addAnchor(r.anchor) : add(r.cls, r.text));
   if(!shown) ul.append(el("li",{class:"ok"},"✓ 配置有效"));
 }
 

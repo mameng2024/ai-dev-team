@@ -175,10 +175,15 @@ details.adv .card { margin-top: 10px; border: none; background: transparent; pad
 .role-ic.reviewer { background: var(--role-reviewer-soft); color: var(--role-reviewer); }
 
 /* Run-parameter grid (v10.44, Fable 3-4): two columns of label + 90px
-   number input, so four parameters stop stretching across the card. */
-.defaults-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
+   number input, so four parameters stop stretching across the card.
+   Labels are a fixed 160px (v10.47, Fable 3-1): the old flex:1 label
+   pushed each input to its cell's right edge, so "180" read as belonging
+   to the next column's label. The columns sit 32px apart; under 640px
+   the grid drops to one column so label + input never overflow. */
+.defaults-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 32px; }
 .def-item { display: flex; gap: 8px; align-items: center; }
-.def-item label { flex: 1; min-width: 0; }
+.def-item label { flex: none; width: 160px; white-space: nowrap; }
+@media (max-width: 640px){ .defaults-grid { grid-template-columns: minmax(0, 1fr); } }
 
 .title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; min-width: 0; }
 /* Narrow-width title rows (v10.18): flex items default to min-width:auto,
@@ -204,12 +209,15 @@ th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); }
 /* Check lines carry their own status symbol (✕ / ! / ✓, coloured by the
    .err/.warn/.ok classes); the default list bullet would double the mark. */
 #checks { list-style: none; padding-left: 0; }
-#checks li { margin: 2px 0; }
-/* Check rows read as one-line banners: the icon leads, the text is one
-   line, and only the severity colour differs (2-2). */
-#checks li.err { background: var(--err-soft); border-radius: 8px; padding: 10px 12px; }
-#checks li.warn { background: var(--warn-soft); border-radius: 8px; padding: 10px 12px; color: #8a5200; }
-html[data-theme="dark"] #checks li.warn { color: var(--warn); }
+/* Check rows read as plain text on white, divided by fine lines (v10.47,
+   Fable 3-2): the old triple red (pink row + solid red disc + red text)
+   turned five errors into one pink block. Severity now lives only in the
+   badge disc; the row text is body ink. The li.err/li.warn colour must
+   outrank the bare .err/.warn rules below. */
+#checks li { margin: 2px 0; background: var(--card); padding: 10px 12px; }
+#checks li + li { border-top: 1px solid var(--line); }
+#checks li.err, #checks li.warn { color: var(--ink); }
+html[data-theme="dark"] #checks li.warn { color: var(--ink); }
 #checks li a { color: var(--accent); }
 /* Severity badge disc (v10.44, Fable 2-2): the old bare ✕ / ! glyphs
    read as stray punctuation. The warn disc is darkened from #b26a00 to

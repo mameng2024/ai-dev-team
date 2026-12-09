@@ -171,6 +171,9 @@ body.embed header { position: static; background: transparent; border-bottom: 0;
    the token pair (v10.44, Fable 5-4), not squeezed into the same cell. */
 #pane-calls th.num, #pane-calls td.num { text-align: right; font-variant-numeric: tabular-nums; }
 #pane-calls td.num .cachepct { display: block; font-size: var(--text-sm); color: var(--mute); }
+/* Auxiliary call-table cells (time, model) read one step smaller than the
+   main info (v10.47, Fable 4-2); the cache line was already text-sm. */
+#pane-calls td.aux { font-size: var(--text-sm); }
 /* Model ids ellipsize instead of stretching the table (v10.20); hover
    shows the full id (title set in renderCalls). */
 #pane-calls td.modelcol { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
@@ -227,7 +230,13 @@ table.attempts th, table.attempts td { text-align: left; padding: 3px 8px 3px 0;
    selector carries the button element on purpose: the plain .btn:hover
    rule is (0,3,1) and would otherwise turn a hovered selected tab grey. */
 .details-tabs button.btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
-.filter-pill { display: inline-flex; align-items: center; gap: 6px; background: var(--accent-soft); color: var(--accent-ink); border-radius: 99px; padding: 2px 10px; font-size: var(--text-sm); font-weight: 500; }
+/* The range note next to the tabs reads as quiet grey text on white, not
+   a second blue pill (v10.47, Fable 4-1): it duplicated the selected tab's
+   look and fought it for attention. Padding drops 1px to keep the outer
+   box the same size once the 1px border is added. */
+.filter-pill { display: inline-flex; align-items: center; gap: 6px; background: var(--card); color: var(--mute); border: 1px solid var(--line); border-radius: 99px; padding: 1px 9px; font-size: var(--text-sm); font-weight: 400; }
+/* The bar already gaps 10px; 6px more puts the note 16px from the tabs. */
+#callFilter { margin-left: 6px; }
 .dtab-pane[hidden] { display: none; }
 
 #callBox { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: none; z-index: 10; padding: 32px; }

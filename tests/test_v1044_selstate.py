@@ -126,7 +126,14 @@ def test_rail_tabs_selected_is_unified_blue(tmp_path):
 
 def test_seg_selected_is_unified_blue(tmp_path):
     """1-4: the issues scope segment reads blue; the other segment stays
-    transparent and both keep the same height."""
+    transparent and both keep the same height.
+
+    v10.47, Fable 1-6: the selected segment keeps the blue fill and blue
+    text but no longer carries a border — the border doubled with the
+    container's own border on the left edge and its square corners fought
+    the container's radius. Padding is unchanged (5px 12px), so the
+    outer box does not move.
+    """
     srv, pw, browser, page, errors = _open(tmp_path / "seg", "/")
     try:
         page.click(".tabs button[data-tab='issues']")
@@ -134,7 +141,9 @@ def test_seg_selected_is_unified_blue(tmp_path):
         page.mouse.move(700, 850)
         on = _styles(page, ".issues-head .seg button.on")
         off = _styles(page, ".issues-head .seg button:not(.on)")
-        assert {k: on[k] for k in UNIFIED} == UNIFIED, on
+        assert {k: on[k] for k in ("backgroundColor", "color")} == \
+            {k: UNIFIED[k] for k in ("backgroundColor", "color")}, on
+        assert on["borderTopWidth"] == "0px", on
         assert off["backgroundColor"] == "rgba(0, 0, 0, 0)", off
         assert on["height"] == off["height"], (on, off)
         assert not errors
@@ -189,10 +198,11 @@ def test_details_tabs_selected_is_unified_blue(tmp_path):
         _close(srv, pw, browser)
 
 
-def test_selected_styles_match_and_filter_pill_borderless(tmp_path):
+def test_selected_styles_match_and_filter_pill_quiet(tmp_path):
     """Cross-check: all three selected states compute identically, and
-    the filter pill keeps its borderless blue fill (same fill and text,
-    only the border differs)."""
+    the filter pill reads as quiet grey text on white with a grey border
+    (v10.47, Fable 4-1) — it no longer duplicates the selected states'
+    blue fill."""
     srv, pw, browser, page, errors = _open(tmp_path / "x", "/")
     try:
         page.wait_for_selector(".tabs button.on", timeout=20000)
@@ -209,13 +219,20 @@ def test_selected_styles_match_and_filter_pill_borderless(tmp_path):
         page.wait_for_selector(".filter-pill", timeout=20000)
         page.mouse.move(700, 850)
         pill = page.evaluate("""() => {
+          const probe = (prop, c) => { const s = document.createElement('span');
+            s.style[prop] = c; document.body.appendChild(s);
+            const v = getComputedStyle(s)[prop]; s.remove(); return v; };
           const cs = getComputedStyle(document.querySelector('.filter-pill'));
           return {backgroundColor: cs.backgroundColor, color: cs.color,
                   borderTopWidth: cs.borderTopWidth,
-                  borderTopStyle: cs.borderTopStyle}; }""")
-        assert pill["backgroundColor"] == UNIFIED["backgroundColor"], pill
-        assert pill["color"] == UNIFIED["color"], pill
-        assert pill["borderTopWidth"] == "0px", pill
+                  borderTopColor: cs.borderTopColor,
+                  card: probe('backgroundColor', 'var(--card)'),
+                  mute: probe('color', 'var(--mute)'),
+                  line: probe('borderTopColor', 'var(--line)')}; }""")
+        assert pill["backgroundColor"] == pill["card"], pill
+        assert pill["color"] == pill["mute"], pill
+        assert pill["borderTopWidth"] == "1px", pill
+        assert pill["borderTopColor"] == pill["line"], pill
         assert not errors
     finally:
         _close(srv, pw, browser)
