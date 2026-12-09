@@ -638,6 +638,24 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     except (ValueError, TransitionError) as exc:
                         return self._send(400, {"error": str(exc)})
                     return self._send(200, {"status": status.value})
+                if route == "/api/task/dispute":
+                    # v10.46: rule on a Developer contract dispute from the
+                    # issues page 需裁决 section. decision is "support" (the
+                    # Developer is right) or "reject" (requeue the task).
+                    from .store.errors import TransitionError
+
+                    repo = _repo()
+                    if repo is None:
+                        return self._send(404, {"error": "数据库还没初始化"})
+                    tid = str(body.get("task") or "")
+                    decision = str(body.get("decision") or "").strip()
+                    try:
+                        status = repo.resolve_dispute(tid, decision)
+                    except KeyError:
+                        return self._send(404, {"error": "没有这个任务"})
+                    except (ValueError, TransitionError) as exc:
+                        return self._send(400, {"error": str(exc)})
+                    return self._send(200, {"status": status.value})
                 if route == "/api/task/restore":
                     repo = _repo()
                     if repo is None:

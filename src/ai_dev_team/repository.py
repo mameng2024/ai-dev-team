@@ -99,7 +99,10 @@ ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
     S.REWORK: {S.READY, S.BLOCKED, S.CANCELLED},
     S.MERGE_QUEUED: {S.MERGED, S.REWORK, S.BLOCKED, S.CANCELLED},
     S.MERGED: {S.COMPLETED},
-    S.BLOCKED: {S.READY, S.PENDING, S.CANCELLED},
+    S.BLOCKED: {S.READY, S.PENDING, S.CANCELLED, S.COMPLETED},
+    # v10.46: BLOCKED -> COMPLETED only via resolve_dispute(support) — a human
+    # ruling the developer is right on a verification task, with a passing
+    # TEST_REPORT as evidence. Never a silent transition.
     S.FAILED: {S.READY, S.BLOCKED, S.CANCELLED},
     S.COMPLETED: {S.READY},   # only via reopen_task(reason=...), never a silent transition
     S.CANCELLED: set(),
@@ -123,6 +126,10 @@ _TRANSITION_HINTS = {
     (S.MERGE_QUEUED, S.MERGED): "Next: let the merge queue record_merge() into integration.",
     (S.MERGED, S.COMPLETED): "Next: mark the task COMPLETED after integration verification.",
     (S.BLOCKED, S.READY): "Next: retry_blocked() after fixing the cause (or re-plan).",
+    (S.BLOCKED, S.COMPLETED): "Next: resolve_dispute(support) after a human rules the developer "
+                              "is right — verification tasks only, with a passing TEST_REPORT. "
+                              "A human ruling never invents a contract pass: tasks with "
+                              "contract_refs still need a passing CONTRACT_REPORT.",
     (S.FAILED, S.READY): "Next: retry the task from the scheduler/rework path, not directly.",
     (S.REWORK, S.READY): "Next: apply_review(REWORK) requeues it; do not force READY.",
     (S.COMPLETED, S.READY): "Next: reopen_task(task_id, reason=...) for a task that was "

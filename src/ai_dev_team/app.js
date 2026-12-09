@@ -192,10 +192,27 @@ function renderIssues(){
     if(!rows.length) return; // nothing to rule on: the section stays unmounted
     decSec.append(el("div",{class:"hint"},"同一失败重复出现或返工次数用完，系统已停止自动重试，等你裁定以哪边为准。"));
     for(const {p, t} of rows){
+      // v10.46: ruling actions — the dispute only had a "去查看" jump before,
+      // no way to actually decide. Support completes a verification task on
+      // its test report; reject requeues the single task. Both confirm first.
+      const decide = async (decision, q, okMsg)=>{
+        if(!confirm(q)) return;
+        try{
+          await api("/api/task/dispute", {task: t.id, decision});
+          toast(okMsg);
+          renderIssues();
+        }catch(e){ toast("裁决失败："+e.message); }
+      };
       decSec.append(el("div",{class:"row"},
         el("span",{}, p.name || p.id),
         el("span",{class:"hint"}, t.title || t.id),
         el("span",{style:"flex:1"}),
+        el("button",{class:"btn btn-sm",onclick:()=>decide("support",
+          "支持开发者异议：接受零改动，按测试报告通过该任务吗？只有验证任务能这样通过，通过后任务标记为已完成。",
+          "已支持开发者异议，任务按测试报告通过。")},"支持开发者"),
+        el("button",{class:"btn btn-sm",onclick:()=>decide("reject",
+          "驳回异议：把该任务重新排队再跑一次吗？重试次数会清零。",
+          "已驳回异议，任务重新排队。")},"驳回异议"),
         el("button",{class:"btn btn-sm",onclick:()=>jump(p.id, t.id)},"去查看")));
       decSec.append(el("div",{class:"hint",style:"color:var(--err)"}, t.last_error));
     }

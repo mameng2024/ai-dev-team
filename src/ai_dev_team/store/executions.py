@@ -7,6 +7,7 @@ import time
 import uuid
 from collections.abc import Iterable
 
+from ..contract_verifier import is_verification_task
 from ..domain import Claim, TaskSpec, TaskStatus
 from .errors import TransitionError
 
@@ -247,6 +248,102 @@ class ExecutionStore:
             self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id,
                         cause="developer dispute", error=error)
             return S.BLOCKED
+
+    def resolve_dispute(self, task_id: str, decision: str) -> TaskStatus:
+        """Rule on a Developer contract dispute (issues page 需裁决, v10.46).
+
+        A dispute means the task as specified cannot be done right; the
+        pipeline leaves it BLOCKED with ``last_error`` starting with 需裁决
+        and stops retrying. Only a human can rule, and only two rulings exist:
+
+        - ``support`` — the Developer is right. Only for verification tasks:
+          the task passes on its latest TEST_REPORT (zero diff is correct
+          for a verification task, not an empty change). Records an honest
+          program review row (``dispute-check``) and completes the task.
+          Refuses when there is no passing TEST_REPORT, and refuses when the
+          task carries contract_refs but no passing CONTRACT_REPORT — a human
+          ruling never invents a contract pass; reject and requeue instead so
+          the verification runner records one.
+        - ``reject`` — the Developer is wrong: requeue this one task with a
+          fresh retry budget, like retry_task for a single BLOCKED task.
+
+        Non-verification disputes cannot be supported yet: what "the Developer
+        is right" means for an implementation task has no agreed semantics,
+        so support raises and the UI shows the reason. Reject works for any
+        dispute.
+        """
+        decision = (decision or "").strip()
+        if decision not in ("support", "reject"):
+            raise ValueError("decision 只能是 support（支持开发者）或 reject（驳回异议）")
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT status, last_error FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown task: {task_id}")
+            if TaskStatus(row["status"]) != S.BLOCKED or \
+                    not (row["last_error"] or "").startswith("需裁决"):
+                raise TransitionError(
+                    f"{task_id} 是 {row['status']}，没有待裁决的开发者异议")
+            if decision == "reject":
+                deps = conn.execute(
+                    """SELECT COUNT(*) FROM task_dependencies d JOIN tasks t
+                       ON t.id=d.depends_on_task_id
+                       WHERE d.task_id=? AND t.status!='COMPLETED'""",
+                    (task_id,)).fetchone()[0]
+                target = S.PENDING if deps else S.READY
+                self._transition(
+                    conn, task_id, target, expected=S.BLOCKED,
+                    reason="dispute rejected by human: requeued",
+                    extra_sql=", retry_count=0, lease_owner=NULL, lease_expires_at=NULL, "
+                              "lease_pid=NULL, assigned_worker=NULL, assigned_model=NULL, "
+                              "last_error=NULL")
+                self._event(conn, "DISPUTE_RESOLVED", task_id=task_id, decision="reject")
+                return target
+            # --- support: verification tasks only, on the test report ---
+            spec = self.task_spec(task_id)
+            if not is_verification_task(spec):
+                raise TransitionError(
+                    f"{task_id} 不是验证任务：支持异议目前只覆盖验证任务"
+                    "（按测试报告通过）；其他异议请驳回后重新排队")
+            report = self.latest_artifact(task_id, "TEST_REPORT")
+            if report is None or not (report.get("metadata") or {}).get("passed"):
+                raise TransitionError(
+                    f"{task_id} 没有通过的测试报告，不能按测试报告通过；"
+                    "请驳回异议重新排队，让验证通道跑一次完整检查")
+            if spec.contract_refs:
+                contract = conn.execute(
+                    """SELECT metadata_json FROM artifacts
+                       WHERE task_id=? AND artifact_type='CONTRACT_REPORT'
+                       ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+                    (task_id,)).fetchone()
+                if contract is None or not json.loads(
+                        contract["metadata_json"] or "{}").get("passed"):
+                    raise TransitionError(
+                        f"{task_id} 有合同引用但合同检查未跑出通过结果，"
+                        "不能直接按测试报告通过；请驳回异议重新排队，"
+                        "让验证通道跑一次完整检查")
+            # Same honesty rule as complete_obsolete/complete_verification: the
+            # deterministic evidence is the review, so record it as a program
+            # review row (reviewer_model names the check, never a model).
+            # execution_id is NULL: the dispute was filed after the execution
+            # closed, so there is no live claim to attach it to.
+            conn.execute(
+                """INSERT INTO reviews(id,task_id,execution_id,verdict,score,reviewer_model,
+                   findings_json,required_fixes_json) VALUES(?,?,?,?,?,?,?,?)""",
+                (str(uuid.uuid4()), task_id, None, "PASS", 100, "dispute-check",
+                 json.dumps([{"severity": "info",
+                              "description": "human ruled for the developer: verification task "
+                                             "passes on its latest TEST_REPORT; "
+                                             "zero diff is correct here"}],
+                            ensure_ascii=False),
+                 "[]"))
+            self._transition(
+                conn, task_id, S.COMPLETED, expected=S.BLOCKED,
+                reason="dispute resolved for developer: verification passed on test report",
+                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                          "commit_sha=NULL, last_error=NULL")
+            self._event(conn, "DISPUTE_RESOLVED", task_id=task_id, decision="support")
+            return S.COMPLETED
 
     def _check_owner(self, conn, claim: Claim) -> None:
         row = conn.execute(

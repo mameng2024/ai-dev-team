@@ -11,6 +11,7 @@ installed Chrome next, skip (not fail) when neither exists.
 import json
 import shutil
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -40,11 +41,15 @@ def _launch(p):
             pytest.skip(f"Chrome/Chromium unavailable: {exc}")
 
 
-def _server(base, *, completed, seed_error=False, blocked=False):
+def _server(base, *, completed, seed_error=False, blocked=False,
+            dispute=False, dispute_report=False):
     """App server with a saved plan; the task is COMPLETED or still READY.
 
     No TEST_REPORT is ever stored, so a completed plan sits in
-    NEEDS_MANAGER_CHECK with needs_reverify set.
+    NEEDS_MANAGER_CHECK with needs_reverify set. With ``dispute`` the task
+    is a BLOCKED verification task whose Developer disputed the contract
+    (v10.46); ``dispute_report`` also stores a passing TEST_REPORT so the
+    dispute can be ruled in the Developer's favour.
     """
     base.mkdir(parents=True, exist_ok=True)
     # /api/errors merges the process-wide RING (WARNING+ log records) with
@@ -61,7 +66,8 @@ def _server(base, *, completed, seed_error=False, blocked=False):
     repo_path.mkdir(exist_ok=True)
     (repo_path / ".git").mkdir(exist_ok=True)
     repo.create_project("p1", "Demo", str(repo_path))
-    repo.create_task(TaskSpec(id="p1:T1", project_id="p1", title="Smoke card",
+    title = "Run full regression suite" if dispute else "Smoke card"
+    repo.create_task(TaskSpec(id="p1:T1", project_id="p1", title=title,
                               description="x", acceptance_criteria=["ok"]))
     saved = ProjectPlan(
         summary="smoke", milestones=[{"name": "m", "goal": "g"}],
@@ -75,6 +81,21 @@ def _server(base, *, completed, seed_error=False, blocked=False):
     if blocked:
         with repo.db.transaction() as conn:
             conn.execute("UPDATE tasks SET status='BLOCKED' WHERE id='p1:T1'")
+    if dispute:
+        with repo.db.transaction() as conn:
+            conn.execute(
+                "UPDATE tasks SET status='BLOCKED', last_error=? WHERE id='p1:T1'",
+                (("需裁决：开发者异议：This verification task requires the worktree "
+                  "to stay unchanged"),))
+        if dispute_report:
+            repo.add_artifact("p1:T1", "TEST_REPORT",
+                              {"passed": True, "commands": [], "scope": "full"})
+        # Without a run the dashboard returns no tasks, so the issues page's
+        # 需裁决 section would have nothing to show (same as
+        # test_flow_blocked_ui's "去查看阻塞" seed).
+        repo.start_run("run-1", "run", project_id="p1", label="seed")
+        repo.add_run_tasks("run-1", ["p1:T1"])
+        repo.finish_run("run-1", "succeeded", 0)
     if seed_error:
         (base / "errors.jsonl").write_text(json.dumps({
             "ts": "2026-12-07T12:00:00Z", "level": "ERROR", "logger": "p1",
@@ -237,6 +258,108 @@ def test_issues_sections_blocked_and_errors_removed(tmp_path):
             assert "阻塞 / 失败" not in text
             assert "最近错误与警告" not in text
             assert "boom" not in text
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def _wait_status(db_path, tid, want, timeout=15):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        repo = TaskRepository(Database(db_path))
+        if repo.status_of(tid).value == want:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def test_dispute_support_button(tmp_path):
+    # v10.46: a 需裁决 row carries 支持开发者 / 驳回异议 next to 去查看.
+    # Supporting a verification task with a passing TEST_REPORT completes it
+    # and the row leaves the issues page.
+    srv, url, db_path = _server(tmp_path / "dispute-ok", completed=False,
+                                dispute=True, dispute_report=True)
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.on("dialog", lambda d: d.accept())
+            _open_issues(page, url)
+            page.wait_for_function(
+                "document.getElementById('issuesWrap').innerText.includes('需裁决')",
+                timeout=30000)
+            wrap = page.locator("#issuesWrap")
+            assert "支持开发者" in wrap.inner_text()
+            assert "驳回异议" in wrap.inner_text()
+            wrap.locator("button:has-text('支持开发者')").first.click()
+            assert _wait_status(db_path, "p1:T1", "COMPLETED")
+            # The issue-task list is cached up to 20s; allow a full cycle.
+            page.wait_for_function(
+                "(!document.getElementById('issuesWrap').innerText.includes('需裁决'))",
+                timeout=30000)
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_dispute_reject_button(tmp_path):
+    # v10.46: rejecting a dispute requeues the single task; the row leaves
+    # the issues page. No TEST_REPORT is needed for a reject.
+    srv, url, db_path = _server(tmp_path / "dispute-no", completed=False,
+                                dispute=True)
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.on("dialog", lambda d: d.accept())
+            _open_issues(page, url)
+            page.wait_for_function(
+                "document.getElementById('issuesWrap').innerText.includes('需裁决')",
+                timeout=30000)
+            wrap = page.locator("#issuesWrap")
+            wrap.locator("button:has-text('驳回异议')").first.click()
+            assert _wait_status(db_path, "p1:T1", "READY")
+            page.wait_for_function(
+                "(!document.getElementById('issuesWrap').innerText.includes('需裁决'))",
+                timeout=30000)
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_dispute_support_without_report_is_refused(tmp_path):
+    # v10.46: support without a passing TEST_REPORT is an honest refusal —
+    # the task stays BLOCKED, the row stays, and the toast names the reason.
+    srv, url, db_path = _server(tmp_path / "dispute-refused", completed=False,
+                                dispute=True)
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.on("dialog", lambda d: d.accept())
+            _open_issues(page, url)
+            page.wait_for_function(
+                "document.getElementById('issuesWrap').innerText.includes('需裁决')",
+                timeout=30000)
+            page.locator("#issuesWrap button:has-text('支持开发者')").first.click()
+            page.wait_for_function(
+                "document.getElementById('toast').innerText.includes('裁决失败')",
+                timeout=10000)
+            assert "没有通过的测试报告" in page.locator("#toast").inner_text()
+            assert not _wait_status(db_path, "p1:T1", "COMPLETED", timeout=3)
+            assert "需裁决" in page.locator("#issuesWrap").inner_text()
             assert not errors
             browser.close()
     finally:
