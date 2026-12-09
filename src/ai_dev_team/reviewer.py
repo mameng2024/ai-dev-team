@@ -511,14 +511,17 @@ required_fixes. Use BLOCKED only when the task itself is wrong or impossible as 
 
 
 def apply_guardrails(task_id: str, v: ModelVerdict, inp: ReviewInput, model: str,
-                     diff_empty: bool) -> ReviewResult:
+                     diff_empty: bool, *, allow_empty_diff: bool = False) -> ReviewResult:
     verdict, fixes = v.verdict, list(v.required_fixes)
     findings = list(v.findings)
     reasons: list[str] = []
     if verdict == "PASS":
         if not inp.tests_passed:
             reasons.append("tests failed")
-        if diff_empty:
+        # v10.45 (T110): a verification task has no code to change, so an
+        # empty diff must not override its PASS — the passing tests are the
+        # evidence. Implementation tasks keep the "no code changes" override.
+        if diff_empty and not allow_empty_diff:
             reasons.append("no code changes")
         if any("test files deleted" in w for w in inp.warnings):
             reasons.append("test files were deleted")
@@ -600,7 +603,8 @@ class Reviewer:
         return self.verifier.verify_task(
             workspace, task, contract, diff_files=diff_files, base_ref=base_ref)
 
-    def review(self, inp: ReviewInput, diff_empty: bool) -> tuple[ReviewResult, ReviewOutput]:
+    def review(self, inp: ReviewInput, diff_empty: bool, *,
+               allow_empty_diff: bool = False) -> tuple[ReviewResult, ReviewOutput]:
         env = dict(os.environ)
         env["AI_DEV_TEAM_CONFIG"] = str(self.config_path)
         r = subprocess.run(
@@ -613,6 +617,7 @@ class Reviewer:
             raise RuntimeError(f"review worker failed (exit {r.returncode}): "
                                f"{r.stderr.strip()[-2000:]}")
         out = ReviewOutput.model_validate_json(r.stdout.strip().splitlines()[-1])
-        return apply_guardrails(inp.task.id, out.verdict, inp, out.model, diff_empty), out
+        return apply_guardrails(inp.task.id, out.verdict, inp, out.model, diff_empty,
+                                allow_empty_diff=allow_empty_diff), out
 
 

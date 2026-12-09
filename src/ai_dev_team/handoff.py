@@ -99,7 +99,8 @@ def validate_tester_input(task, workspace) -> None:
                            getattr(task, "id", "?") or "?", missing)
 
 
-def validate_review_evidence(task_id, diff, report, contract, contract_report) -> None:
+def validate_review_evidence(task_id, diff, report, contract, contract_report,
+                             *, allow_empty_diff: bool = False) -> None:
     """tester -> reviewer: the diff, a test report that actually ran commands,
     and (when the task has a contract) the contract report.
 
@@ -107,9 +108,13 @@ def validate_review_evidence(task_id, diff, report, contract, contract_report) -
     project with no ``test_commands:`` configured declares that absence in the
     report note, and the reviewer then judges from the diff and contract
     alone. An undeclared empty report is a handoff loss, not evidence.
+
+    ``allow_empty_diff`` (v10.45, T110): a verification task carries no diff
+    by design — its evidence is the passing test report, so an empty diff is
+    not a missing handoff item for it.
     """
     missing = []
-    if diff is None or (not diff.files and not (diff.patch or "").strip()):
+    if not allow_empty_diff and (diff is None or (not diff.files and not (diff.patch or "").strip())):
         missing.append("diff (no changed files; nothing to review)")
     if report is None:
         missing.append("test report (no test run was recorded)")

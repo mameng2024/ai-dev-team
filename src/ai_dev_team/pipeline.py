@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .baseline import Baseline, BaselineError
 from .contract import RequirementContract
+from .contract_verifier import is_verification_task
 from .domain import TaskStatus
 from .failures import FailureType, classify_test_output
 from .gates import git_state
@@ -120,7 +121,10 @@ class ReviewPipeline:
             return self.repo.fail_tests(task_id, [
                 "Unresolved merge conflict markers remain in: " + ", ".join(markers)],
                 source="合并冲突", reason="conflict markers left")
-        if diff.empty:
+        # v10.45 (T110): a verification task has no code to change — its evidence
+        # is the passing test report, so an empty diff is expected, not a
+        # failure. Only implementation tasks are rejected for "no code changes".
+        if diff.empty and not is_verification_task(self.repo.task_spec(task_id)):
             return self.repo.fail_tests(task_id, [
                 ("No code changes were found in the workspace; implement the task."
                  "（没有任何代码改动才被打回。常见原因：模型被限流/报错后会话直接结束，"
@@ -235,7 +239,11 @@ class ReviewPipeline:
         # model is called — a missing diff, test report or contract report
         # escalates instead of producing a hallucinated demand downstream.
         try:
-            validate_review_evidence(task_id, diff, report, contract, contract_report)
+            # v10.45 (T110): a verification task carries no diff by design; the
+            # passing test report is the evidence, so the handoff must not
+            # demand changed files for it.
+            validate_review_evidence(task_id, diff, report, contract, contract_report,
+                                     allow_empty_diff=is_verification_task(task))
         except HandoffError as exc:
             log.error("%s: reviewer input incomplete: %s", task_id, exc)
             return self.repo.fail_review_error(task_id, str(exc))
@@ -245,7 +253,9 @@ class ReviewPipeline:
         for attempt in range(1, self.review_attempts + 1):
             live = self._start_live(task_id)
             try:
-                result, out = self.reviewer.review(inp, diff_empty=diff.empty)
+                result, out = self.reviewer.review(
+                    inp, diff_empty=diff.empty,
+                    allow_empty_diff=is_verification_task(task))
                 self._end_live(live)
                 break
             except Exception as exc:  # noqa: BLE001 - give up -> escalate, never park in REVIEWING

@@ -215,11 +215,11 @@ def test_rate_limited_review_waits_and_retries_once(repo, ws, tmp_path, monkeypa
     p.sleep = sleeps.append
     attempts = []
 
-    def flaky(inp, diff_empty):
+    def flaky(inp, diff_empty, **kw):
         attempts.append(1)
         if len(attempts) == 1:
             raise RuntimeError("review worker failed (exit 1): litellm.RateLimitError: 429")
-        return real(inp, diff_empty=diff_empty)
+        return real(inp, diff_empty=diff_empty, **kw)
 
     p.reviewer.review = flaky
     assert p.process("T1") == S.MERGE_QUEUED
@@ -233,7 +233,7 @@ def test_non_transient_review_error_escalates_to_blocked(repo, ws, tmp_path):
     sleeps, attempts = [], []
     p.sleep = sleeps.append
 
-    def broken(inp, diff_empty):
+    def broken(inp, diff_empty, **kw):
         attempts.append(1)
         raise RuntimeError("review worker failed (exit 1): ValidationError")
 
@@ -250,7 +250,7 @@ def test_transient_review_error_escalates_after_attempts_exhausted(repo, ws, tmp
     sleeps, attempts = [], []
     p.sleep = sleeps.append
 
-    def flaky(inp, diff_empty):
+    def flaky(inp, diff_empty, **kw):
         attempts.append(1)
         raise RuntimeError("review worker failed (exit 1): litellm.RateLimitError: 429")
 

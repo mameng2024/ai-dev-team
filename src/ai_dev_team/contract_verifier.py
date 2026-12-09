@@ -65,8 +65,11 @@ _PLAN_FIX = re.compile(r"(?i)\b(?:fix|repair|debug|resolve)\b|修复|修正|调�
 _VERIFY_TASK = re.compile(
     r"(?i)\b(?:verify|validate|check|confirm|ensure|inspect|review|"
     r"verification|audit|sign[- ]?off)\b|"
-    r"\b(?:run|execute)\b[^.\n]{0,40}\b(?:tests?|test suite|checks?)\b|"
-    r"验证|检查|确认|核对|验收|审核|审查|运行.{0,20}测试")
+    # v10.45 (T110): "Run full regression suite" must classify as verification.
+    # The old alternation only knew "test suite", so a regression-suite title
+    # fell through to the Developer path and hit the empty-diff gate.
+    r"\b(?:run|execute)\b[^.\n]{0,40}\b(?:tests?|test suite|regression suite|checks?|suite)\b|"
+    r"验证|检查|确认|核对|验收|审核|审查|运行.{0,20}(?:测试|回归套件)")
 _EDIT_TASK = re.compile(
     r"(?i)\b(?:implement|create|build|add|write|fix|repair|modify|change|refactor|"
     r"update|rewrite|remove|delete)\b|"
