@@ -398,9 +398,11 @@ textarea { min-height: 96px; resize: vertical; }
 /* min-width floor: cards show short model names (after the last "/") and
    the longest one (gemini-3.1-pro-preview) measures 146px at the card's
    mono size; it must stay on one line, never truncated — 4 × (146 text
-   + 24 body padding + 2 border) + 3 × 24 gap + 4 flow padding = 764,
-   plus a few px for font-advance variance. */
-.flow { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 24px; row-gap: 16px; padding: 26px 2px 60px; align-items: start; min-width: 764px; }
+   + 24 body padding + 2 border) + 3 × 64 gap + 4 flow padding = 884,
+   plus a few px for font-advance variance. The 64px gap (48pt, v10.42)
+   is wide enough for the edge labels to sit between cards instead of
+   on top of them (Fable 4-2). */
+.flow { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 64px; row-gap: 16px; padding: 26px 2px 60px; align-items: start; min-width: 884px; }
 .flow .agent { min-height: 96px; }
 .flow .agent .body { padding: 12px; }
 #ag-manager { order: 1; }
@@ -416,7 +418,10 @@ textarea { min-height: 96px; resize: vertical; }
 @keyframes skelPulse { from { opacity: .4; } to { opacity: 1; } }
 .devcol .agent { flex: none; }
 .devcol .agent .name .devid { font-weight: 400; color: var(--mute); font-size: var(--text-xs); }
-.flow svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }
+/* Edge overlay only: scoped to #flowSvg so the rule does not hit the role
+   icons inside the cards (v10.42, Fable 4-1 — the bare ".flow svg"
+   selector absolutely positioned every card icon at its card's top-left). */
+.flow #flowSvg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }
 
 .agent { position: relative; z-index: 1; display: flex; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); min-width: 0; transition: border-color .25s, box-shadow .25s, background-color .25s; }
 .agent.thinking { border: 1.5px solid var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: breathe 2.6s ease-in-out infinite; }

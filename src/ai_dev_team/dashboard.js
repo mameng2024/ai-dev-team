@@ -105,7 +105,7 @@ async function load(){
          taskExtras(t),
          lastNote?longText("rework","最近返工："+lastNote,notes.join("\n"),"tbl:"+t.id+":rework"):"",
          t.last_error?longText("err",t.last_error.slice(0,80),t.last_error,"tbl:"+t.id+":err"):""),
-      el("td",{}, renderDeps(t.depends_on, taskMap)),
+      el("td",{class:"deps"}, renderDeps(t.depends_on, taskMap)),
       el("td",{},el("div",{title:t.assigned_worker||""},whoName(t)),
         (()=>{ const m=t.active_model||t.assigned_model; if(!m) return "";
           const who=t.active_model&&t.active_role&&t.active_role!==t.assigned_worker
@@ -115,7 +115,7 @@ async function load(){
           return line; })()),
       el("td",{title:notes.join("\n")},t.retry_count+"/"+t.max_retries),
       el("td",{},el("span",{class:rvCls},rvText)),
-      el("td",{class:"mute"},ago(t.updated_at)));
+      el("td",{class:"mute upd"},ago(t.updated_at)));
     const openTask=()=>{ taskFilter = taskFilter===t.id ? "" : t.id; load(); };
     row.tabIndex=0; row.setAttribute("role","button");
     row.setAttribute("aria-label", `${CN[t.status]||t.status}：${t.title||t.id}，点击只看这个任务的模型调用`);

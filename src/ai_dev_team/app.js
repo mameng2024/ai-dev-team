@@ -189,7 +189,7 @@ function renderIssues(){
         rows.push({p, t});
     }
     if(decGen !== issuesGen) return; // a newer render took over
-    if(!rows.length){ decSec.remove(); return; }
+    if(!rows.length) return; // nothing to rule on: the section stays unmounted
     decSec.append(el("div",{class:"hint"},"同一失败重复出现或返工次数用完，系统已停止自动重试，等你裁定以哪边为准。"));
     for(const {p, t} of rows){
       decSec.append(el("div",{class:"row"},
@@ -199,8 +199,12 @@ function renderIssues(){
         el("button",{class:"btn btn-sm",onclick:()=>jump(p.id, t.id)},"去查看")));
       decSec.append(el("div",{class:"hint",style:"color:var(--err)"}, t.last_error));
     }
+    // Mount only once the rows are known, ahead of the approval queue:
+    // mounting the empty card first and removing it after the fetch flashed
+    // an empty "需裁决" card on every poll (v10.42, Fable 1-1). The box
+    // holds [head, sec1] at this point, so insert ahead of sec1.
+    box.insertBefore(decSec, box.children[1] || null);
   })();
-  box.append(decSec);
   // ---- approval queue ----
   const pendP = (ov.projects || []).filter(p => { const a = p.acceptance || {};
     return ((a.status === "AWAITING_HUMAN" || a.status === "GAPS") && !a.stale)
@@ -1551,7 +1555,8 @@ function labelBoxAt(x, y, anchor, w){
 // the geometry's offset from the path, and take the first whose box clears
 // every card. Card boxes are shrunk a few px for the test: grazing a card's
 // padding is fine, covering its text is not. Returns null when every
-// candidate overlaps, so the caller keeps the geometry's own point.
+// candidate overlaps, so the caller hides the label instead of covering
+// card text (v10.42, Fable 4-2).
 function pickLabelPoint(line, geo, w, cardRects){
   let L = 0, mid;
   try { L = line.getTotalLength(); mid = line.getPointAtLength(L / 2); }
@@ -1660,6 +1665,10 @@ function renderEdges(d){
     if(w > 0 && line){
       const pt = pickLabelPoint(line, geo, w, cardRects);
       if(pt){ lx = pt.x; ly = pt.y; }
+      // No clear spot anywhere along the line: hide the label instead of
+      // drawing it over card text (v10.42, Fable 4-2). The name stays in
+      // the line's <title> tooltip, so nothing is lost.
+      else { grp.remove(); continue; }
     }
     txt.setAttribute("x", lx);
     txt.setAttribute("y", ly);
