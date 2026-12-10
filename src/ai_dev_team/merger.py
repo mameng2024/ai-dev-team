@@ -286,7 +286,17 @@ class MergeQueue:
 
     def _complete(self, task_id: str, sha: str, before: str | None = None,
                   attempt=None) -> TaskStatus:
-        self.repo.record_merge(task_id, sha)
+        try:
+            self.repo.record_merge(task_id, sha)
+        except Exception:
+            # The commit is already on integration but the DB refused to record it
+            # (a contract/review guard, or a stale MERGE row). Roll the merge back so
+            # the integration branch never contains a commit the database denies —
+            # otherwise every later drain fails on the same sha and the task is stuck
+            # in MERGE_QUEUED forever.
+            if before:
+                git(self.wt.integration_path, "reset", "--hard", before, check=False)
+            raise
         if attempt is None:
             attempt = (self.attempt_manager.latest(task_id)
                        if self.attempt_manager is not None else None)

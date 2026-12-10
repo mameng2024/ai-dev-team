@@ -178,3 +178,24 @@ def test_retry_blocked_respects_unfinished_dependencies(repo):
     assert repo.retry_blocked("p1") == ["down"]
     assert repo.status_of("down") == S.PENDING  # `up` is READY, not COMPLETED
     assert repo.status_of("up") == S.READY
+
+
+def test_reopen_supersedes_the_previous_merge(repo):
+    """A reopened task must be able to record its new merge.
+
+    uq_merge_artifact allows one MERGE per task; without superseding the old row the
+    merge queue would raise on every retry *after* fast-forwarding integration, which
+    left the task stuck in MERGE_QUEUED with a merge nobody could record.
+    """
+    repo.create_tasks([spec("a")])
+    to_reviewing(repo, "a")
+    repo.apply_review(review("a", "PASS"))
+    assert repo.record_merge("a", "sha1") is True
+    repo.reopen_task("a", reason="merged without the real work")
+    assert repo.latest_artifact("a", "MERGE") is None
+    assert repo.latest_artifact("a", "MERGE_SUPERSEDED")["commit_sha"] == "sha1"
+    to_reviewing(repo, "a")
+    repo.apply_review(review("a", "PASS"))
+    assert repo.record_merge("a", "sha2") is True
+    assert repo.status_of("a") == S.COMPLETED
+    assert repo.merged_commit_of("a") == "sha2"

@@ -494,7 +494,12 @@ class ManagerAcceptance:
         rec = self.repo.latest_plan(project_id)
         if rec is None:
             raise AcceptanceError("no saved plan for this project; plan (and save) first")
-        plan = ProjectPlan.model_validate(rec["plan"])
+        try:
+            plan = ProjectPlan.model_validate(rec["plan"])
+        except ValueError as exc:
+            # A saved plan is historical JSON; a schema change must surface as a named
+            # refusal, not as a pydantic stack with no acceptance record.
+            raise AcceptanceError(f"保存的计划无法解析，请重新规划：{exc}") from exc
         open_tasks = [t for t in self.repo.list_tasks(project_id)
                       if t["id"] in rec["task_ids"] and t["status"] != TaskStatus.COMPLETED]
         if open_tasks:
@@ -514,7 +519,10 @@ class ManagerAcceptance:
                 or contract_data.get("commands"):
             from .contract import RequirementContract
             from .contract_verifier import ContractVerifier
-            contract = RequirementContract.model_validate(contract_data)
+            try:
+                contract = RequirementContract.model_validate(contract_data)
+            except ValueError as exc:
+                raise AcceptanceError(f"保存的合同无法解析，请重新规划：{exc}") from exc
             report = ContractVerifier().verify_plan(integ, contract)
             contract_report = report.model_dump()
         self._step(project_id, "changes")
@@ -633,44 +641,13 @@ class ManagerAcceptance:
         """The full-suite evidence from the verification task, checked against HEAD.
 
         Acceptance no longer re-runs pytest: the verification task (UI09) owns the
-        complete run and stores it as a TEST_REPORT artifact. Reusing it here is only
-        allowed while it is (a) a full run, (b) passing, and (c) computed on a commit
-        that the current integration HEAD still contains. Anything else is a hard
-        failure — a missing report or one computed for different code must never be
-        accepted.
+        complete run and stores it as a TEST_REPORT artifact. See
+        ``full_suite_evidence`` for what counts as covering the integration HEAD.
         """
-        task_ids = rec.get("task_ids") or []
-        full: list[tuple[str, TestReport]] = []
-        for task_id in task_ids:
-            stored = self.repo.latest_artifact(task_id, "TEST_REPORT")
-            if stored is None:
-                continue
-            try:
-                report = TestReport.model_validate(stored["metadata"])
-            except (ValueError, TypeError, KeyError):
-                continue
-            if report.is_full_run:
-                full.append((task_id, report))
-        if not full:
-            raise AcceptanceError(
-                "no stored full-suite test report; run the verification task (UI09) first. "
-                "Acceptance does not re-run pytest.")
-        stale: list[str] = []
-        for task_id, report in full:
-            if not self._covers(report.commit_sha, sha):
-                stale.append(f"{task_id}@{report.commit_sha or 'unknown'}")
-                continue
-            if not report.passed:
-                raise AcceptanceError(
-                    f"the full suite recorded by {task_id} failed; fix it before accepting")
-            return report
-        raise AcceptanceError(
-            f"the stored full-suite test report does not cover integration {sha[:10]} "
-            f"(stored: {', '.join(stale)}); re-run the verification task (UI09)")
-
-    def _covers(self, tested_sha: str | None, integration_sha: str | None) -> bool:
-        """True when ``integration_sha`` equals or descends from ``tested_sha``."""
-        return _covers_sha(self.wt, tested_sha, integration_sha)
+        report, reason = full_suite_evidence(self.repo, self.wt, rec, sha)
+        if report is None:
+            raise AcceptanceError(reason)
+        return report
 
     def _step(self, project_id: str, step: str) -> None:
         """Report progress so the page can say what acceptance is doing right now."""
@@ -854,6 +831,70 @@ def _covers_sha(wt: WorktreeManager, tested_sha: str | None,
     return r.returncode == 0
 
 
+def _merges_after(wt: WorktreeManager, tested_sha: str | None,
+                  head_sha: str | None) -> list[str]:
+    """First-parent merge commits that landed after the full run, if any."""
+    if not tested_sha or not head_sha or tested_sha == head_sha:
+        return []
+    try:
+        r = git(wt.repo, "rev-list", "--first-parent", "--merges",
+                f"{tested_sha}..{head_sha}", check=False)
+    except Exception:  # noqa: BLE001 - unreadable history proves nothing either way
+        return []
+    if r.returncode != 0:
+        return []
+    return [s for s in (r.stdout or "").split() if s]
+
+
+def full_suite_evidence(repo: TaskRepository, wt: WorktreeManager | None, rec: dict,
+                        sha: str | None) -> tuple[TestReport | None, str]:
+    """The newest stored full-suite report that still covers ``sha``.
+
+    A report covers HEAD when it ran on a commit HEAD still contains (ancestry, not
+    equality: the verification task's report is stamped with its attempt base). Two
+    things a bare ancestry test would miss are enforced here:
+
+    * the **newest** covering run wins. An older passing report must never mask a
+      newer failing one, whatever order the tasks are listed in.
+    * every merge that landed **after** the run must carry its own passing regression
+      report. Otherwise the integration branch contains code the full suite never saw.
+
+    Returns ``(report, reason)``; ``reason`` is empty on success and explains the
+    refusal otherwise.
+    """
+    if wt is None or not sha:
+        return None, "integration branch has no commit to check yet"
+    reports: list[tuple[int, str, TestReport]] = []
+    for row in repo.test_reports(rec.get("task_ids") or []):
+        try:
+            report = TestReport.model_validate(row["metadata"])
+        except (ValueError, TypeError, KeyError):
+            continue
+        if report.is_full_run:
+            reports.append((row["seq"], row["task_id"], report))
+    if not reports:
+        return None, ("no stored full-suite test report; run the verification task (UI09) "
+                      "first. Acceptance does not re-run pytest.")
+    covering = [item for item in reports if _covers_sha(wt, item[2].commit_sha, sha)]
+    if not covering:
+        stored = ", ".join(f"{tid}@{r.commit_sha or 'unknown'}"
+                           for _, tid, r in reports[-5:])
+        return None, (f"the stored full-suite test report does not cover integration "
+                      f"{sha[:10]} (stored: {stored}); re-run the verification task (UI09)")
+    _, task_id, report = max(covering, key=lambda item: item[0])
+    if not report.passed:
+        return None, f"the full suite recorded by {task_id} failed; fix it before accepting"
+    merges = _merges_after(wt, report.commit_sha, sha)
+    covered_merges = repo.passing_regressions(merges) if merges else set()
+    uncovered = [s for s in merges if s not in covered_merges]
+    if uncovered:
+        return None, ("the integration branch merged "
+                      + ", ".join(s[:10] for s in uncovered)
+                      + " after the last full run and no passing regression was recorded "
+                        "for them; re-run the verification task (UI09)")
+    return report, ""
+
+
 def covering_report(repo: TaskRepository, project_id: str,
                     wt: WorktreeManager | None) -> TestReport | None:
     """Stored full-suite report that covers the current integration HEAD and passed.
@@ -868,23 +909,8 @@ def covering_report(repo: TaskRepository, project_id: str,
         rec = repo.latest_plan(project_id)
         if rec is None:
             return None
-        sha = integration_sha(wt)
-        if not sha:
-            return None
-        for task_id in rec.get("task_ids") or []:
-            stored = repo.latest_artifact(task_id, "TEST_REPORT")
-            if stored is None:
-                continue
-            try:
-                report = TestReport.model_validate(stored["metadata"])
-            except (ValueError, TypeError, KeyError):
-                continue
-            if not report.is_full_run:
-                continue
-            if not _covers_sha(wt, report.commit_sha, sha):
-                continue
-            return report if report.passed else None
-        return None
+        report, _ = full_suite_evidence(repo, wt, rec, integration_sha(wt))
+        return report
     except Exception:  # noqa: BLE001 - a probe failure must not break callers
         return None
 
@@ -921,10 +947,17 @@ def state(repo: TaskRepository, project_id: str, wt: WorktreeManager | None = No
         return {"status": "NO_PLAN"}
     tasks = {t["id"]: t["status"] for t in repo.list_tasks(project_id)}
     pending = [tid for tid in rec["task_ids"] if tasks.get(tid) != TaskStatus.COMPLETED]
+    # acceptances() is ordered by (created_at, rowid); compare positions, never the
+    # timestamps: a Manager check recorded in the same second as the decision would
+    # otherwise look older and the stale decision would survive it.
     rows = repo.acceptances(project_id, rec["id"])
-    manager = next((r for r in reversed(rows) if r["stage"] == "MANAGER"), None)
-    human = next((r for r in reversed(rows) if r["stage"] == "HUMAN"), None)
-    if human and manager and human["created_at"] < manager["created_at"]:
+    manager_idx = next((i for i in range(len(rows) - 1, -1, -1)
+                        if rows[i]["stage"] == "MANAGER"), None)
+    human_idx = next((i for i in range(len(rows) - 1, -1, -1)
+                      if rows[i]["stage"] == "HUMAN"), None)
+    manager = rows[manager_idx] if manager_idx is not None else None
+    human = rows[human_idx] if human_idx is not None else None
+    if manager_idx is not None and human_idx is not None and human_idx < manager_idx:
         human = None                       # a newer Manager check replaces an old decision
     sha = integration_sha(wt) if wt else None
     stale = bool(manager and sha and manager["integration_sha"] != sha)

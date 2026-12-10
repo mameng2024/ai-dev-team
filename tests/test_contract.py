@@ -253,6 +253,22 @@ def test_completion_guard_requires_passing_contract_report(repo):
                                 expected=S.MERGED) == S.MERGED
 
 
+def test_completion_guard_accepts_the_obsolete_partial_report(repo):
+    """The obsolete check records a partial report by name, not a fake full pass."""
+    repo.create_task(TaskSpec(
+        id="p1:T1", project_id="p1", title="t", description="add",
+        acceptance_criteria=["met"], owned_files=["calc.py"],
+        required_symbols=["add"], contract_refs=["calc.py"]))
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE tasks SET status='MERGED' WHERE id='p1:T1'")
+    repo.add_artifact("p1:T1", "CONTRACT_REPORT", {
+        "passed": False, "source": "obsolete", "partial": True,
+        "skipped": ["path", "command"], "checks": []})
+    with repo.db.transaction() as conn:
+        assert repo._transition(conn, "p1:T1", S.COMPLETED,
+                                expected=S.MERGED) == S.MERGED
+
+
 def test_dashboard_exposes_contract_and_report(repo):
     repo.create_task(TaskSpec(
         id="p1:T1", project_id="p1", title="t", description="add",

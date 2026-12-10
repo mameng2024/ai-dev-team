@@ -404,11 +404,12 @@ def test_acceptance_refuses_a_missing_full_report():
     from ai_dev_team.acceptance import AcceptanceError, ManagerAcceptance
 
     class Repo:
-        def latest_artifact(self, task_id, kind):
-            return None
+        def test_reports(self, task_ids):
+            return []
 
     acc = ManagerAcceptance.__new__(ManagerAcceptance)
     acc.repo = Repo()
+    acc.wt = type("W", (), {"repo": "nope"})()
     with pytest.raises(AcceptanceError, match="no stored full-suite test report"):
         acc._verified_full_suite({"task_ids": ["p:T1"]}, "f" * 40)
 
@@ -419,11 +420,13 @@ def test_acceptance_refuses_a_targeted_report_as_evidence():
     targeted = TestReport(passed=True, scope="targeted", commit_sha="f" * 40)
 
     class Repo:
-        def latest_artifact(self, task_id, kind):
-            return {"metadata": targeted.model_dump()}
+        def test_reports(self, task_ids):
+            return [{"seq": 1, "task_id": "p:T1", "commit_sha": targeted.commit_sha,
+                     "metadata": targeted.model_dump()}]
 
     acc = ManagerAcceptance.__new__(ManagerAcceptance)
     acc.repo = Repo()
+    acc.wt = type("W", (), {"repo": "nope"})()
     with pytest.raises(AcceptanceError, match="no stored full-suite test report"):
         acc._verified_full_suite({"task_ids": ["p:T1"]}, "f" * 40)
 
@@ -434,8 +437,9 @@ def test_acceptance_refuses_a_stale_full_report():
     old = TestReport(passed=True, commit_sha="1" * 40)
 
     class Repo:
-        def latest_artifact(self, task_id, kind):
-            return {"metadata": old.model_dump()}
+        def test_reports(self, task_ids):
+            return [{"seq": 1, "task_id": "p:T1", "commit_sha": old.commit_sha,
+                     "metadata": old.model_dump()}]
 
     acc = ManagerAcceptance.__new__(ManagerAcceptance)
     acc.repo = Repo()
@@ -450,8 +454,12 @@ def test_acceptance_refuses_a_failing_full_report():
     failed = TestReport(passed=False, commit_sha="3" * 40)
 
     class Repo:
-        def latest_artifact(self, task_id, kind):
-            return {"metadata": failed.model_dump()}
+        def test_reports(self, task_ids):
+            return [{"seq": 1, "task_id": "p:T1", "commit_sha": failed.commit_sha,
+                     "metadata": failed.model_dump()}]
+
+        def passing_regressions(self, shas):
+            return set(shas)
 
     acc = ManagerAcceptance.__new__(ManagerAcceptance)
     acc.repo = Repo()

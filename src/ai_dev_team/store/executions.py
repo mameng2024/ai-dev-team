@@ -392,6 +392,12 @@ class ExecutionStore:
                    ON t.id=d.depends_on_task_id
                    WHERE d.task_id=? AND d.dependency_type <> 'optional'
                      AND t.status <> 'COMPLETED'""", (task_id,)).fetchone()[0]
+            # The reopen invalidates the previous merge. Keep the audit trail but stop
+            # calling it MERGE: uq_merge_artifact allows one MERGE per task, and the
+            # redo has to record its own commit or the merge queue could never finish.
+            conn.execute(
+                "UPDATE artifacts SET artifact_type='MERGE_SUPERSEDED' "
+                "WHERE task_id=? AND artifact_type='MERGE'", (task_id,))
             self._transition(
                 conn, task_id, S.PENDING if deps else S.READY,
                 reason=f"reopened: {reason}",

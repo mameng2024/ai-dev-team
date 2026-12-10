@@ -332,3 +332,32 @@ def test_swift_test_paths_and_xcode_junk(ws):
     assert not d.is_test_path("MiniTot/Views/FeedingView.swift")
     assert is_junk(".build/debug/x.o") and is_junk("DerivedData/Logs/a.log")
     assert is_junk("MiniTot.xcodeproj/xcuserdata/me.xcuserdatad/a.plist")
+
+
+def test_a_handoff_failure_closes_the_attempt(tmp_path):
+    """Every early exit must finish its attempt; a RUNNING row leaks into the history."""
+    finished: list[tuple[str, str | None]] = []
+
+    class Repo:
+        def status_of(self, tid):
+            return S.TESTING
+
+        def task_spec(self, tid):
+            return TaskSpec(id=tid, project_id="p", title="t", description="d",
+                            acceptance_criteria=["ok"], owned_files=["a.py"])
+
+        def fail_tests(self, tid, problems, **kw):
+            return S.REWORK
+
+    class Attempts:
+        def latest(self, tid):
+            return object()
+
+        def finish(self, attempt, *, status, failure_type=None):
+            finished.append((status, failure_type))
+
+    pipeline = ReviewPipeline.__new__(ReviewPipeline)
+    pipeline.repo, pipeline.attempt_manager = Repo(), Attempts()
+    pipeline.workspace_fn = lambda tid: tmp_path / "missing"
+    assert pipeline.process("p:T1") == S.REWORK
+    assert finished == [("FAILED", "handoff")]

@@ -104,7 +104,9 @@ ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
     # ruling the developer is right on a verification task, with a passing
     # TEST_REPORT as evidence. Never a silent transition.
     S.FAILED: {S.READY, S.BLOCKED, S.CANCELLED},
-    S.COMPLETED: {S.READY},   # only via reopen_task(reason=...), never a silent transition
+    # only via reopen_task(reason=...), never a silent transition. PENDING is the
+    # reopened-but-waiting-for-a-dependency state; the task cannot be claimed there.
+    S.COMPLETED: {S.READY, S.PENDING},
     S.CANCELLED: set(),
 }
 
@@ -390,8 +392,17 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
         if artifact is None:
             raise TransitionError(f"{task_id}: contract verification has not run")
         metadata = json.loads(artifact["metadata_json"] or "{}")
-        if not metadata.get("passed"):
-            raise TransitionError(f"{task_id}: contract verification failed")
+        if metadata.get("passed"):
+            return
+        # The obsolete check does not run path/command/unchanged-function checks: the
+        # required symbols already exist on the integration branch. Its report says
+        # exactly that (``partial`` + ``skipped``), so the exemption is explicit here
+        # instead of a fabricated full pass in the artifact.
+        if metadata.get("source") == "obsolete" and metadata.get("partial"):
+            log.info("%s: contract checks skipped by the obsolete check (%s)",
+                     task_id, ", ".join(metadata.get("skipped") or []))
+            return
+        raise TransitionError(f"{task_id}: contract verification failed")
 
     def _assert_latest_review_pass(self, conn, task_id: str) -> None:
         row = conn.execute(

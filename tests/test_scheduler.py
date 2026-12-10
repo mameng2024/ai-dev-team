@@ -287,8 +287,13 @@ def test_obsolete_task_with_contract_is_completed(repo, tmp_path):
     assert repo.status_of("x").value == "COMPLETED"
     assert repo.latest_execution("x")["status"] == "SUCCEEDED"
     checked = repo.latest_artifact("x", "CONTRACT_REPORT")
-    assert checked["metadata"]["passed"] is True
+    # Honest evidence: the obsolete check never verified the whole contract, so the
+    # report says "partial" instead of posing as a full pass. The completion guard
+    # accepts it by name (source + partial), not by a fabricated "passed": true.
+    assert checked["metadata"]["passed"] is False
+    assert checked["metadata"]["partial"] is True
     assert checked["metadata"]["source"] == "obsolete"
+    assert checked["metadata"]["skipped"]
     assert repo.get_task("y")["status"] == "TESTING"      # dependents were unlocked
 
 

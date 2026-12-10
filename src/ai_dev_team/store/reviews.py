@@ -108,17 +108,22 @@ class ReviewStore:
                    exit_code=0 WHERE id=?""", (claim.execution_id,))
             conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
             if claim.task.contract_refs:
-                # Completing a contract task requires a passing CONTRACT_REPORT. The
-                # obsolete check already found every required symbol in the worktree,
-                # so record that evidence; without it the guard raises, the transaction
-                # rolls back and the task is re-claimed forever.
+                # Completing a contract task requires a CONTRACT_REPORT, but the obsolete
+                # check only proved that the required symbols exist: it never ran path,
+                # command or unchanged-function checks. Record exactly that — a partial
+                # report — instead of a full pass the pipeline never earned. The guard
+                # in _assert_contract_passed accepts it by name (source + partial), so
+                # the exemption is visible here and in the UI.
                 conn.execute(
                     """INSERT INTO artifacts(id,task_id,artifact_type,metadata_json)
                        VALUES(?,?,?,?)""",
                     (str(uuid.uuid4()), claim.task.id, "CONTRACT_REPORT",
                      json.dumps({
-                         "passed": True,
+                         # Not a pass: the contract was never verified end to end.
+                         "passed": False,
                          "source": "obsolete",
+                         "partial": True,
+                         "skipped": ["path", "command", "unchanged-functions"],
                          "reason": reason,
                          "checks": [
                              {"name": f"symbol:{name}", "kind": "symbol",
@@ -496,6 +501,52 @@ class ReviewStore:
             item = dict(row)
             item["metadata"] = json.loads(item.pop("metadata_json") or "{}")
             return item
+
+    def test_reports(self, task_ids: list[str]) -> list[dict]:
+        """Every stored TEST_REPORT for these tasks, oldest first.
+
+        ``seq`` is the insertion order: acceptance needs it to tell which run is the
+        newest, because artifact timestamps only have second resolution.
+        """
+        ids = [i for i in dict.fromkeys(task_ids or []) if i]
+        if not ids:
+            return []
+        q = ",".join("?" * len(ids))
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                f"""SELECT rowid AS seq, task_id, commit_sha, metadata_json FROM artifacts
+                    WHERE artifact_type='TEST_REPORT' AND task_id IN ({q})
+                    ORDER BY rowid""", ids).fetchall()
+        out = []
+        for r in rows:
+            try:
+                metadata = json.loads(r["metadata_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            out.append({"seq": r["seq"], "task_id": r["task_id"],
+                        "commit_sha": r["commit_sha"], "metadata": metadata})
+        return out
+
+    def passing_regressions(self, commit_shas: list[str]) -> set[str]:
+        """Which of these merge commits have a passing REGRESSION_REPORT recorded."""
+        ids = [s for s in dict.fromkeys(commit_shas or []) if s]
+        if not ids:
+            return set()
+        q = ",".join("?" * len(ids))
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                f"""SELECT commit_sha, metadata_json FROM artifacts
+                    WHERE artifact_type='REGRESSION_REPORT' AND commit_sha IN ({q})""",
+                ids).fetchall()
+        passed: set[str] = set()
+        for r in rows:
+            try:
+                metadata = json.loads(r["metadata_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if metadata.get("passed") is True:
+                passed.add(r["commit_sha"])
+        return passed
 
     def set_worktree(self, task_id: str, path: str, branch: str) -> None:
         with self.db.transaction() as conn:

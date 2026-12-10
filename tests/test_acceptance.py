@@ -562,3 +562,78 @@ def test_maybe_start_acceptance_fires_after_reverify(proj, tmp_path):
     jobs2 = _FakeJobs()
     assert _maybe_start_acceptance(jobs2, _AcceptanceJob(), db) is False
     assert jobs2.started == []
+
+
+def test_a_newer_failing_full_run_is_not_masked_by_an_older_pass(proj):
+    """Order in the plan must not decide which test evidence wins: newest does."""
+    from ai_dev_team.acceptance import covering_report, full_suite_evidence
+
+    repo, wt, _ = proj
+    _save(repo, [PASS])
+    wt.ensure_integration()
+    head = _store_full_suite(repo)                      # older run, passed
+    _store_full_suite(repo, passed=False)               # newer run at the same HEAD
+    assert covering_report(repo, "p1", wt) is None
+    report, reason = full_suite_evidence(repo, wt, repo.latest_plan("p1"), head)
+    assert report is None and "failed" in reason
+
+
+def test_merges_after_the_full_run_need_their_own_regression(proj):
+    """A full suite that predates a merge cannot vouch for the code that merge added."""
+    from ai_dev_team.acceptance import full_suite_evidence
+    from ai_dev_team.tester import TestReport
+
+    repo, wt, _ = proj
+    _save(repo, [PASS])
+    integ = wt.ensure_integration()
+    base = sh(integ, "rev-parse", "HEAD")
+    _store_full_suite(repo, commit_sha=base)
+    # something merges after the run; the merge queue records a scoped regression
+    sh(integ, "checkout", "-q", "-b", "topic")
+    (integ / "extra.txt").write_text("x")
+    sh(integ, "add", ".")
+    sh(integ, "commit", "-qm", "topic work")
+    sh(integ, "checkout", "-q", wt.integration_branch)
+    sh(integ, "merge", "--no-ff", "-m", "merge topic", "topic")
+    head = sh(integ, "rev-parse", "HEAD")
+    report, reason = full_suite_evidence(repo, wt, repo.latest_plan("p1"), head)
+    assert report is None and "regression" in reason
+    repo.add_artifact("p1:T1", "REGRESSION_REPORT",
+                      TestReport(passed=True, scope="targeted", commit_sha=head).model_dump(),
+                      commit_sha=head)
+    report, reason = full_suite_evidence(repo, wt, repo.latest_plan("p1"), head)
+    assert report is not None and reason == ""
+
+
+def test_a_new_manager_check_retires_a_decision_from_the_same_second(proj):
+    """Second-resolution timestamps must not let an old APPROVED survive a new check."""
+    repo, wt, _ = proj
+    _save(repo, [PASS])
+    wt.ensure_integration()
+    _complete_without_report(repo)
+    from ai_dev_team.acceptance import integration_sha
+
+    plan_id = repo.latest_plan("p1")["id"]
+    sha = integration_sha(wt)
+    repo.add_acceptance("p1", plan_id, "MANAGER", "READY_FOR_HUMAN", {},
+                        integration_sha=sha)
+    repo.add_acceptance("p1", plan_id, "HUMAN", "APPROVED", {"note": "ok"})
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE acceptances SET created_at='2024-01-01 00:00:00'")
+    repo.add_acceptance("p1", plan_id, "MANAGER", "GAPS", {"summary": "still missing"},
+                        integration_sha=sha)
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE acceptances SET created_at='2024-01-01 00:00:00'")
+    st = state(repo, "p1", wt)
+    assert st["status"] == "GAPS", "the stale APPROVED decision must not outlive the check"
+    assert st["human"] is None
+
+
+def test_acceptance_names_an_unreadable_saved_plan(proj):
+    repo, wt, _ = proj
+    _save(repo, [PASS])
+    _complete(repo)
+    with repo.db.transaction() as conn:
+        conn.execute("UPDATE plans SET plan_json='[]'")
+    with pytest.raises(AcceptanceError, match="无法解析"):
+        ManagerAcceptance(FakeLLM(), repo, wt).run("p1")

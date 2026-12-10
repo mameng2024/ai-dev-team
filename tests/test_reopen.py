@@ -84,6 +84,19 @@ def test_reopen_waits_for_open_dependencies(repo):
     assert claim is not None and claim.task.id == "p1:T1"
 
 
-def test_completed_has_exactly_one_outgoing_transition():
+def test_reopen_waits_for_a_reopened_dependency_instead_of_raising(repo):
+    """COMPLETED -> PENDING is the reopened-but-blocked state, not an illegal move."""
+    repo.create_task(_spec("p1:T1"))
+    repo.create_task(_spec("p1:T2", deps=["p1:T1"]))
+    for tid in ("p1:T1", "p1:T2"):
+        repo.transition(tid, S.READY)
+        repo.transition(tid, S.ASSIGNED)
+        repo.transition(tid, S.RUNNING)
+        repo.transition(tid, S.COMPLETED)
+    repo.reopen_task("p1:T1", reason="no code")
+    assert repo.reopen_task("p1:T2", reason="rebuilt on the reopened dependency") == S.PENDING
+
+
+def test_completed_leaves_only_through_reopen():
     from ai_dev_team.repository import ALLOWED
-    assert ALLOWED[S.COMPLETED] == {S.READY}
+    assert ALLOWED[S.COMPLETED] == {S.READY, S.PENDING}

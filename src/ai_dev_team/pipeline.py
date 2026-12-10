@@ -73,6 +73,7 @@ class ReviewPipeline:
         try:
             validate_tester_input(self.repo.task_spec(task_id), ws)
         except HandoffError as exc:
+            self._set_attempt(task_id, "FAILED", "handoff")
             return self.repo.fail_tests(task_id, [str(exc)], source="handoff",
                                         reason="developer->tester input incomplete")
         pre = self._pretest(task_id, ws)
@@ -118,6 +119,7 @@ class ReviewPipeline:
         diff = collect_diff(ws, self._base(task_id))
         markers = diff.conflict_markers
         if markers:
+            self._set_attempt(task_id, "FAILED", "conflict_markers")
             return self.repo.fail_tests(task_id, [
                 "Unresolved merge conflict markers remain in: " + ", ".join(markers)],
                 source="合并冲突", reason="conflict markers left")
@@ -125,6 +127,7 @@ class ReviewPipeline:
         # is the passing test report, so an empty diff is expected, not a
         # failure. Only implementation tasks are rejected for "no code changes".
         if diff.empty and not is_verification_task(self.repo.task_spec(task_id)):
+            self._set_attempt(task_id, "FAILED", "empty_diff")
             return self.repo.fail_tests(task_id, [
                 ("No code changes were found in the workspace; implement the task."
                  "（没有任何代码改动才被打回。常见原因：模型被限流/报错后会话直接结束，"
