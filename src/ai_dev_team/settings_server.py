@@ -747,11 +747,12 @@ def make_handler(config_path: Path, token: str, db_path: Path | None = None,
                     worktrees = WorktreeManager(_P(project["repo_path"]), pid,
                                                 project.get("default_branch") or "main")
                     try:
-                        repo.create_tasks(kept)
+                        # One transaction: a rejected save (running execution or live
+                        # model call) must not leave PENDING tasks no plan owns.
                         repo.save_plan(pid, draft["request"], draft["plan"],
                                        [s.id for s in kept],
                                        contract=draft["contract"] or None,
-                                       worktrees=worktrees)
+                                       worktrees=worktrees, specs=kept)
                         promoted = repo.promote_ready(pid)
                     except Exception as exc:  # noqa: BLE001 - surface the reason
                         return self._send(400, {"error": str(exc)})

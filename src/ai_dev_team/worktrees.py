@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Self
 
-from .gitdiff import is_junk
+from .gitdiff import is_junk, is_secret_path
 from .secrets import home_dir
 
 PROTECTED = {"main", "master", "develop", "trunk"}
@@ -302,7 +302,10 @@ class WorktreeManager:
                     paths.append(raw[i + 1])
                     i += 1
             i += 1
-        keep = [p for p in paths if not is_junk(p)]
+        # is_junk already covers secret paths; naming it here keeps the commit rule
+        # explicit: a `.env` the Developer generated is never staged, whatever
+        # .gitignore says.
+        keep = [p for p in paths if not is_junk(p) and not is_secret_path(p)]
         if keep:
             git(path, "add", "-A", "--", *keep)
         merging = (Path(git(path, "rev-parse", "--git-dir").stdout.strip()) / "MERGE_HEAD")

@@ -56,6 +56,28 @@ def test_first_attempt_records_full_base_and_unique_worktree(repo, tmp_path):
     assert a1.status == "CREATED"
 
 
+def test_a_generated_env_file_is_never_committed(repo, tmp_path):
+    """A `.env` the Developer writes must not enter the attempt branch.
+
+    collect_diff hides untracked junk, but the commit path stages the whole worktree
+    (`git add -A`): without the secret filter the credentials land in the branch that
+    is later merged into integration.
+    """
+    origin, _c1, _c2 = git_repo(tmp_path)
+    repo.create_task(TaskSpec(id="b", project_id="p1", title="b", description="x",
+                              acceptance_criteria=["ok"]))
+    wt, attempts = managers(repo, origin)
+    a1 = attempts.open("b")
+    work = a1.worktree_path
+    (work / ".env").write_text("API_KEY=sk-live-secret\n")
+    (work / "calc_demo.py").write_text("def add(a, b):\n    return a + b\n")
+    wt.commit_workspace(work, "task b")
+    tracked = git(work, "ls-tree", "-r", "--name-only", "HEAD").stdout.split()
+    assert "calc_demo.py" in tracked
+    assert ".env" not in tracked
+    assert ".env" in git(work, "status", "--porcelain", "-uall").stdout
+
+
 def test_retry_gets_new_worktree_branch_and_preserves_old_files(repo, tmp_path):
     origin, _c1, _c2 = git_repo(tmp_path)
     repo.create_task(TaskSpec(id="b", project_id="p1", title="b", description="x",

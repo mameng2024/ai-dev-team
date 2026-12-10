@@ -250,7 +250,7 @@ def test_completion_guard_requires_passing_contract_report(repo):
     repo.add_artifact("p1:T1", "CONTRACT_REPORT", {"passed": True})
     with repo.db.transaction() as conn:
         assert repo._transition(conn, "p1:T1", S.COMPLETED,
-                                expected=S.MERGED) == S.MERGED
+                                expected=S.MERGED) == S.COMPLETED
 
 
 def test_completion_guard_accepts_the_obsolete_partial_report(repo):
@@ -266,7 +266,7 @@ def test_completion_guard_accepts_the_obsolete_partial_report(repo):
         "skipped": ["path", "command"], "checks": []})
     with repo.db.transaction() as conn:
         assert repo._transition(conn, "p1:T1", S.COMPLETED,
-                                expected=S.MERGED) == S.MERGED
+                                expected=S.MERGED) == S.COMPLETED
 
 
 def test_dashboard_exposes_contract_and_report(repo):
@@ -288,7 +288,7 @@ def test_non_contract_task_with_owned_files_can_complete(repo):
     with repo.db.transaction() as conn:
         conn.execute("UPDATE tasks SET status='MERGED' WHERE id='p1:T1'")
         assert repo._transition(conn, "p1:T1", S.COMPLETED,
-                                expected=S.MERGED) == S.MERGED
+                                expected=S.MERGED) == S.COMPLETED
 
 def test_full_width_parens_and_chinese_neighbours_bind_symbols():
     from ai_dev_team.contract import extract_contract

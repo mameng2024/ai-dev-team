@@ -100,7 +100,8 @@ def validate_tester_input(task, workspace) -> None:
 
 
 def validate_review_evidence(task_id, diff, report, contract, contract_report,
-                             *, allow_empty_diff: bool = False) -> None:
+                             *, allow_empty_diff: bool = False,
+                             contract_refs: list[str] | None = None) -> None:
     """tester -> reviewer: the diff, a test report that actually ran commands,
     and (when the task has a contract) the contract report.
 
@@ -112,6 +113,10 @@ def validate_review_evidence(task_id, diff, report, contract, contract_report,
     ``allow_empty_diff`` (v10.45, T110): a verification task carries no diff
     by design — its evidence is the passing test report, so an empty diff is
     not a missing handoff item for it.
+
+    ``contract_refs`` (v10.49): the task's declared artifacts. When they are
+    non-empty the contract is required; only a task that declares none may be
+    reviewed without one.
     """
     missing = []
     if not allow_empty_diff and (diff is None or (not diff.files and not (diff.patch or "").strip())):
@@ -125,6 +130,13 @@ def validate_review_evidence(task_id, diff, report, contract, contract_report,
             missing.append("contract report (the task has a contract but no contract check ran)")
         elif "checks" not in contract_report:
             missing.append("contract report checks (the contract report has no checks list)")
+    elif contract_refs:
+        # The task declares explicit artifacts, so a missing contract is a lost
+        # handoff item — not a legacy project without one. Without this the review
+        # proceeds and only the completion guard (MERGE_QUEUED) refuses the verdict,
+        # after the Reviewer model has already been paid for.
+        missing.append("requirement contract (the task declares contract_refs but no "
+                       "contract was resolved)")
     if missing:
         raise HandoffError("tester->reviewer", task_id, missing)
 

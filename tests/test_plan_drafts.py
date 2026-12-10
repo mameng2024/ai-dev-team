@@ -3,9 +3,12 @@ import json
 import shutil
 import subprocess
 import threading
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+
+import pytest
 
 from ai_dev_team.domain import TaskSpec
 from ai_dev_team.settings_server import make_handler
@@ -41,6 +44,39 @@ def test_draft_does_not_create_tasks(repo):
     repo.save_plan_draft("p1", "req", {"summary": ""},
                          [_spec("p1:t1", "一").model_dump()])
     assert repo.list_tasks("p1") == []
+
+
+def test_a_refused_approval_leaves_no_orphan_tasks(tmp_path, repo):
+    """Approving is all-or-nothing: a plan save refused mid-run must not create tasks.
+
+    Regression: the route called create_tasks() and then save_plan(); save_plan
+    refuses while an execution is ACTIVE, but the task insert had already committed.
+    Those PENDING rows belong to no plan, so promote_ready never sees them and the
+    UI shows entries that can never run.
+    """
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    repo.create_task(TaskSpec(id="p1:busy", project_id="p1", title="busy",
+                              description="d", acceptance_criteria=["ok"]))
+    repo.promote_ready("p1")
+    repo.mark_running(repo.claim_next("developer-a", "m", 60))     # ACTIVE execution
+    repo.save_plan_draft("p1", "需求原文", {"summary": "总览"},
+                         [_spec("p1:t1", "一").model_dump()])
+    cfg = tmp_path / "agents.yaml"
+    shutil.copy(ROOT / "tests" / "fixtures" / "agents.yaml", cfg)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, "tk", repo.db.path))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        req = urllib.request.Request(
+            base + "/api/plan/approve", method="POST", headers={"X-Token": "tk"},
+            data=json.dumps({"project": "p1"}).encode())
+        with pytest.raises(urllib.error.HTTPError) as err:
+            OPENER.open(req, timeout=5)
+        assert err.value.code == 400
+        assert {t["id"] for t in repo.list_tasks("p1")} == {"p1:busy"}
+        assert repo.plan_draft("p1") is not None      # the draft survives for a retry
+    finally:
+        srv.shutdown()
 
 
 def test_draft_endpoints_and_approve(tmp_path, repo):

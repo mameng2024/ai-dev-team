@@ -265,9 +265,13 @@ class DurableScheduler:
                 else:
                     workspace = self.workspace_fn(claim)
                 # Never block a rework: the worktree may already contain the symbols
-                # from an earlier attempt, but the task still has fixes to make.
-                obsolete = (obsolete_reason(claim.task, workspace)
-                            if claim.attempt == 1 else None)
+                # from an earlier attempt, but the task still has fixes to make. "First
+                # attempt" must mean "this task has never actually run": attempt_no counts
+                # rows that were merely opened (a carried-forward worktree), while the
+                # executions table is exactly the runs — claim.attempt is retry_count + 1
+                # and every user retry/reopen resets retry_count, so it cannot be used.
+                first_attempt = self.repo.executions_started(claim.task.id) == 1
+                obsolete = obsolete_reason(claim.task, workspace) if first_attempt else None
                 if obsolete:
                     log.info("%s: task is already done: %s", claim.task.id, obsolete)
                     source = self._unmerged_source(claim.task.id)
@@ -434,6 +438,13 @@ class DurableScheduler:
         """
         if self.on_merge_queued is None:
             return TaskStatus.MERGE_QUEUED
+        if source is not None:
+            # Persist the choice: a crash between here and the merge must not make the
+            # restart pick "the latest attempt" instead (v10.49).
+            path, branch, attempt = source
+            self.repo.add_artifact(task_id, "MERGE_SOURCE", {
+                "worktree": str(path), "branch": branch,
+                "attempt_id": getattr(attempt, "id", None)})
         try:
             return await self.on_merge_queued(task_id, source)
         except Exception:  # a failed merge must not lose the task
@@ -464,7 +475,9 @@ class DurableScheduler:
         normal TESTING pipeline instead of failing silently.
         """
         eligible, _why = fast_lane_eligible(claim.task)
-        if not eligible or claim.attempt != 1:
+        # Same rule as the obsolete check: only the attempt's own ordinal says
+        # "first try" (a manual retry must not re-earn the fast lane).
+        if not eligible or attempt is None or attempt.attempt_no != 1:
             return TaskStatus.TESTING
         try:
             contract = self._contract_for(claim.task)

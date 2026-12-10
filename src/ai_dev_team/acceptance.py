@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 from typing import Literal
 
@@ -61,8 +62,9 @@ _FULL_DIFF_LIMIT = 12000
 ALLOWED_PROGRAMS = {
     "python", "pytest", "uv", "npx", "npm", "pnpm", "yarn", "bun", "node", "git", "go",
     "cargo", "swift", "xcodebuild", "make", "just", "ruff", "mypy", "tsc", "eslint",
-    "playwright", "vitest", "jest", "cat", "grep", "head", "tail", "wc", "ls", "find",
-    "jq", "ruby", "bundle", "dotnet", "mvn", "gradle", "gradlew", "php", "composer",
+    "playwright", "vitest", "jest", "rspec", "rake", "rubocop", "cat", "grep", "head",
+    "tail", "wc", "ls", "find", "jq", "ruby", "bundle", "dotnet", "mvn", "gradle",
+    "gradlew", "php", "composer",
 }
 ALLOWED_GIT = {"status", "diff", "log", "show", "rev-parse", "ls-files", "grep", "blame",
                "describe", "cat-file", "merge-base"}
@@ -73,7 +75,20 @@ PACKAGE_TEST_COMMANDS = {"test", "run"}
 INLINE_CODE_FLAGS = {
     "python": {"-c"}, "node": {"-e", "--eval", "-p", "--print"}, "deno": {"eval"},
     "bun": {"-e", "--eval", "-p", "--print"}, "ruby": {"-e"}, "perl": {"-e", "-E"},
+    "php": {"-r", "-R"}, "uv": {"-c"},
 }
+# Task-runner targets are the only thing a model may choose: `make deploy` or
+# `make -f evil.mk` would run arbitrary recipes, so a plain "test/build/lint" name is
+# the gate. `just`/`rake` follow the same rule.
+VERIFY_TARGET = re.compile(
+    r"(?i)^(?:test|tests|check|lint|build|e2e|unit|integration|type-?check|verify|"
+    r"coverage)(?:[-:][\w.-]*)?$")
+MAVEN_GOALS = {"test", "verify", "check", "compile", "build", "package", "validate",
+               "clean"}
+DOTNET_SUBCOMMANDS = {"test", "build", "list", "restore"}
+COMPOSER_SUBCOMMANDS = {"test", "check", "lint", "analyse", "analyze", "phpunit",
+                        "validate"}
+BUNDLE_EXECUTABLES = {"rspec", "rake", "rubocop", "cucumber", "pytest"}
 FIND_MUTATORS = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
 SECRET_ARG = re.compile(r"\.env\b|\.ssh\b|id_rsa|Keychain|secrets\.env", re.IGNORECASE)
 
@@ -160,8 +175,57 @@ def unsafe_command(cmd: list[str], root: Path | None = None) -> str | None:
             return f"`{prog} {sub}` may only run test/run scripts"
     elif prog == "uv":
         sub = args[0] if args else ""
-        if sub not in {"run", "pip", "sync", "build"}:
+        if sub == "run":
+            # `uv run` is a launcher: judge the program it launches, with the same
+            # allowlist and argument schema. Options before the program are refused
+            # (`--with pkg` would otherwise hide the real program behind its value).
+            inner = args[1:]
+            if inner and inner[0] == "--":
+                inner = inner[1:]
+            if not inner or inner[0].startswith("-"):
+                return ("`uv run` must name the program directly; uv options are not "
+                        "allowed in an acceptance check")
+            return unsafe_command(inner, root=root)
+        if sub == "pip":
+            action = next((a for a in args[1:] if not a.startswith("-")), "")
+            if action not in {"list", "show", "freeze", "check"}:
+                return "uv pip may only inspect the environment (list/show/freeze/check)"
+        elif sub not in {"sync", "build"}:
             return f"`uv {sub}` is not an allowed acceptance command"
+    elif prog in {"make", "just", "rake"}:
+        targets = [a for a in args if not a.startswith("-")]
+        if not targets:
+            return f"`{prog}` needs an explicit test/build target"
+        bad = [t for t in targets if not VERIFY_TARGET.match(t)]
+        if bad:
+            return (f"`{prog} {bad[0]}` is not a known test/build target; name the "
+                    "underlying program instead if you need something else")
+    elif prog in {"mvn", "gradle", "gradlew"}:
+        goals = [a for a in args if not a.startswith("-")]
+        if not goals:
+            return f"`{prog}` needs an explicit test/build goal"
+        bad = [g for g in goals if g.lower() not in MAVEN_GOALS]
+        if bad:
+            return f"`{prog} {bad[0]}` is not an allowed test/build goal"
+    elif prog == "dotnet":
+        sub = args[0] if args else ""
+        if sub not in DOTNET_SUBCOMMANDS:
+            return f"`dotnet {sub}` may only test/build/list/restore"
+    elif prog == "composer":
+        sub = args[0] if args else ""
+        if sub not in COMPOSER_SUBCOMMANDS:
+            return f"`composer {sub}` may only run a test/check script"
+    elif prog == "php":
+        if args[:2] != ["artisan", "test"] and args[:1] != ["-l"]:
+            return "php may only lint (`-l file`) or run `artisan test`"
+    elif prog == "bundle":
+        if args[:1] != ["exec"] or len(args) < 2:
+            return ("bundle may only `exec` a test binary ("
+                    + ", ".join(sorted(BUNDLE_EXECUTABLES)) + ")")
+        if args[1] not in BUNDLE_EXECUTABLES:
+            return (f"`bundle exec {args[1]}` is not a test binary ("
+                    + ", ".join(sorted(BUNDLE_EXECUTABLES)) + ")")
+        return unsafe_command(args[1:], root=root)
     elif prog == "cargo":
         sub = args[0] if args else ""
         if sub not in {"test", "check", "clippy", "build", "fmt"}:
@@ -377,6 +441,18 @@ def _reviewer_evidence_gap(reviewer_all_pass: bool | None,
     return "; ".join(gaps)
 
 
+def _criterion_key(text: str) -> str:
+    """Identity of one acceptance criterion, for matching the model's vote.
+
+    Case, whitespace and punctuation are formatting noise the model varies between
+    runs; the words are what identifies the criterion. Position is never identity: a
+    reordered or shortened list would otherwise bind a vote to an unrelated
+    requirement and silently rewrite the acceptance verdict.
+    """
+    folded = unicodedata.normalize("NFKC", text or "").casefold()
+    return "".join(ch for ch in folded if ch.isalnum())
+
+
 def apply_guardrails(plan: ProjectPlan, judgement: ManagerJudgement | None,
                      outcomes: list[CheckOutcome], *,
                      reviewer_all_pass: bool | None = None,
@@ -398,11 +474,16 @@ def apply_guardrails(plan: ProjectPlan, judgement: ManagerJudgement | None,
     Callers that pass no evidence keep the old behaviour (every manual
     criterion needs a human).
     """
-    by_text = {j.criterion.strip(): j for j in (judgement.criteria if judgement else [])}
-    ordered = judgement.criteria if judgement else []
+    votes: dict[str, CriterionJudgement] = {}
+    for vote in (judgement.criteria if judgement else []):
+        key = _criterion_key(vote.criterion)
+        if key:
+            votes.setdefault(key, vote)
     results: list[CriterionResult] = []
-    for i, chk in enumerate(plan.checks()):
-        j = by_text.get(chk.criterion.strip()) or (ordered[i] if i < len(ordered) else None)
+    for chk in plan.checks():
+        # No positional fallback: an uncovered criterion is reported as such and goes
+        # to the person, never decided by whatever vote happened to sit at index i.
+        j = votes.get(_criterion_key(chk.criterion))
         if chk.kind == "command":
             o = next((x for x in outcomes if x.criterion == chk.criterion), None)
             if o is None or o.refused:

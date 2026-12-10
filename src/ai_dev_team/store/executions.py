@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 import uuid
@@ -12,6 +13,7 @@ from ..domain import Claim, TaskSpec, TaskStatus
 from .errors import TransitionError
 
 S = TaskStatus
+log = logging.getLogger(__name__)
 
 
 class ExecutionStore:
@@ -469,6 +471,17 @@ class ExecutionStore:
                              (model, task_id))
             return target.value
 
+    def executions_started(self, task_id: str) -> int:
+        """How many executions this task has ever had.
+
+        The durable "has it run before?" answer: ``retry_count`` is reset by
+        retry_blocked/retry_task/resolve_dispute(reject), so it cannot be used to tell
+        a first attempt from a retry, while execution rows are never deleted.
+        """
+        with self.db.connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM executions WHERE task_id=?",
+                                (task_id,)).fetchone()[0]
+
     def recover_expired_leases(self, now: float | None = None,
                                project_id: str | None = None) -> list[str]:
         """Return tasks whose worker vanished (crash / restart / stop) to READY.
@@ -508,17 +521,48 @@ class ExecutionStore:
             return self._recover_rows(conn, rows, f"worker process {pid} stopped")
 
     def _recover_rows(self, conn, rows, reason: str) -> list[str]:
+        """Hand stale rows back to the queue, one row at a time.
+
+        Per-row try/except: a single unrecoverable row (say its dependency was reopened
+        while it ran) must not roll back the whole sweep, or no genuinely crashed lease
+        ever comes back. And the caller may be a ``finally`` (cli.run on stop), where a
+        raised exception would replace the run's real result.
+        """
         recovered: list[str] = []
         for r in rows:
-            conn.execute(
-                """UPDATE executions SET status='ABANDONED', finished_at=datetime('now')
-                   WHERE task_id=? AND status='ACTIVE'""", (r["id"],))
-            if r["lease_owner"]:
-                conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (r["lease_owner"],))
-            self._transition(
-                conn, r["id"], S.READY, reason=f"{reason} ({r['lease_owner']})",
-                extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
-                          "assigned_worker=NULL",
-            )
-            recovered.append(r["id"])
+            try:
+                conn.execute(
+                    """UPDATE executions SET status='ABANDONED',
+                       finished_at=datetime('now')
+                       WHERE task_id=? AND status='ACTIVE'""", (r["id"],))
+                # The attempt row is a separate table: leaving it RUNNING keeps the
+                # crashed attempt in the history forever (retention only prunes tasks
+                # whose attempts are all finished) and makes merger._workspace_ref pick
+                # the half-done worktree as the task's current source.
+                conn.execute(
+                    """UPDATE task_attempts SET status='ABANDONED',
+                       finished_at=COALESCE(finished_at, datetime('now'))
+                       WHERE task_id=? AND status IN ('CREATED','RUNNING','TESTING','REVIEWING')""",
+                    (r["id"],))
+                if r["lease_owner"]:
+                    conn.execute("UPDATE agents SET status='IDLE' WHERE id=?",
+                                 (r["lease_owner"],))
+                # READY would fail the dependency assertion when a dependency was
+                # reopened after this task started; PENDING parks it until
+                # promote_ready sees the dependency complete again.
+                deps_open = conn.execute(
+                    """SELECT 1 FROM task_dependencies d
+                       JOIN tasks dt ON dt.id=d.depends_on_task_id
+                       WHERE d.task_id=? AND d.dependency_type <> 'optional'
+                         AND dt.status <> 'COMPLETED' LIMIT 1""", (r["id"],)).fetchone()
+                self._transition(
+                    conn, r["id"], S.PENDING if deps_open else S.READY,
+                    reason=f"{reason} ({r['lease_owner']})",
+                    extra_sql=", lease_owner=NULL, lease_expires_at=NULL, lease_pid=NULL, "
+                              "assigned_worker=NULL",
+                )
+                recovered.append(r["id"])
+            except Exception:
+                log.exception("%s: lease recovery failed; the next sweep retries it",
+                              r["id"])
         return recovered

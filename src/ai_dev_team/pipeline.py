@@ -16,7 +16,7 @@ from .contract_verifier import is_verification_task
 from .domain import TaskStatus
 from .failures import FailureType, classify_test_output
 from .gates import git_state
-from .gitdiff import collect_diff
+from .gitdiff import collect_diff, is_secret_path
 from .handoff import (
     HandoffError,
     validate_merge_input,
@@ -24,7 +24,7 @@ from .handoff import (
     validate_tester_input,
 )
 from .pretest import PreTestReport, PreTestValidator
-from .repository import TaskRepository
+from .repository import TaskRepository, TransitionError
 from .reviewer import Reviewer, build_input, lint_attempt
 from .tester import Tester, TestReport, _workspace_stamp
 
@@ -146,6 +146,25 @@ class ReviewPipeline:
             self.attempt_manager.finish(attempt, status=status,
                                         failure_type=failure_type)
 
+    def _fail_review(self, task_id: str, problems: list[str], *,
+                     source: str = "Reviewer · 契约检查",
+                     failure_type: str = "review_preflight") -> TaskStatus:
+        """Close the attempt, then hand the task back as REWORK/BLOCKED.
+
+        ``fail_review`` only writes the task transition; the attempt row lives in
+        another table and was set to REVIEWING on entry. Without this, every
+        preflight rejection (Git state, contract, lint, handoff) leaves the attempt
+        in REVIEWING forever: retention never prunes that task, and the merger's
+        newest-first scan treats the abandoned attempt as a merge candidate.
+        """
+        self._set_attempt(task_id, "FAILED", failure_type)
+        return self.repo.fail_review(task_id, problems, source=source)
+
+    def _fail_review_error(self, task_id: str, message: str) -> TaskStatus:
+        """Same closure rule for the "review could not run" exits (BLOCKED)."""
+        self._set_attempt(task_id, "FAILED", "review_error")
+        return self.repo.fail_review_error(task_id, message)
+
     def _pretest(self, task_id: str, workspace: Path) -> PreTestReport | None:
         """Baseline/import/symbol checks before the test command. Best effort only:
         a missing Git repository in a unit test must not crash the pipeline."""
@@ -167,9 +186,16 @@ class ReviewPipeline:
             return self.pretest.validate(
                 Path(workspace), task, baseline,
                 expected_branch=attempt.branch_name if attempt else None)
-        except Exception as exc:  # noqa: BLE001 - validation must never block on its own bug
-            log.warning("%s: pre-test validator error: %s", task_id, exc)
+        except (OSError, ValueError, KeyError) as exc:
+            # Environment/state trouble (no git repo in a unit test, a vanished
+            # worktree): the pre-test is best effort and the test gate still runs.
+            log.warning("%s: pre-test validation skipped: %s", task_id, exc)
             return None
+        except Exception:
+            # A bug in the validator must not silently switch this gate off: log the
+            # traceback and let the caller's failure path record a real failure.
+            log.exception("%s: pre-test validator crashed", task_id)
+            raise
 
     @staticmethod
     def _test_tail(report) -> str:
@@ -188,6 +214,16 @@ class ReviewPipeline:
         if lint.fixed_files:
             diff = None
         diff = diff or collect_diff(ws, self._base(task_id))
+        # Deterministic guard before any model sees the diff: key material must never
+        # reach a reviewer/manager prompt or the attempt branch. collect_diff already
+        # drops untracked secrets; this catches ones already tracked or staged.
+        leaked = sorted(f.path for f in diff.files if is_secret_path(f.path))
+        if leaked:
+            return self._fail_review(task_id, [
+                ("敏感文件不能进入审核或提交：" + "、".join(leaked) +
+                 "。请删除这些文件、把它们加入 .gitignore，需要的配置改用环境变量"
+                 "或 .env.example 之类的示例文件。")],
+                source="敏感文件", failure_type="secret_in_diff")
         task = self.repo.task_spec(task_id)
         attempt = (self.attempt_manager.latest(task_id)
                    if self.attempt_manager is not None else None)
@@ -200,8 +236,8 @@ class ReviewPipeline:
             self.repo.add_artifact(task_id, "GIT_PREFLIGHT", git_check)
             if not git_check["passed"]:
                 log.info("%s: reviewer Git preflight failed -> rework", task_id)
-                return self.repo.fail_review(task_id, git_check["problems"],
-                                             source="Reviewer · Git 状态")
+                return self._fail_review(task_id, git_check["problems"],
+                                         source="Reviewer · Git 状态")
         contract_data = self.repo.contract_for_task(task_id)
         contract = RequirementContract.model_validate(contract_data) if contract_data else None
         contract_report = None
@@ -212,7 +248,7 @@ class ReviewPipeline:
             if not checked.passed:
                 self.repo.add_artifact(task_id, "CONTRACT_REPORT", checked.model_dump())
                 log.info("%s: reviewer contract preflight failed -> rework", task_id)
-                return self.repo.fail_review(task_id, checked.failures())
+                return self._fail_review(task_id, checked.failures())
             contract_report = checked.model_dump()
             # The contract's commands are not part of the deterministic
             # preflight (verify_task checks paths/symbols/scope only). Run
@@ -237,7 +273,7 @@ class ReviewPipeline:
             # _requeue_rework still escalates to BLOCKED — a lint error the
             # model cannot fix is a decision for a person, not a loop.
             log.info("%s: lint still failing after auto-fix -> rework", task_id)
-            return self.repo.fail_review(task_id, lint.failures(), source="ruff · Lint")
+            return self._fail_review(task_id, lint.failures(), source="ruff · Lint")
         # v10.39: validate the tester->reviewer handoff before the Reviewer
         # model is called — a missing diff, test report or contract report
         # escalates instead of producing a hallucinated demand downstream.
@@ -246,14 +282,15 @@ class ReviewPipeline:
             # passing test report is the evidence, so the handoff must not
             # demand changed files for it.
             validate_review_evidence(task_id, diff, report, contract, contract_report,
-                                     allow_empty_diff=is_verification_task(task))
+                                     allow_empty_diff=is_verification_task(task),
+                                     contract_refs=list(task.contract_refs or []))
         except HandoffError as exc:
             log.error("%s: reviewer input incomplete: %s", task_id, exc)
-            return self.repo.fail_review_error(task_id, str(exc))
+            return self._fail_review_error(task_id, str(exc))
         inp = build_input(task, self.repo.rework_notes(task_id), diff, report,
                           contract=contract, contract_report=contract_report,
                           workspace=ws, lint=lint.summary())
-        for attempt in range(1, self.review_attempts + 1):
+        for review_try in range(1, self.review_attempts + 1):
             live = self._start_live(task_id)
             try:
                 result, out = self.reviewer.review(
@@ -263,11 +300,11 @@ class ReviewPipeline:
                 break
             except Exception as exc:  # noqa: BLE001 - give up -> escalate, never park in REVIEWING
                 self._end_live(live, f"{type(exc).__name__}: {exc}")
-                log.error("%s: review failed (attempt %d/%d): %s", task_id, attempt,
+                log.error("%s: review failed (attempt %d/%d): %s", task_id, review_try,
                           self.review_attempts, exc)
                 self.repo.add_artifact(task_id, "REVIEW_ERROR",
-                                       {"error": str(exc)[:2000], "attempt": attempt})
-                if attempt == self.review_attempts or not _transient_text(str(exc)):
+                                       {"error": str(exc)[:2000], "attempt": review_try})
+                if review_try == self.review_attempts or not _transient_text(str(exc)):
                     # Giving up: escalate to BLOCKED with a decision question instead
                     # of parking silently in REVIEWING. Nothing re-triggers a REVIEWING
                     # task (the scheduler only fires on TESTING entry; resume_stuck
@@ -275,7 +312,7 @@ class ReviewPipeline:
                     # REVIEW_ERROR artifact, so a parked task waits forever with no
                     # feedback. BLOCKED surfaces under 需裁决; fix the Reviewer
                     # config, then retry blocked tasks.
-                    return self.repo.fail_review_error(task_id, str(exc))
+                    return self._fail_review_error(task_id, str(exc))
                 # Rate limits on shared free pools usually clear within a minute.
                 self.sleep(self.review_pause_s)
         self.repo.record_usage(out.model, out.input_tokens, out.output_tokens, "OK",
@@ -295,8 +332,18 @@ class ReviewPipeline:
             validate_merge_input(task_id, result)
         except HandoffError as exc:
             log.error("%s: merge input incomplete: %s", task_id, exc)
-            return self.repo.fail_review_error(task_id, str(exc))
-        status = self.repo.apply_review(result, execution["id"] if execution else None)
+            return self._fail_review_error(task_id, str(exc))
+        try:
+            status = self.repo.apply_review(result, execution["id"] if execution else None)
+        except TransitionError as exc:
+            # The verdict cannot be stored (a plan with contract_refs but no
+            # CONTRACT_REPORT leaves the completion guard unsatisfiable). Letting the
+            # exception escape rolls the review transaction back: the task stays
+            # REVIEWING, and every restart re-runs the Reviewer model only to fail the
+            # same way — the exact "parked in REVIEWING" loop this stage promises not
+            # to create.
+            log.error("%s: review verdict rejected by the state machine: %s", task_id, exc)
+            return self._fail_review_error(task_id, f"审核结论无法写入：{exc}")
         if result.verdict != "PASS":
             self._set_attempt(task_id, "FAILED", FailureType.REVIEWER_REJECTION.value)
         return status
@@ -406,6 +453,28 @@ def review_then_merge(pipeline: ReviewPipeline, merger) -> Callable:
     return on_testing
 
 
+def stored_merge_source(repo: TaskRepository, task_id: str, attempt_manager=None
+                        ) -> tuple[Path, str, object] | None:
+    """The worktree/branch a completion chose before a crash (``MERGE_SOURCE``).
+
+    Verification and obsolete completions merge a specific attempt — not necessarily
+    the latest one — so a restart must reuse that choice instead of ``_workspace_ref``.
+    Returns ``(path, branch, attempt)`` or None when nothing usable was stored.
+    """
+    artifact = repo.latest_artifact(task_id, "MERGE_SOURCE") or {}
+    meta = artifact.get("metadata") or {}
+    path, branch = meta.get("worktree"), meta.get("branch")
+    if not path or not branch or not Path(path).is_dir():
+        return None
+    attempt = None
+    if attempt_manager is not None and meta.get("attempt_id"):
+        try:
+            attempt = attempt_manager.get(meta["attempt_id"])
+        except KeyError:
+            attempt = None
+    return (Path(path), branch, attempt)
+
+
 def resume_stuck(repo: TaskRepository, project_id: str, pipeline: ReviewPipeline,
                  merger) -> dict[str, str]:
     """After a crash/restart: finish tasks left in TESTING, REVIEWING or MERGE_QUEUED
@@ -417,7 +486,10 @@ def resume_stuck(repo: TaskRepository, project_id: str, pipeline: ReviewPipeline
             if st in (TaskStatus.TESTING.value, TaskStatus.REVIEWING.value):
                 st = pipeline.process(t["id"]).value
             if st == TaskStatus.MERGE_QUEUED.value:
-                st = merger.process(t["id"]).value
+                st = merger.process(
+                    t["id"],
+                    stored_merge_source(repo, t["id"],
+                                        getattr(merger, "attempt_manager", None))).value
         except Exception:
             # One unrecoverable task must not strand the rest of the queue.
             log.exception("resume_stuck: could not resume %s; continuing",

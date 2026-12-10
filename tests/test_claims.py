@@ -92,6 +92,86 @@ def test_expired_lease_recovered_and_stale_worker_rejected(repo):
     assert c2.task.id == "t0" and c2.execution_id != c.execution_id
 
 
+def _open_attempt(repo, task_id="t0", status="RUNNING", attempt_id="a1", no=1):
+    with repo.db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO task_attempts(id,task_id,attempt_no,base_commit,base_branch,"
+            "base_integration_commit,status) VALUES(?,?,?,?,?,?,?)",
+            (attempt_id, task_id, no, "abc", "main", "abc", status))
+
+
+def test_lease_recovery_abandons_the_open_attempt(repo):
+    """A crashed run must not leave its attempt RUNNING forever.
+
+    Retention only prunes a task when every attempt is in a finished status, and the
+    merger reads the latest attempt as the task's current workspace — so a leaked
+    RUNNING row both pins the history and offers a half-done worktree as a merge
+    source.
+    """
+    make(repo, 1)
+    c = repo.claim_next("developer-a", "m", 0)      # lease already expired: a crash
+    repo.mark_running(c)
+    _open_attempt(repo)
+    assert repo.recover_expired_leases() == ["t0"]
+    with repo.db.connect() as conn:
+        row = conn.execute("SELECT status, finished_at FROM task_attempts "
+                           "WHERE id='a1'").fetchone()
+    assert row["status"] == "ABANDONED"
+    assert row["finished_at"]
+
+
+def test_graceful_stop_abandons_the_open_attempt(repo):
+    """release_process_leases shares the recovery path, so it must close attempts too."""
+    make(repo, 1)
+    repo.claim_next("developer-a", "m", 3600)
+    _open_attempt(repo, status="REVIEWING")
+    assert repo.release_process_leases() == ["t0"]
+    with repo.db.connect() as conn:
+        assert conn.execute("SELECT status FROM task_attempts WHERE id='a1'"
+                            ).fetchone()["status"] == "ABANDONED"
+
+
+def test_one_unrecoverable_row_does_not_block_the_batch(repo, monkeypatch):
+    """A single failing row must not roll back every recovered lease.
+
+    Regression: the sweep looped `_transition` without per-row handling, so any
+    exception (e.g. DependencyError from a reopened dependency) undid the whole
+    batch — and on the stop path (cli.run's finally) it replaced the run's result.
+    """
+    make(repo, 2)
+    repo.claim_next("developer-a", "m", 0)          # both leases already expired
+    repo.claim_next("developer-b", "m", 0)
+    real = repo._transition
+
+    def flaky(conn, tid, status, **kw):
+        if tid == "t1":
+            raise RuntimeError("boom")
+        return real(conn, tid, status, **kw)
+
+    monkeypatch.setattr(repo, "_transition", flaky)
+    assert repo.recover_expired_leases() == ["t0"]
+    assert repo.status_of("t0") == S.READY
+
+
+def test_recovery_parks_a_task_whose_dependency_was_reopened(repo):
+    """Its dependency may have been reopened while it ran: park it, don't strand it."""
+    repo.create_tasks([
+        TaskSpec(id="dep", project_id="p1", title="dep", description="x",
+                 acceptance_criteria=["ok"]),
+        TaskSpec(id="work", project_id="p1", title="work", description="x",
+                 acceptance_criteria=["ok"], dependencies=["dep"]),
+    ])
+    with repo.db.transaction() as conn:           # stage: dep already completed
+        conn.execute("UPDATE tasks SET status='COMPLETED' WHERE id='dep'")
+    repo.promote_ready("p1")
+    repo.mark_running(repo.claim_next("developer-b", "m", 0, task_ids=["work"]))
+    with repo.db.transaction() as conn:           # ... then reopened while work ran
+        conn.execute("UPDATE tasks SET status='READY' WHERE id='dep'")
+    assert repo.recover_expired_leases() == ["work"]
+    assert repo.status_of("work") == S.PENDING    # waits for dep again, not stranded
+    assert repo.promote_ready("p1") == []         # dep is not COMPLETED yet
+
+
 def test_process_probe_unknown_waits_for_expiry(repo):
     make(repo, 1)
     c = repo.claim_next("developer-a", "m", 3600)

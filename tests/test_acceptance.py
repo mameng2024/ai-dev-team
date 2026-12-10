@@ -70,6 +70,41 @@ def plan_with(checks, extra_criteria=()):
     (["find", ".", "-delete"], False),
     (["go", "test", "./..."], True),
     ([], False),
+    # v10.49: launchers must be judged by what they launch, not by their first token.
+    (["uv", "run", "pytest", "-q"], True),
+    (["uv", "run", "python", "-m", "pytest", "tests"], True),
+    (["uv", "run", "python", "-c", "print(1)"], False),
+    (["uv", "run", "sh", "-c", "id"], False),
+    (["uv", "run", "--with", "requests", "pytest"], False),
+    (["uv", "run"], False),
+    (["uv", "pip", "install", "requests"], False),
+    (["uv", "pip", "list"], True),
+    (["uv", "sync"], True),
+    (["make", "test"], True),
+    (["make", "-j2", "check"], True),
+    (["make"], False),
+    (["make", "deploy"], False),
+    (["just", "test"], True),
+    (["just", "release"], False),
+    (["rake", "test"], True),
+    (["rake", "deploy"], False),
+    (["mvn", "test"], True),
+    (["mvn", "-q", "verify"], True),
+    (["mvn", "exec:java"], False),
+    (["gradle", "test"], True),
+    (["gradle", "run"], False),
+    (["dotnet", "test"], True),
+    (["dotnet", "run"], False),
+    (["php", "-l", "app.php"], True),
+    (["php", "artisan", "test"], True),
+    (["php", "-r", "echo 1;"], False),
+    (["php", "index.php"], False),
+    (["composer", "test"], True),
+    (["composer", "install"], False),
+    (["bundle", "exec", "rspec"], True),
+    (["bundle", "exec", "rake", "test"], True),
+    (["bundle", "exec", "rake", "deploy"], False),
+    (["bundle", "exec", "sh", "-c", "id"], False),
 ])
 def test_unsafe_command(cmd, ok):
     assert (unsafe_command(cmd) is None) is ok
@@ -100,6 +135,42 @@ def test_guardrails_program_decides_and_manual_never_met():
     assert r["looks nice"].status == "needs_human" and r["looks nice"].decided_by == "guardrail"
     assert r["looks nice"].how_to_verify == "open settings"
     assert r["copy is clear"].status == "needs_human"
+
+
+def test_guardrails_never_bind_a_judgement_by_position():
+    """An uncovered criterion must not inherit the vote at the same index.
+
+    Regression: `by_text.get(...) or ordered[i]` bound plan check #0 to whatever
+    judgement the model listed first. When the model drops or reorders a criterion,
+    that silently decides an unrelated requirement (decided_by="manager") from
+    evidence written for another one.
+    """
+    p = plan_with([
+        AcceptanceCheck(criterion="export works", kind="manual"),
+        AcceptanceCheck(criterion="copy is clear", kind="manual"),
+    ])
+    j = ManagerJudgement(criteria=[
+        {"criterion": "copy is clear", "status": "unmet", "evidence": "typos in copy"},
+    ])
+    r = {c.criterion: c for c in apply_guardrails(p, j, [])}
+    assert r["export works"].status == "needs_human"
+    assert r["export works"].decided_by == "guardrail"
+    assert r["copy is clear"].status == "unmet"
+    assert r["copy is clear"].decided_by == "manager"
+    assert r["copy is clear"].evidence == "typos in copy"
+
+
+def test_guardrails_match_a_criterion_despite_formatting_noise():
+    """Spacing/punctuation/case differences are not a different requirement."""
+    p = plan_with([AcceptanceCheck(criterion="export works", kind="manual"),
+                   AcceptanceCheck(criterion="Looks nice.", kind="manual")])
+    j = ManagerJudgement(criteria=[
+        {"criterion": "  looks   NICE ", "status": "unmet", "evidence": "layout broken"},
+    ])
+    r = {c.criterion: c for c in apply_guardrails(p, j, [])}
+    assert r["Looks nice."].status == "unmet"
+    assert r["Looks nice."].decided_by == "manager"
+    assert r["export works"].status == "needs_human"
 
 
 @pytest.fixture

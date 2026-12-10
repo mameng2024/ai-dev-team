@@ -5,9 +5,10 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Iterable
 from contextlib import nullcontext
 
-from ..domain import TaskStatus
+from ..domain import TaskSpec, TaskStatus
 from .errors import TransitionError
 
 S = TaskStatus
@@ -17,13 +18,18 @@ log = logging.getLogger(__name__)
 class PlanStore:
     def save_plan(self, project_id: str, request: str, plan: dict,
                   task_ids: list[str], contract: dict | None = None,
-                  worktrees=None) -> str:
+                  worktrees=None, specs: Iterable[TaskSpec] | None = None) -> str:
         """Save a plan, cancelling the tasks it supersedes.
 
         ``worktrees`` is optional and only used by the CLI: when given, the repository
         lock is held across the DB cancellation and worktree removal, so a merge or
         test run can never race the cancellation.  Without it (tests, programmatic
         use) only the database part is performed.
+
+        ``specs`` inserts the plan's tasks in this same transaction. Callers that used
+        to call ``create_tasks`` first left PENDING orphans behind whenever this method
+        rejected the save (a running execution, a live model call): those tasks belong
+        to no plan, so nothing ever promotes, claims or cleans them up.
         """
         plan_id = str(uuid.uuid4())
         lock = worktrees.lock if worktrees is not None else nullcontext()
@@ -51,6 +57,8 @@ class PlanStore:
                 if busy_call is not None:
                     raise TransitionError(
                         "项目还有模型调用正在进行；请先停止运行或等它结束，再保存新计划")
+                if specs:
+                    self._insert_tasks(conn, specs)
                 # A new plan supersedes the previous one.  Close its unfinished tasks so
                 # a restart/re-issue starts from zero and old READY/BLOCKED work is never
                 # claimed again.  Completed history stays intact.

@@ -161,12 +161,16 @@ class AttemptManager:
         return self.get(attempt.id)
 
     def begin_claim(self, claim: Claim) -> Attempt:
-        reason = "first_try" if claim.attempt <= 1 else f"retry_{claim.attempt}"
-        attempt = self.open(claim.task.id, reason=reason)
+        attempt = self.open(claim.task.id)
         claim.attempt_id = attempt.id
+        # The attempt's own number is the only honest ordinal: claim.attempt is
+        # retry_count + 1, and every user retry/reopen resets retry_count.
+        reason = "first_try" if attempt.attempt_no <= 1 else f"retry_{attempt.attempt_no}"
         with self.repo.db.transaction() as conn:
             conn.execute("UPDATE executions SET attempt_id=? WHERE id=?",
                          (attempt.id, claim.execution_id))
+            conn.execute("UPDATE task_attempts SET reason=? WHERE id=?",
+                         (reason, attempt.id))
         return self.begin(attempt)
 
     # ---------------------------------------------------------------- finish

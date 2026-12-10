@@ -293,10 +293,9 @@ def _plan(project_id: str, request: str, save: bool, ctx: str = "", draft: bool 
                              contract=contract.model_dump() if contract else None)
         print(f"[green]Draft saved: {len(specs)} tasks waiting for approval.[/green]")
     elif save:
-        repo.create_tasks(specs)
         repo.save_plan(project_id, request, plan_obj.model_dump(), [s.id for s in specs],
                        contract=contract.model_dump() if contract else None,
-                       worktrees=worktrees)
+                       worktrees=worktrees, specs=specs)
         promoted = repo.promote_ready(project_id)
         print(f"[green]Saved {len(specs)} tasks[/green]; {len(promoted)} READY now.")
 

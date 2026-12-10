@@ -388,7 +388,10 @@ def test_timeout_reaches_a_descendant_that_left_the_process_group(tmp_path):
                       f"echo $! > {pidfile}\n"
                       "sleep 300\n")
     script.chmod(0o755)
-    ex = OpenCodeExecutor(str(script), timeout_seconds=1,
+    # Under parallel load the shell's fork/exec of the script can take longer than the
+    # 1 s timeout, so the descendant was never spawned and the pid file never appeared.
+    # Five seconds is still far below the 20 s ceiling this test asserts.
+    ex = OpenCodeExecutor(str(script), timeout_seconds=5,
                           caps=OpenCodeCapabilities(flags=set(), version="test"))
     task = TaskSpec(id="p:T", project_id="p", title="t", description="d",
                     acceptance_criteria=["works"])

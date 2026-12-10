@@ -1,8 +1,9 @@
 import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
-from ai_dev_team.domain import ExecutionResult, ReviewResult, TaskSpec
+from ai_dev_team.domain import Claim, ExecutionResult, ReviewResult, TaskSpec, TaskStatus
 from ai_dev_team.executors import DryRunExecutor
 from ai_dev_team.scheduler import DurableScheduler, Scheduler, WorkerSpec
 from ai_dev_team.tester import TestReport
@@ -297,6 +298,68 @@ def test_obsolete_task_with_contract_is_completed(repo, tmp_path):
     assert repo.get_task("y")["status"] == "TESTING"      # dependents were unlocked
 
 
+def test_a_retried_task_is_not_blessed_as_obsolete(repo, tmp_path):
+    """retry_count resets on 重试, so it cannot decide "first attempt".
+
+    The obsolete check only looks for required symbols in the worktree, and the
+    attempt machinery carries the rejected attempt's files forward. With the old
+    ``claim.attempt == 1`` gate a manual retry looked like a first try: the symbol
+    check passed on the code the Reviewer had just refused, a program PASS row was
+    written and the task went to MERGE_QUEUED without a second review.
+    """
+    (tmp_path / "textstats").mkdir()
+    (tmp_path / "textstats" / "readability.py").write_text(
+        "def sentence_count(text):\n    return 1\n")
+    repo.create_tasks([
+        TaskSpec(id="x", project_id="p1", title="Implement readability",
+                 description="Implement sentence_count", acceptance_criteria=["works"],
+                 owned_files=["textstats/readability.py"],
+                 required_symbols=["sentence_count"],
+                 contract_refs=["textstats/readability.py"]),
+    ])
+    # One earlier execution, then the user's retry reset retry_count to 0.
+    with repo.db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO executions(id,task_id,worker_id,model_id,started_at,status) "
+            "VALUES('old','x','developer-a','m',datetime('now'),'FAILED')")
+        conn.execute("UPDATE tasks SET retry_count=0 WHERE id='x'")
+    sched = DurableScheduler(repo, DryRunExecutor(), WORKERS, lambda c: tmp_path,
+                             poll_seconds=0.01)
+    report = asyncio.run(sched.run_until_idle())
+    assert report.outcomes["x"] != "COMPLETED"
+    assert repo.status_of("x").value != "MERGE_QUEUED"
+    assert not [e for e in repo.events("x") if e["event_type"] == "TASK_ALREADY_DONE"]
+    assert repo.latest_artifact("x", "CONTRACT_REPORT") is None
+
+
+def test_a_retried_task_does_not_re_earn_the_fast_lane(tmp_path):
+    """Same rule as the obsolete gate: a manual retry is attempt 2, not attempt 1."""
+    touched = []
+
+    class Repo:
+        def complete_fast_lane(self, *a, **k):
+            touched.append("merge")
+
+        def contract_for_task(self, *a, **k):
+            return None
+
+    class Verifier:
+        def run(self, *a, **k):
+            touched.append("verify")
+
+    sched = DurableScheduler.__new__(DurableScheduler)
+    sched.repo = Repo()
+    sched.verifier = Verifier()
+    task = TaskSpec(id="x", project_id="p1", title="Tiny", description="one file",
+                    acceptance_criteria=["works"], owned_files=["a.py"],
+                    required_capabilities=["simple"], fast_lane=True)
+    claim = Claim(execution_id="e", task=task, worker_id="developer-a",
+                  model_id="m", lease_expires_at=0, attempt=1)
+    attempt = type("A", (), {"attempt_no": 2, "base_commit": "abc"})()
+    assert asyncio.run(sched._try_fast_lane(claim, attempt, tmp_path)) == TaskStatus.TESTING
+    assert touched == []
+
+
 def test_claim_waits_for_a_free_slot(repo):
     """No second claim exists (leased, no heartbeat) while the only slot is busy."""
     repo.create_tasks(specs({"a": [], "b": []}))
@@ -313,3 +376,25 @@ def test_claim_waits_for_a_free_slot(repo):
     assert seen["a"] == "READY"            # b was not claimed while a held the slot
     assert report.peak_concurrency == 1
     assert set(report.outcomes.values()) == {"TESTING"}
+
+
+def test_a_verification_completion_records_the_merge_source(repo):
+    """MERGE_SOURCE survives a crash between MERGE_QUEUED and the merge."""
+    calls = []
+
+    async def on_merge_queued(tid, source):
+        calls.append((tid, source))
+        return TaskStatus.MERGED
+
+    sched = DurableScheduler(repo, DryRunExecutor(0.01), WORKERS, lambda c: Path("."),
+                             on_merge_queued=on_merge_queued)
+    repo.create_tasks([specs({"t": ()})[0]])
+    repo.promote_ready()
+    source = (Path("/tmp/attempt-7"), "aidt/attempt-7",
+              SimpleNamespace(id="attempt-uuid"))
+    assert asyncio.run(sched._drain_merge_queue("t", source)) == TaskStatus.MERGED
+    assert calls == [("t", source)]
+    stored = repo.latest_artifact("t", "MERGE_SOURCE")["metadata"]
+    assert stored == {"worktree": "/tmp/attempt-7", "branch": "aidt/attempt-7",
+                      "attempt_id": "attempt-uuid"}
+

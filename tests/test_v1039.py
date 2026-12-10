@@ -161,6 +161,15 @@ def test_validate_review_evidence_missing_diff_fails():
         validate_review_evidence("T1", empty, _report(), None, None)
 
 
+def test_validate_review_evidence_declared_contract_refs_need_a_contract():
+    """A task that names its artifacts cannot be reviewed without the contract."""
+    with pytest.raises(HandoffError, match="contract_refs"):
+        validate_review_evidence("T1", _diff(), _report(), None, None,
+                                 contract_refs=["docs/requirements.md"])
+    # Only a task that declares none may be reviewed contract-less (legacy plans).
+    validate_review_evidence("T1", _diff(), _report(), None, None, contract_refs=[])
+
+
 def test_validate_review_evidence_missing_contract_report_fails():
     with pytest.raises(HandoffError, match="contract report"):
         validate_review_evidence("T1", _diff(), _report(), object(), None)

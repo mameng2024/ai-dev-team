@@ -394,7 +394,13 @@ class ReviewStore:
             )
             self._event(conn, "MANAGER_REPLAN", task_id=tid, cause="rework limit reached")
             return S.BLOCKED
-        attempt = row["retry_count"] + 1
+        # Number the note by the attempt that actually ran, not retry_count (which any
+        # user retry/reopen resets): otherwise a rework of the 4th attempt is labelled
+        # "[attempt 1]" and the Developer reads a false history.
+        latest = conn.execute(
+            "SELECT attempt_no FROM task_attempts WHERE task_id=? "
+            "ORDER BY attempt_no DESC LIMIT 1", (tid,)).fetchone()
+        attempt = latest["attempt_no"] if latest else row["retry_count"] + 1
         notes = json.loads(row["rework_notes_json"] or "[]") + [
             f"[attempt {attempt}][{source}] {f}" for f in fixes]
         self._transition(

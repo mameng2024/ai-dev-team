@@ -112,6 +112,51 @@ def test_rework_carries_fixes_and_is_bounded(repo):
     assert repo.get_task("t1")["retry_count"] == 3
 
 
+def test_save_plan_is_atomic_with_the_tasks_it_creates(repo):
+    """A rejected plan must not leave PENDING tasks that no plan owns.
+
+    Regression: the settings page called create_tasks() and then save_plan();
+    save_plan's busy check raises while an execution is ACTIVE, but create_tasks had
+    already committed. The orphans are absent from every plan's task_ids, so
+    promote_ready never touches them and no cleanup path exists.
+    """
+    repo.create_task(spec("p1:T0"))
+    repo.promote_ready()
+    c = repo.claim_next("developer-a", "m", 60)
+    repo.mark_running(c)                       # an ACTIVE execution: save_plan refuses
+    with pytest.raises(TransitionError):
+        repo.save_plan("p1", "req", {"summary": "s"}, ["p1:T9"],
+                       specs=[spec("p1:T9")])
+    assert "p1:T9" not in {t["id"] for t in repo.list_tasks("p1")}
+    assert not [e for e in repo.events() if e["event_type"] == "PLAN_SAVED"]
+
+
+def test_save_plan_creates_the_tasks_in_the_same_transaction(repo):
+    assert repo.save_plan("p1", "req", {"summary": "s"}, ["p1:T9"],
+                          specs=[spec("p1:T9")])
+    assert repo.status_of("p1:T9") == S.PENDING
+    assert any(e["event_type"] == "PLAN_SAVED" for e in repo.events())
+
+
+def test_rework_note_uses_the_attempt_that_really_ran(repo):
+    """A manual retry resets retry_count; the note must still say attempt 4.
+
+    Labelling the fourth attempt "[attempt 1]" tells the Developer this is the first
+    rework, so it re-reads old fixes as today's and repeats the rejected approach.
+    """
+    repo.create_task(spec("t1"))
+    to_reviewing(repo, "t1")
+    with repo.db.transaction() as conn:
+        for n in (1, 2, 3):
+            conn.execute(
+                "INSERT INTO task_attempts(id,task_id,attempt_no,base_commit,base_branch,"
+                "base_integration_commit) VALUES(?,?,?,?,?,?)",
+                (f"a{n}", "t1", n, "abc", "main", "abc"))
+        conn.execute("UPDATE tasks SET retry_count=0 WHERE id='t1'")   # user's 重试
+    assert repo.apply_review(review("t1", "REWORK", ["fix it"])) == S.READY
+    assert repo.rework_notes("t1") == ["[attempt 3][审核打回] fix it"]
+
+
 def test_duplicate_merge_event_is_idempotent(repo):
     repo.create_tasks([spec("a"), spec("b", ["a"])])
     to_reviewing(repo, "a")
@@ -199,3 +244,14 @@ def test_reopen_supersedes_the_previous_merge(repo):
     assert repo.record_merge("a", "sha2") is True
     assert repo.status_of("a") == S.COMPLETED
     assert repo.merged_commit_of("a") == "sha2"
+
+
+def test_transition_returns_the_status_it_just_wrote(repo):
+    """`transition()` returns the *new* status, not the one it replaced."""
+    repo.create_tasks([spec("a")])
+    repo.promote_ready()
+    repo.transition("a", S.ASSIGNED)
+    assert repo.transition("a", S.RUNNING) == S.RUNNING
+    assert repo.status_of("a") == S.RUNNING
+    assert repo.transition("a", S.TESTING) == S.TESTING
+    assert repo.status_of("a") == S.TESTING

@@ -88,8 +88,12 @@ class ProcessProbe:
 ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
     S.PENDING: {S.READY, S.BLOCKED, S.CANCELLED},
     S.READY: {S.ASSIGNED, S.BLOCKED, S.CANCELLED},
-    S.ASSIGNED: {S.RUNNING, S.READY, S.FAILED, S.BLOCKED},
-    S.RUNNING: {S.TESTING, S.READY, S.REWORK, S.FAILED, S.BLOCKED, S.COMPLETED,
+    S.ASSIGNED: {S.RUNNING, S.READY, S.PENDING, S.FAILED, S.BLOCKED},
+    # PENDING here is lease recovery only: the run died because its worker vanished,
+    # and a dependency had been reopened, so the task must wait in the queue again
+    # (promote_ready brings it back once the dependency is COMPLETED).
+    S.RUNNING: {S.TESTING, S.READY, S.PENDING, S.REWORK, S.FAILED, S.BLOCKED,
+                S.COMPLETED,
                 # v10.38: a verification/obsolete completion whose attempt branch
                 # holds files not on integration routes them through the merge
                 # queue instead of stranding them (T092).
@@ -246,57 +250,66 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
 
     def create_tasks(self, tasks: Iterable[TaskSpec]) -> None:
         """Insert a batch atomically. Rejects unknown dependencies and cycles (rule 3)."""
-        tasks = list(tasks)
         with self.db.transaction() as conn:
-            new_ids = {t.id for t in tasks}
-            if len(new_ids) != len(tasks):
-                raise DependencyError("duplicate task ids in batch")
-            existing = {r[0] for r in conn.execute("SELECT id FROM tasks")}
-            clash = new_ids & existing
-            if clash:
-                raise DependencyError(f"task ids already exist: {sorted(clash)}")
-            known = existing | new_ids
-            edges: dict[str, set[str]] = {}
-            for r in conn.execute("SELECT task_id, depends_on_task_id FROM task_dependencies"):
-                edges.setdefault(r[0], set()).add(r[1])
-            for t in tasks:
-                missing = [d for d in t.dependencies if d not in known]
-                if missing:
-                    raise DependencyError(f"{t.id} depends on unknown tasks {missing}")
-                if t.id in t.dependencies:
-                    raise DependencyError(f"{t.id} depends on itself")
-                edges.setdefault(t.id, set()).update(t.dependencies)
-            cycle = find_cycle(edges)
-            if cycle:
-                raise DependencyError("dependency cycle: " + " -> ".join(cycle))
-            for t in tasks:
+            self._insert_tasks(conn, tasks)
+
+    def _insert_tasks(self, conn, tasks: Iterable[TaskSpec]) -> None:
+        """Validate and insert tasks on the caller's connection (no transaction of its own).
+
+        Shared with ``save_plan(specs=...)``: creating tasks and storing the plan that
+        owns them must commit or roll back together, or a rejected plan leaves PENDING
+        orphans that no plan, promote_ready sweep or cleanup path will ever touch.
+        """
+        tasks = list(tasks)
+        new_ids = {t.id for t in tasks}
+        if len(new_ids) != len(tasks):
+            raise DependencyError("duplicate task ids in batch")
+        existing = {r[0] for r in conn.execute("SELECT id FROM tasks")}
+        clash = new_ids & existing
+        if clash:
+            raise DependencyError(f"task ids already exist: {sorted(clash)}")
+        known = existing | new_ids
+        edges: dict[str, set[str]] = {}
+        for r in conn.execute("SELECT task_id, depends_on_task_id FROM task_dependencies"):
+            edges.setdefault(r[0], set()).add(r[1])
+        for t in tasks:
+            missing = [d for d in t.dependencies if d not in known]
+            if missing:
+                raise DependencyError(f"{t.id} depends on unknown tasks {missing}")
+            if t.id in t.dependencies:
+                raise DependencyError(f"{t.id} depends on itself")
+            edges.setdefault(t.id, set()).update(t.dependencies)
+        cycle = find_cycle(edges)
+        if cycle:
+            raise DependencyError("dependency cycle: " + " -> ".join(cycle))
+        for t in tasks:
+            conn.execute(
+                """INSERT INTO tasks(
+                    id,project_id,title,description,acceptance_criteria_json,
+                    required_capabilities_json,owned_files_json,required_symbols_json,
+                    contract_refs_json,priority,max_retries,status,fast_lane
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    t.id, t.project_id, t.title, t.description,
+                    json.dumps(t.acceptance_criteria, ensure_ascii=False),
+                    json.dumps(t.required_capabilities, ensure_ascii=False),
+                    json.dumps(t.owned_files, ensure_ascii=False),
+                    json.dumps(t.required_symbols, ensure_ascii=False),
+                    json.dumps(t.contract_refs, ensure_ascii=False),
+                    t.priority, min(t.max_retries, 3), S.PENDING.value,
+                    1 if t.fast_lane else 0,
+                ),
+            )
+            for dep in t.dependencies:
+                dep_type = t.dependency_types.get(dep) or (
+                    "optional" if t.dependency_policy == "optional" else "required")
                 conn.execute(
-                    """INSERT INTO tasks(
-                        id,project_id,title,description,acceptance_criteria_json,
-                        required_capabilities_json,owned_files_json,required_symbols_json,
-                        contract_refs_json,priority,max_retries,status,fast_lane
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (
-                        t.id, t.project_id, t.title, t.description,
-                        json.dumps(t.acceptance_criteria, ensure_ascii=False),
-                        json.dumps(t.required_capabilities, ensure_ascii=False),
-                        json.dumps(t.owned_files, ensure_ascii=False),
-                        json.dumps(t.required_symbols, ensure_ascii=False),
-                        json.dumps(t.contract_refs, ensure_ascii=False),
-                        t.priority, min(t.max_retries, 3), S.PENDING.value,
-                        1 if t.fast_lane else 0,
-                    ),
+                    """INSERT INTO task_dependencies(
+                           task_id,depends_on_task_id,dependency_type,created_at)
+                       VALUES(?,?,?,CURRENT_TIMESTAMP)""",
+                    (t.id, dep, dep_type),
                 )
-                for dep in t.dependencies:
-                    dep_type = t.dependency_types.get(dep) or (
-                        "optional" if t.dependency_policy == "optional" else "required")
-                    conn.execute(
-                        """INSERT INTO task_dependencies(
-                               task_id,depends_on_task_id,dependency_type,created_at)
-                           VALUES(?,?,?,CURRENT_TIMESTAMP)""",
-                        (t.id, dep, dep_type),
-                    )
-                self._event(conn, "TASK_CREATED", task_id=t.id, project_id=t.project_id)
+            self._event(conn, "TASK_CREATED", task_id=t.id, project_id=t.project_id)
 
     def list_tasks(self, project_id: str | None = None) -> list[dict]:
         query = ("SELECT id,project_id,title,status,priority,retry_count,max_retries,"
@@ -322,12 +335,14 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
     # ------------------------------------------------------------ transitions
     def transition(self, task_id: str, new_status: TaskStatus, *, reason: str | None = None,
                    expected: TaskStatus | None = None) -> TaskStatus:
+        """Move the task and return **new_status** (the status it now has)."""
         with self.db.transaction() as conn:
             return self._transition(conn, task_id, new_status, reason=reason, expected=expected)
 
     def _transition(self, conn: sqlite3.Connection, task_id: str, new_status: TaskStatus, *,
                     reason: str | None = None, expected: TaskStatus | None = None,
                     extra_sql: str = "", extra_params: tuple = ()) -> TaskStatus:
+        """Apply a validated transition on ``conn`` and return the **new** status."""
         row = conn.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
         if row is None:
             raise KeyError(f"Unknown task: {task_id}")
@@ -361,7 +376,7 @@ class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore
                 self._event(conn, "DEPENDENCY_BLOCKED", task_id=task_id,
                             upstream_status=new_status.value, blocked_tasks=blocked,
                             cause=reason or new_status.value)
-        return current
+        return new_status
 
     def _assert_deps_completed(self, conn, task_id: str) -> None:
         open_deps = conn.execute(

@@ -5,6 +5,7 @@ Read-only: never stages, commits or checks anything out.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -18,10 +19,29 @@ JUNK_PARTS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "nod
               ".build", "DerivedData", "xcuserdata", ".swiftpm"}
 
 
+# Credentials must never reach a diff, a reviewer prompt or a commit. Unlike build
+# junk this is not noise but disclosure, so the rule is fail-closed: `.env.example`,
+# `docs/secrets.md` and the like are excluded too — a false positive costs one rework,
+# a false negative leaks a key into the repository and every model prompt.
+SECRET_PATH = re.compile(
+    r"(?i)(?:^|/)(?:\.env(?:\.[^/]*)?"
+    r"|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.[^/]*)?"
+    r"|[^/]*\.(?:pem|key|p12|pfx|keystore|jks)"
+    r"|[^/]*(?:credential|secret)[^/]*"
+    r"|\.ssh(?:/[^/]*)*|\.aws(?:/[^/]*)*|\.netrc|\.npmrc|\.pypirc)$")
+
+
+def is_secret_path(path: str) -> bool:
+    """True for key material and credential files (see SECRET_PATH)."""
+    return bool(SECRET_PATH.search(path or ""))
+
+
 def is_junk(path: str) -> bool:
+    """Build/test by-products and secret material: never part of a change."""
     p = Path(path)
     return any(part in JUNK_PARTS for part in p.parts) \
-        or p.suffix in (".pyc", ".pyo", ".xcresult")
+        or p.suffix in (".pyc", ".pyo", ".xcresult") \
+        or is_secret_path(path)
 
 
 class FileChange(BaseModel):
