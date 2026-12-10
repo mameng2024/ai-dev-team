@@ -214,7 +214,11 @@ th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); }
    turned five errors into one pink block. Severity now lives only in the
    badge disc; the row text is body ink. The li.err/li.warn colour must
    outrank the bare .err/.warn rules below. */
-#checks li { margin: 2px 0; background: var(--card); padding: 10px 12px; }
+/* v10.49 (user screenshot): no row background at all. The rows sat white
+   (--card) on the section's own --surface-2 panel, so each row painted a band
+   that was lighter than the page behind it. Rows now inherit whatever panel
+   they live in, and the fine divider alone separates them. */
+#checks li { margin: 2px 0; background: transparent; padding: 10px 12px; }
 #checks li + li { border-top: 1px solid var(--line); }
 #checks li.err, #checks li.warn { color: var(--ink); }
 html[data-theme="dark"] #checks li.warn { color: var(--ink); }
@@ -223,8 +227,19 @@ html[data-theme="dark"] #checks li.warn { color: var(--ink); }
    read as stray punctuation. The warn disc is darkened from #b26a00 to
    #8a5200 so the amber text clears 4.5:1 on the pale warn background;
    in dark mode the disc takes the theme amber instead. */
+/* Mark column + text column (v10.49, user screenshot): the disc used to be an
+   inline box dropped onto the text baseline with a -4px nudge. Its 18px height
+   then fed the line box, so rows with a disc sat lower than the plain rows and
+   the "!" itself landed half a pixel under the text's first line — and both
+   offsets moved again whenever the text-size control changed font metrics. With
+   a fixed mark column there is no inline alignment left to drift: the disc sits
+   at the top of the text column and the badge-centre → first-line-centre offset
+   is a constant 2px (measured by tests/test_settings_layout.py at 990px). */
+#checks li.err, #checks li.warn { display: flex; align-items: flex-start; }
+.check-mark { flex: none; display: flex; align-items: center; height: 1.5em; margin-right: 6px; }
+.check-text { flex: 1 1 auto; min-width: 0; }
 .check-badge { display: inline-flex; align-items: center; justify-content: center;
-  width: 18px; height: 18px; border-radius: 50%; font-weight: 700; flex: none; vertical-align: -4px; }
+  width: 18px; height: 18px; border-radius: 50%; font-weight: 700; flex: none; }
 .check-badge.err { background: var(--err); color: var(--err-soft); }
 .check-badge.warn { background: #8a5200; color: var(--warn-soft); }
 html[data-theme="dark"] .check-badge.warn { background: var(--warn); }

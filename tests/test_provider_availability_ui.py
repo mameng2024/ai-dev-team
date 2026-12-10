@@ -213,7 +213,10 @@ def test_router_down_checks_summary_is_a_link(tmp_path, monkeypatch):
             body = page.evaluate(
                 "() => { const li = document.querySelector("
                 "\"#checks li a[href='#router-card-deadprov']\").closest('li');"
-                " return [...li.childNodes]"
+                # v10.49: the badge has its own mark column; the body is the
+                # text column's own text nodes.
+                " const body = li.querySelector('.check-text') || li;"
+                " return [...body.childNodes]"
                 " .filter(n => n.nodeType === Node.TEXT_NODE)"
                 " .map(n => n.textContent).join('').trim(); }")
             assert body == "deadprov 未连接", body

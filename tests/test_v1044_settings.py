@@ -131,28 +131,33 @@ def test_check_badges_and_contrast(tmp_path):
           const b = li && li.querySelector('.check-badge.err');
           return b ? b.textContent : null; }""")
         assert err_badge == "✕", err_badge
+        # v10.49: check rows paint nothing of their own (the white band was the
+        # defect), so the contrast that matters is the row text against the panel
+        # behind it — not against the row's own transparent background.
         ratio = page.evaluate("""() => {
           const li = document.querySelector('#checks li.warn');
-          const cs = getComputedStyle(li);
+          const bg = getComputedStyle(document.getElementById('checkbox'))
+            .backgroundColor;
           const lum = (rgb) => {
             const [r, g, b] = rgb.match(/[\\d.]+/g).map(Number)
               .map(v => { v /= 255; return v <= 0.03928 ? v / 12.92
                 : Math.pow((v + 0.055) / 1.055, 2.4); });
             return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-          const l1 = lum(cs.color), l2 = lum(cs.backgroundColor);
+          const l1 = lum(getComputedStyle(li).color), l2 = lum(bg);
           return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); }""")
         assert ratio >= 4.5, ratio
         page.evaluate(
             "() => document.documentElement.setAttribute('data-theme', 'dark')")
         ratio_dark = page.evaluate("""() => {
           const li = document.querySelector('#checks li.warn');
-          const cs = getComputedStyle(li);
+          const bg = getComputedStyle(document.getElementById('checkbox'))
+            .backgroundColor;
           const lum = (rgb) => {
             const [r, g, b] = rgb.match(/[\\d.]+/g).map(Number)
               .map(v => { v /= 255; return v <= 0.03928 ? v / 12.92
                 : Math.pow((v + 0.055) / 1.055, 2.4); });
             return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-          const l1 = lum(cs.color), l2 = lum(cs.backgroundColor);
+          const l1 = lum(getComputedStyle(li).color), l2 = lum(bg);
           return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); }""")
         assert ratio_dark >= 4.5, ratio_dark
         assert not errors

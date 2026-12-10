@@ -170,6 +170,9 @@ def test_check_rows_are_plain_text_with_badge_severity(tmp_path):
                   warnColor: cw.color, warnBg: cw.backgroundColor,
                   ink: probe('color', 'var(--ink)'),
                   card: probe('backgroundColor', 'var(--card)'),
+                  surface2: probe('backgroundColor', 'var(--surface-2)'),
+                  panelBg: getComputedStyle(
+                    document.getElementById('checkbox')).backgroundColor,
                   errDisc: be.backgroundColor,
                   warnDisc: bw.backgroundColor,
                   errRed: probe('color', 'var(--err)'),
@@ -178,8 +181,12 @@ def test_check_rows_are_plain_text_with_badge_severity(tmp_path):
                   n: rows.length}; }""")
         assert m["errColor"] == m["ink"], m
         assert m["warnColor"] == m["ink"], m
-        assert m["errBg"] == m["card"], m
-        assert m["warnBg"] == m["card"], m
+        # v10.49 (user screenshot): the rows paint nothing, so they show the
+        # section panel behind them instead of a lighter white band.
+        assert m["errBg"] == "rgba(0, 0, 0, 0)", m
+        assert m["warnBg"] == "rgba(0, 0, 0, 0)", m
+        assert m["panelBg"] == m["surface2"], m
+        assert m["panelBg"] != m["card"], m
         assert m["errDisc"] == m["errRed"], m
         assert m["warnDisc"] == "rgb(138, 82, 0)", m  # #8a5200 disc kept
         assert m["secondBorder"] == "1px", m
@@ -231,7 +238,9 @@ def test_router_down_row_links_only_view(tmp_path):
           const li = [...document.querySelectorAll('#checks li')]
             .find(e => e.querySelector('a'));
           const a = li.querySelector('a');
-          const body = [...li.childNodes]
+          // v10.49: the badge sits in its own mark column, so the body text is the
+          // text column's own text nodes.
+          const body = [...(li.querySelector('.check-text') || li).childNodes]
             .filter(n => n.nodeType === Node.TEXT_NODE)
             .map(n => n.textContent).join('').trim();
           return {linkText: a.textContent, linkHref: a.getAttribute('href'),

@@ -146,7 +146,14 @@ function renderChecks(errors, warnings){
   const add=(cls, text)=>{ if(!text || seen.has(text)) return; seen.add(text); shown++;
     // Bare ✕ / ! glyphs read as stray punctuation; the severity is a
     // badge disc instead (v10.44, Fable 2-2).
-    const li=el("li",{class:cls}, el("span",{class:"check-badge "+cls}, cls === "err" ? "✕" : "!"), " " + text);
+    // Text and badge on one baseline: with the mark inline and the row a plain
+    // block, the disc's fixed height changed the line box on every row that has
+    // one, so a badge row sat lower than its neighbours and the "!" drifted off
+    // the text's first line. A two-column row (mark column, text column) puts the
+    // disc against the first line whatever the line height or text size.
+    const mark=el("span",{class:"check-mark"}, el("span",{class:"check-badge "+cls}, cls === "err" ? "✕" : "!"));
+    const body=el("span",{class:"check-text"}, text);
+    const li=el("li",{class:cls}, mark, body);
     // A check that names its own fix should carry the fix: the OpenCode
     // provider warning used to send the user hunting for the one-click
     // write button in the executor section below.
@@ -163,7 +170,7 @@ function renderChecks(errors, warnings){
       acts.append(el("button",{class:"btn-sm",onclick:()=>{
         document.getElementById("sec-executors")?.scrollIntoView({behavior:"smooth",block:"start"});
       }},"去执行器区"));
-      li.append(acts);
+      body.append(acts);
     }
     ul.append(li); };
   // Router-down summary: one amber link row per down router that scrolls
@@ -174,8 +181,9 @@ function renderChecks(errors, warnings){
     const a=el("a",{href:"#"+x.anchor, onclick:(e)=>{ e.preventDefault();
       document.getElementById(x.anchor)?.scrollIntoView({behavior:"smooth", block:"start"}); }},
       "→ 查看");
-    ul.append(el("li",{class:"warn"}, el("span",{class:"check-badge warn"},"!"), " ",
-      document.createTextNode(x.text + " "), a)); };
+    ul.append(el("li",{class:"warn"},
+      el("span",{class:"check-mark"}, el("span",{class:"check-badge warn"},"!")),
+      el("span",{class:"check-text"}, document.createTextNode(x.text + " "), a))); };
   // Severity groups, red before yellow (v10.47, Fable 3-3): the old code
   // rendered warnings in their own order, so a plain warning could sit
   // above later warnings promoted to error severity, and the router-down

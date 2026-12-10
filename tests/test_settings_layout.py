@@ -353,3 +353,100 @@ def test_nav_width_breakpoint_and_divider(settings_url_v1020):
         assert divider == "0px", f"embed nav divider should be gone (v10.23 2-10): {divider}"
     finally:
         browser.close(); p.stop()
+
+
+# ---------------------------------------------------------------------------
+# v10.49 (user screenshot at 990px): the severity disc and its text were not
+# aligned. The disc was an inline box dropped onto the text baseline; rows with
+# a disc sat lower than plain rows, and a half-pixel nudge left the "!" below
+# the text's first line. Rows are now a mark column + text column, measured on
+# the real page with the warning the screenshot shows (Manager/Reviewer from
+# one vendor).
+# ---------------------------------------------------------------------------
+
+SAME_VENDOR_JS = """
+() => {
+  const rows = [...document.querySelectorAll('#checks li')];
+  return rows.map(li => {
+    const badge = li.querySelector('.check-badge');
+    const liR = li.getBoundingClientRect();
+    if (!badge) return {cls: li.className, h: liR.height, off: null};
+    const bR = badge.getBoundingClientRect();
+    // First text line box, skipping the badge glyph itself.
+    const skip = n => (n.parentElement.closest('.check-badge')
+                       || n.parentElement.closest('.check-mark'))
+      ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+    const tw = document.createTreeWalker(li, NodeFilter.SHOW_TEXT, {acceptNode: skip});
+    let text = null, line = null;
+    while ((text = tw.nextNode())) {
+      if (!text.textContent.trim()) continue;
+      const range = document.createRange(); range.selectNodeContents(text);
+      const rects = range.getClientRects();
+      if (rects.length) { line = rects[0]; break; }
+    }
+    return {cls: li.className, h: liR.height,
+            off: line ? (bR.top + bR.height / 2) - (line.top + line.height / 2) : null,
+            text: text ? text.textContent : '',
+            lineTop: line ? line.top - liR.top : null,
+            badgeTop: bR.top - liR.top};
+  });
+}
+"""
+
+
+@pytest.fixture
+def settings_url_same_vendor(tmp_path):
+    """Manager and Reviewer on the same vendor — the warning in the screenshot."""
+    import yaml
+
+    from ai_dev_team.config_service import check
+
+    cfg = tmp_path / "agents.yaml"
+    data = yaml.safe_load((ROOT / "tests" / "fixtures" / "agents.yaml").read_text())
+    data["agents"]["reviewer"]["model"] = data["agents"]["manager"]["model"]
+    cfg.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    assert any("建议用不同厂商" in w for w in check(data)[1]), (
+        "fixture must produce the vendor-independence warning")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg, TOKEN))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{srv.server_port}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_check_badge_sits_on_the_first_text_line(settings_url_same_vendor):
+    with sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 990, "height": 900})
+        try:
+            page.goto(f"{settings_url_same_vendor}/settings?token={TOKEN}")
+            page.wait_for_selector("#checks li .check-badge", timeout=20000)
+            page.wait_for_timeout(600)
+            rows = page.evaluate(SAME_VENDOR_JS)
+        finally:
+            browser.close()
+    badges = [r for r in rows if r["off"] is not None]
+    assert badges, "no check row rendered a severity badge"
+    # The OpenCode row carries a one-click action group, which legitimately makes
+    # it taller; only plain rows must share one height.
+    joint = [r for r in badges if "opencode.json" in r["text"]]
+    shared = [r for r in badges if "opencode.json" not in r["text"]]
+    assert any("建议用不同厂商" in r["text"] for r in badges), (
+        "the same-vendor warning is missing from the rendered checks")
+    for r in badges:
+        assert abs(r["off"]) <= 1, (
+            f"{r['cls']} row: badge centre is {r['off']:.2f}px off the first text line")
+        # The disc starts level with the text line, not a line below it.
+        assert r["badgeTop"] <= r["lineTop"] + 6, (
+            f"{r['cls']} row: badge starts {r['badgeTop'] - r['lineTop']:.1f}px below the text")
+    assert joint and shared, "expected both a plain row and the OpenCode action row"
+    heights = {round(r["h"]) for r in shared}
+    # The action buttons live in the text column, not under the badge.
+    assert all(r["h"] > shared[0]["h"] for r in joint)
+    # One line of text must stay one line high: a badge row may not grow because of
+    # its mark (the old inline disc made every badge row taller than plain rows).
+    assert max(heights) - min(heights) <= 2, f"badge rows differ in height: {sorted(heights)}"
+    print("shared rows", [(r["h"], r["text"]) for r in shared])
+
