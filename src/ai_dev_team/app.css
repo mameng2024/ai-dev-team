@@ -97,6 +97,9 @@ body { display: flex; flex-direction: column; margin: 0; }
    task title is the main info and the project a small grey tag. */
 .dec-intro { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .dec-item { padding: 8px 0 6px; }
+/* 1-2: title and project sit on the same baseline, not centred against each
+   other — centring left the smaller project text ~1px lower than the title. */
+.dec-row { align-items: baseline; }
 .dec-item + .dec-item { border-top: 1px solid var(--line); }
 .dec-title { font-size: var(--text-base); font-weight: 600; color: var(--ink); }
 .dec-proj { font-size: var(--text-sm); color: var(--mute); }
@@ -432,9 +435,13 @@ textarea { min-height: 96px; resize: vertical; }
    is wide enough for the edge labels to sit between cards instead of
    on top of them (Fable 4-2). */
 .flow { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 64px; row-gap: 16px; padding: 26px 2px 60px; align-items: stretch; min-width: 884px; }
-/* First-row cards share one height (v10.44, Fable 4-4); the three role
-   cards centre their content against the developer column. */
-.flow > .agent { align-items: center; }
+/* First-row cards share one height (v10.44, Fable 4-4). Their content is
+   top-aligned, not centred (v10.47, Fable 5-2-5): a card with more lines
+   (Manager) pushed its title row ~40px below its neighbours, so the state
+   capsules no longer sat on one horizontal line and could not be compared
+   across cards. Stretch (not flex-start) so .body fills the card height and
+   the last-run row can be pinned to the bottom. */
+.flow > .agent { align-items: stretch; }
 .flow .agent { min-height: 96px; }
 .flow .agent .body { padding: 12px; }
 #ag-manager { order: 1; }
@@ -542,10 +549,10 @@ textarea { min-height: 96px; resize: vertical; }
 .agent .meta { font-size: var(--text-xs); color: var(--mute); margin-top: 2px; }
 /* The time row sits 8px below whatever precedes it, behind a fine line
    (v10.47, Fable 2-4). :not(:empty) so an idle card with no last run shows
-   no stray divider. True bottom-pinning is not possible here: the row's
-   align-items centers each card on its own content height, so there is no
-   spare space for margin-top:auto to absorb — and changing that alignment
-   is the open 2-5 question. Numbers were already tabular (see above). */
+   no stray divider. The row is pinned to the card bottom by
+   .agent .lastdone { margin-top: auto } below, which now has spare space
+   because the flow cards stretch instead of centring their body. Numbers
+   were already tabular (see above). */
 .agent .lastdone:not(:empty) { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
 /* The model line reads in body ink, not the muted meta grey. */
 .agent .model { color: var(--ink); }

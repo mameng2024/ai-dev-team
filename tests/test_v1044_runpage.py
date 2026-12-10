@@ -200,7 +200,9 @@ def test_issues_empty_keeps_other_hint(tmp_path):
 
 def test_flow_first_row_equal_height(tmp_path):
     """4-4: the flow row stretches so the manager card is as tall as the
-    developer column, and the role cards centre their content."""
+    developer column. The content is top-aligned, not centred (v10.47,
+    Fable 5-2-5): centring pushed the title row of the tallest card ~40px
+    below its neighbours, so the state capsules could not be compared."""
     srv, url = _server(tmp_path / "flow")
     try:
         with sync_playwright() as p:
@@ -217,7 +219,7 @@ def test_flow_first_row_equal_height(tmp_path):
                        agentAlign: cs('#ag-manager').alignItems,
                        mgrH: mgr.height, devH: dev.height }; }""")
             assert m["flowAlign"] == "stretch", m
-            assert m["agentAlign"] == "center", m
+            assert m["agentAlign"] == "stretch", m
             assert abs(m["mgrH"] - m["devH"]) <= 2, m
             assert not errors
             browser.close()
