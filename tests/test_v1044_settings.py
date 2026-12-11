@@ -252,8 +252,9 @@ def test_role_icons_on_agent_cards(tmp_path):
 
 
 def test_adddev_stretches(tmp_path):
-    """3-2: the add-Developer button stretches to its row height like a
-    card, with a transparent border on the card background."""
+    """The add-Developer slot still stretches to its row height like a card,
+    but reads as a ghost slot (v10.50 U-7): dashed outline on a transparent
+    fill, not a solid panel whose only content is one centred line."""
     srv, pw, browser, page, errors = _open_settings(tmp_path / "add")
     try:
         m = page.evaluate("""() => {
@@ -262,11 +263,12 @@ def test_adddev_stretches(tmp_path):
           const cs = getComputedStyle(add), cc = getComputedStyle(card);
           return {addH: add.getBoundingClientRect().height,
                   cardH: card.getBoundingClientRect().height,
-                  border: cs.borderTopColor, cardBorder: cc.borderTopColor,
+                  borderStyle: cs.borderTopStyle,
                   bg: cs.backgroundColor, cardBg: cc.backgroundColor}; }""")
         assert abs(m["addH"] - m["cardH"]) <= 2, m
-        assert m["border"] == m["cardBorder"], m
-        assert m["bg"] == m["cardBg"], m
+        assert m["borderStyle"] == "dashed", m
+        assert m["bg"] == "rgba(0, 0, 0, 0)", m
+        assert m["bg"] != m["cardBg"], m
         assert not errors
     finally:
         _close(srv, pw, browser)

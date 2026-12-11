@@ -718,12 +718,17 @@ function renderAgents(){
     const fb=el("textarea",{placeholder:a.role==="REVIEWER"?"建议留空：Reviewer 不静默降级":"每行一个，按顺序尝试",
       oninput:e=>{a.fallbacks=e.target.value.split("\n").map(s=>s.trim()).filter(Boolean); changed();}});
     fb.value=(a.fallbacks||[]).join("\n");
+    // v10.50 U-3: the box grows with its content (2 lines to 5, CSS
+    // max-height) — the old fixed-height empty box ate half a card.
+    const growFb=()=>{ fb.style.height="auto"; fb.style.height=Math.min(fb.scrollHeight+2,132)+"px"; };
+    fb.addEventListener("input",growFb);
+    setTimeout(growFb,0);
     // An empty fallback box used to eat half of every agent card: it stays
     // folded behind an add button until it has content (or is opened once).
     const fbRow=(a.fallbacks||[]).length || fbOpen.has(id)
       ? el("div",{class:"row"},el("label",{},"备用模型"),fb)
       : el("div",{class:"row"},el("label",{},"备用模型"),
-          el("button",{class:"btn-sm",onclick:()=>{ fbOpen.add(id); renderAgents();
+          el("button",{class:"btn-sm quiet",onclick:()=>{ fbOpen.add(id); renderAgents();
             setTimeout(()=>document.querySelector("#ag-card-"+CSS.escape(id)+" textarea")?.focus(),0); }},"＋ 添加备用模型"));
     let execRow=null;
     if(a.role==="DEVELOPER"){
@@ -778,7 +783,9 @@ function renderAgents(){
         el("button",{class:"btn-sm",onclick:()=>testModel(a.model,a.reasoning,out,a.executor)},"测试"),
         el("button",{class:"btn-sm",title:"从当前厂商里挑一个能力最强的模型",onclick:()=>applyRecommended(a,out)},"推荐模型")),
       fbRow,
-      el("div",{class:"row ctrl-note"},el("button",{class:"btn-sm",onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out,a.executor);}}, "依次测试全部"))
+      // v10.50 U-2: one primary button per card — the action the card exists
+      // for is accent-filled; 测试/推荐模型 stay plain bordered secondaries.
+      el("div",{class:"row ctrl-note"},el("button",{class:"btn-sm primary",onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out,a.executor);}}, "依次测试全部"))
     ));
     syncProvWarn(); syncProvSrc();
   }
@@ -1065,7 +1072,7 @@ function renderPrices(){
   if(!Object.keys(cfg.prices).length){
     box.append(el("div",{class:"hint"},"未自定义价格：所有模型都按内置价格表估算。在这里添加一行即可覆盖某个模型的单价。"));
     box.append(el("div",{class:"row"},
-      el("button",{class:"btn-sm",onclick:()=>{ cfg.prices["新模型"]={input:0,output:0}; changed(); renderPrices(); }},"+ 添加一行")));
+      el("button",{class:"btn-sm quiet",onclick:()=>{ cfg.prices["新模型"]={input:0,output:0}; changed(); renderPrices(); }},"+ 添加一行")));
     return;
   }
   const table=el("table",{},
@@ -1085,7 +1092,7 @@ function renderPrices(){
   }
   table.append(tb); box.append(table);
   box.append(el("div",{class:"row"},
-    el("button",{class:"btn-sm",onclick:()=>{ cfg.prices["新模型"]={input:0,output:0}; changed(); renderPrices(); }},"+ 添加一行")));
+    el("button",{class:"btn-sm quiet",onclick:()=>{ cfg.prices["新模型"]={input:0,output:0}; changed(); renderPrices(); }},"+ 添加一行")));
 }
 function renderAll(){
   renderAgents(); renderRouting(); renderExecutors(); renderProviders(); renderDefaults(); refreshDatalist();

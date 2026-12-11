@@ -98,9 +98,15 @@ cp "$HERE/launcher.sh" "$APP/Contents/MacOS/AIDevTeam"
 chmod 755 "$APP/Contents/MacOS/AIDevTeam"
 ICONSET="$(mktemp -d)/AppIcon.iconset"
 mkdir -p "$ICONSET"
+# The 16/32 slots come from icon-small.png: the master's hairline links vanish
+# at that pixel size, so the small variant thickens the strokes and the nodes
+# instead of trusting a downscale (v10.50, icon review I-1).
 for s in 16 32 128 256 512; do
-  sips -z $s $s "$HERE/icon.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-  sips -z $((s*2)) $((s*2)) "$HERE/icon.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+  for d in 1 2; do
+    out=$((s*d))
+    SRC="$HERE/icon.png"; [ "$out" -le 32 ] && [ -f "$HERE/icon-small.png" ] && SRC="$HERE/icon-small.png"
+    sips -z $out $out "$SRC" --out "$ICONSET/icon_${s}x${s}$([ "$d" = 2 ] && echo @2x).png" >/dev/null
+  done
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 

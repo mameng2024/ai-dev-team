@@ -72,7 +72,7 @@
     <div class="tablewrap"><table><thead><tr><th>厂商</th><th>Key 状态</th><th>API Base</th><th>操作</th></tr></thead>
       <tbody id="providers"></tbody></table></div>
     <div class="row"><input id="newProvider" placeholder="厂商名，例如 openrouter、openai、moonshot" autocomplete="off" style="width:290px">
-      <button id="addProvider">+ 添加厂商</button></div>
+      <button id="addProvider" class="quiet">+ 添加厂商</button></div>
     <div class="hint">Key 只保存在本机 ~/.ai-dev-team/secrets.env（权限 600），页面不会回显；环境变量优先。</div>
   </div>
 
@@ -91,11 +91,14 @@
     <div>
       <h2 id="sec-history">历史数据</h2>
       <div class="card">
+        <!-- v10.50 U-6: the destructive button no longer sits inside the
+             settings row — it goes to the row's right edge and the long
+             explanation wraps below the row at a readable measure. -->
         <div class="row">
           <label>保留最近 <input type="number" id="keepDays" value="30" min="0" style="width:80px"> 天</label>
-          <button id="prune" class="danger">清理历史</button>
-          <span class="hint" id="pruneHint">0 表示不清理。删除更早的事件、模型用量和模型调用正文（含大段正文文件），并一并删除关闭已久的任务的 attempt 分支与 worktree（数据库中的任务与 attempt 记录保留不变）。</span>
+          <button id="prune" class="danger" style="margin-left:auto">清理历史</button>
         </div>
+        <div class="hint" id="pruneHint">0 表示不清理。删除更早的事件、模型用量和模型调用正文（含大段正文文件），并一并删除关闭已久的任务的 attempt 分支与 worktree（数据库中的任务与 attempt 记录保留不变）。</div>
       </div>
     </div>
   </div>

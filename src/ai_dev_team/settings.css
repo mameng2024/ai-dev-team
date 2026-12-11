@@ -35,7 +35,13 @@ body.embed #checkbox, body.embed h2[id] { scroll-margin-top: 16px; }
 @keyframes navflash { 0%, 55% { outline: 2px solid var(--accent); outline-offset: 3px; } 100% { outline: 2px solid transparent; outline-offset: 3px; } }
 /* Section titles align with the card's outer edge (and the description
    under them), not with the card's inner text. */
-h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 0; }
+h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 0; position: relative; }
+/* Section titles carry one shared marker (v10.50 U-5): an accent square that
+   hangs in the left margin, so the title text stays flush with the card edge
+   and the description below it. Card titles keep their role-ic chips; status
+   dots and step icons are indicators, not titles. */
+h2::before { content: ""; position: absolute; left: -14px; top: 50%; transform: translateY(-50%);
+  width: 6px; height: 6px; border-radius: 2px; background: var(--accent); opacity: .85; }
 .textbtn { border: 0; background: none; color: var(--accent); padding: 5px 6px; text-decoration: underline; }
 .textbtn:hover { border: 0; color: var(--accent-ink); }
 
@@ -45,9 +51,12 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 0; }
 .compare-card tr.click { cursor: pointer; }
 .compare-card tr.click:hover td { background: var(--surface-2); }
 
-/* grid-auto-rows: 1fr makes every row as tall as the tallest row, so
-   agent cards line up across rows too, not just within a row (v10.9). */
-.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; grid-auto-rows: 1fr; }
+/* Rows size to their own content. Cross-row equality (v10.9/v10.13,
+   grid-auto-rows: 1fr) stretched every short row to the tallest row: the
+   manager/architect pair sat ~150px taller than its content with the action
+   button pinned far below (v10.50, screenshot review U-1). Cards inside one
+   row still share a height — see the #agents stretch rules below. */
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .grid > .card { margin-bottom: 0; }
 /* Two columns only where two cards still fit comfortably (~420px each:
    viewport minus nav 172px, gaps and padding). Below that the cards go
@@ -91,6 +100,10 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 0; }
 #agents .row .namein { flex: 1; width: auto; min-width: 0; }
 /* Notes aligned to the control column (label 88px + 12px gap). */
 .ctrl-note { margin-left: 100px; font-size: var(--text-sm); }
+/* Long hint paragraphs wrap at a readable measure (v10.50 U-4): a full-card
+   width line of small muted text (~60+ CJK chars) is hard to scan and made
+   the cards taller than the forms inside them. */
+.ctrl-note, .exec-block .hint, .card > .hint { max-width: 720px; }
 /* Section descriptions wrap at a readable measure instead of running
    the full card width (2-9). */
 .sec-desc { max-width: 800px; }
@@ -107,6 +120,10 @@ label { color: var(--mute); font-size: var(--text-sm); min-width: 68px; }
 input, select, textarea { font: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--card); color: var(--ink); }
 input.model { flex: 1; min-width: 180px; font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-sm); }
 textarea { width: 100%; font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-sm); min-height: 48px; resize: none; }
+/* Fallback-model boxes grow with their content up to five lines (v10.50
+   U-3): the fixed-height empty box ate half a developer card and read as
+   dead space. JS auto-grows the #agents textarea on input. */
+#agents textarea { max-height: 132px; overflow-y: auto; }
 
 button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 5px 11px; cursor: pointer; white-space: nowrap; }
 button:hover { border-color: var(--line-strong); }
@@ -117,6 +134,10 @@ button.danger:hover { color: var(--err); border-color: var(--err); background: v
 .check-acts { margin-left: 8px; }
 .router-idle summary { cursor: pointer; color: var(--mute); font-size: var(--text-sm); }
 button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+/* Quiet add-row buttons (v10.50 U-2): "+ 添加…" is an affordance, not an
+   action — borderless muted text so the bordered buttons keep their weight. */
+button.quiet { border-color: transparent; background: none; color: var(--mute); }
+button.quiet:hover { color: var(--ink); background: var(--surface-2); border-color: transparent; }
 button:disabled { opacity: .5; cursor: default; }
 
 .badge { font-size: var(--text-xs); font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-ink); }
@@ -295,13 +316,20 @@ body.embed header { display: none; }
 button.icon-del { color: var(--mute); border-color: var(--line); padding: 3px 7px; }
 button.icon-del svg { width: 14px; height: 14px; display: block; }
 button.icon-del:hover { color: var(--err); border-color: var(--err); background: var(--err-soft); }
-button.adddev { border: 1px solid transparent; border-radius: var(--r-lg, 10px); background: var(--surface-2); color: var(--mute); font-size: var(--text-base); min-height: 56px; }
+/* v10.50 U-7: the add slot is a ghost card, not a filled panel — a solid
+   surface with one centred line read as a card that failed to render. The
+   dashed outline keeps the "card-sized slot" affordance (and the stretch to
+   its row's height) while saying "nothing here yet". */
+button.adddev { border: 1px dashed var(--line-strong); border-radius: var(--r-lg, 10px); background: transparent; color: var(--mute); font-size: var(--text-base); min-height: 56px; }
 button.adddev:hover { color: var(--ink); border-color: var(--accent); }
 
 .diffbox { margin-top: 8px; }
 .diffbox summary { cursor: pointer; color: var(--mute); font-size: var(--text-sm); }
 .diffbox pre { margin: 6px 0 0; max-height: 240px; overflow: auto; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: var(--text-sm)/1.45 var(--font-mono, ui-monospace, Menlo, monospace); white-space: pre; color: var(--ink); }
 
-/* De-boxed panels: settings sections separate by background level,
-   borders stay only on inputs and inner result boxes. */
-.card { border-color: transparent; box-shadow: none; background: var(--surface-2); }
+/* Layered panels: settings sections separate by background level *and* a
+   hairline + faint shadow (v10.50 U-8). Fully de-boxed panels stacked three
+   deep (bg / surface-2 / card) at only a few shades apart, so in dark theme
+   especially the page read as one flat slab; the hairline restores the
+   layer edge at 1px cost. */
+.card { border-color: var(--line); box-shadow: var(--shadow-sm); background: var(--surface-2); }

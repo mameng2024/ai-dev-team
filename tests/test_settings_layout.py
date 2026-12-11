@@ -450,3 +450,36 @@ def test_check_badge_sits_on_the_first_text_line(settings_url_same_vendor):
     assert max(heights) - min(heights) <= 2, f"badge rows differ in height: {sorted(heights)}"
     print("shared rows", [(r["h"], r["text"]) for r in shared])
 
+
+
+def test_short_rows_do_not_stretch_to_the_tallest_row(settings_url):
+    """v10.50 U-1: agent rows size to their own content.
+
+    grid-auto-rows:1fr made every row as tall as the tallest row, so the
+    manager/architect pair carried ~150px of dead space with its action
+    button pinned far below. Cross-row equality is gone; cards inside one
+    row still share a height and their action rows still line up.
+    """
+    with sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1200, "height": 900})
+        try:
+            page.goto(f"{settings_url}/settings?token={TOKEN}")
+            page.wait_for_selector("#ag-card-manager", timeout=20000)
+            m = page.evaluate("""() => {
+              const h = id => document.getElementById(id).getBoundingClientRect().height;
+              const lastRowY = id => {
+                const rows = [...document.querySelectorAll('#' + id + ' .row')];
+                return rows[rows.length - 1].getBoundingClientRect().top;
+              };
+              return {mgr: h('ag-card-manager'), arch: h('ag-card-architect'),
+                      devA: h('ag-card-developer-a'),
+                      mgrRow: lastRowY('ag-card-manager'),
+                      archRow: lastRowY('ag-card-architect')};}""")
+        finally:
+            browser.close()
+    assert abs(m["mgr"] - m["arch"]) <= 2, m        # row-mates still share a height
+    assert abs(m["mgrRow"] - m["archRow"]) <= 1, m  # their action rows still align
+    assert m["devA"] - m["mgr"] >= 60, (
+        f"the short row still stretches to the tallest: developer {m['devA']}px "
+        f"vs manager {m['mgr']}px")
