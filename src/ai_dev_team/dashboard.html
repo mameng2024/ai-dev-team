@@ -43,7 +43,7 @@
     <div class="chips" id="counts"></div>
     <input id="taskSearch" type="search" class="task-search" placeholder="搜索任务 ID / 标题 / 执行者…" aria-label="搜索任务">
   </div>
-  <h2>任务 <span class="mute" id="runHint"></span></h2>
+  <h2 id="tasksTitle">任务 <span class="mute" id="runHint"></span></h2>
   <div class="card" id="tableView"><table><thead><tr>
     <th>状态</th><th>任务</th><th>依赖</th><th>执行</th><th title="返工次数，格式为 已用 / 上限；悬停某一行可看完整返工原因">返工</th><th>最近审核 / 测试</th><th>更新</th>
   </tr></thead><tbody id="tasks"></tbody></table></div>
@@ -59,10 +59,15 @@
       <span class="mute" id="callFilter"></span>
     </div>
     <div class="dtab-pane on" id="pane-calls">
-      <div class="card table-card"><table><thead><tr>
-        <th>时间</th><th>角色</th><th>模型</th><th>任务</th><th>状态</th><th class="num">令牌 入 / 出</th><th class="num">金额</th><th class="num">耗时</th><th>输出开头</th>
-      </tr></thead><tbody id="calls"></tbody></table></div>
-      <div id="callsMore" class="calls-more"></div>
+      <!-- The scroll area stays .table-card (sticky-header tests pin to it);
+           the load-more footer lives in the outer card below it (UI review
+           图4) instead of floating outside any card under a cut-off row. -->
+      <div class="card table-cardwrap">
+        <div class="table-card"><table><thead><tr>
+          <th>时间</th><th>角色</th><th>模型</th><th>任务</th><th>状态</th><th class="num">令牌 入 / 出</th><th class="num">金额</th><th class="num">耗时</th><th>输出开头</th>
+        </tr></thead><tbody id="calls"></tbody></table></div>
+        <div id="callsMore" class="calls-more"></div>
+      </div>
     </div>
     <div class="dtab-pane" id="pane-events" hidden>
       <div class="card table-card"><table><tbody id="events"></tbody></table></div>

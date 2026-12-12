@@ -654,7 +654,7 @@ const foldState = new Map();
 // characters are thin, small and read like the rail's 问题 icon. The badge
 // is the circle, so its content is a plain digit — a circled glyph inside a
 // circle drew a second ring.
-function stepHead(num, title, extra){
+function stepHead(num, title, extra, state){
   // The character stays inside the badge, so headings still read
   // "1 需求" (tests and handlers match that text) — only its shape changes.
   // Badge and title are two flex items on the heading's centre line, so the
@@ -663,7 +663,14 @@ function stepHead(num, title, extra){
   // The leading space is part of the title text (keeps "1 需求" readable
   // for tests and screen readers), so the heading's own gap drops to 4px:
   // 4 + one space ≈ the 8px the badge/title pair should read as.
-  return el("h3",{class:"stephead"}, el("span",{class:"stepnum"}, num),
+  // state picks one of three badge readings (UI review Top-5 #1): done =
+  // green tick, current = solid blue (the default), locked = grey outline
+  // for steps not reached yet. Four identical blue badges left the
+  // reader unable to tell where the pipeline currently stands.
+  const badgeCls = state === "done" ? "stepnum is-done"
+    : state === "locked" ? "stepnum is-locked" : "stepnum";
+  const badgeTitle = state === "done" ? "已完成" : state === "locked" ? "尚未到达" : null;
+  return el("h3",{class:"stephead"}, el("span",{class:badgeCls, title:badgeTitle}, num),
     el("span",{class:"steptitle"}, " " + title), extra || "");
 }
 function foldable(card, key, startFolded){
@@ -746,7 +753,7 @@ function renderDetail(){
   const stepsGrid = el("div",{class:"steps-grid"});
   const integ = p.integration, acc = p.acceptance || {};
   const reqSum = (req.value || "").trim().split("\n")[0].slice(0, 80);
-  const s1Card = foldable(el("div",{class:"card"+(planned?"":" step-current")}, stepHead("1","需求"),
+  const s1Card = foldable(el("div",{class:"card"+(planned?" step-done":" step-current")}, stepHead("1","需求","",planned?"done":"current"),
     el("div",{class:"fold-sum"}, reqSum ? "需求：" + reqSum : "还没写需求，展开填写。"),
     reqSum ? "" : el("div",{class:"hint",style:"margin-bottom:6px"},"写下这次要做的事，然后生成计划草稿。"),
     req,
@@ -769,7 +776,8 @@ function renderDetail(){
   if(c.MERGE_QUEUED) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"));
   if(!running && ((c.ASSIGNED||0) + (c.RUNNING||0)) > 0) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("recover")},"恢复中断任务"));
   if(c.BLOCKED) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>{ if(confirm("把最新计划里阻塞的任务重新排队？旧计划的任务不受影响。")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务"));
-  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, stepHead("2","开发", planned?"":lockBadge()),
+  const devDone = planned && (allDone || (acc.status==="APPROVED" && !acc.stale));
+  stepsGrid.append(foldable(el("div",{class:"card"+(!planned?" step-locked":devDone?" step-done":" step-current")}, stepHead("2","开发", planned?"":lockBadge(), !planned?"locked":devDone?"done":"current"),
     el("div",{class:"row"}, ...devBtns),
     allDone ? el("div",{style:"margin-top:8px"}, el("span",{class:"mergechip done"},"✓ 本轮任务已全部完成")) : "",
     (ov.concurrency || ov.process_probe === false) ? el("div",{class:"hint"},
@@ -781,7 +789,9 @@ function renderDetail(){
   stepsGrid.append(accCard);
 
   const canMerge = acc.status==="APPROVED" && !running;
-  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, stepHead("4","检查集成分支，合并到 main", planned?"":lockBadge()),
+  const mergeReady = canMerge && !!(integ && integ.commits.length);
+  const mergeDone = planned && acc.status==="APPROVED" && !acc.stale && !(integ && integ.commits.length);
+  stepsGrid.append(foldable(el("div",{class:"card"+(!planned?" step-locked":mergeDone?" step-done":mergeReady?" step-current":"")}, stepHead("4","检查集成分支，合并到 main", planned?"":lockBadge(), !planned||(!mergeDone&&!mergeReady)?"locked":mergeDone?"done":"current"),
     integ && integ.commits.length ? [
       acc.status!=="APPROVED" && acc.status!=="NO_PLAN" ? el("div",{class:"problems"},el("li",{},"还没通过人工验收，验收通过后才能合并。")) : "",
       el("div",{class:"row"}, el("span",{},"集成分支 "),
@@ -932,8 +942,11 @@ function slimAcceptance(p, acc){
   // The run page keeps only a pointer; the approval itself (readiness
   // checklist, Manager report, note, decide buttons) lives in the issues
   // queue, which is the single place the user acts on it (R3).
-  const card = el("div",{class:"card"}, stepHead("3","整体验收"));
+  const plannedAcc = (p.total || 0) > 0;
   const accepted = acc.status === "APPROVED" && !acc.stale;
+  const accCurrent = !acc.stale && (acc.status==="NEEDS_MANAGER_CHECK" || acc.status==="AWAITING_HUMAN" || acc.status==="GAPS");
+  const card = el("div",{class:"card"+(!plannedAcc?" step-locked":accepted?" step-done":accCurrent?" step-current":"")},
+    stepHead("3","整体验收","", !plannedAcc?"locked":accepted?"done":accCurrent?"current":"locked"));
   const line = el("div",{class:"mini"},
     el("span",{class: accepted ? "c-ok" : ""}, ACC[acc.status] || acc.status),
     acc.stale ? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收") : "");
@@ -972,7 +985,9 @@ function acceptanceCard(p, running, planned){
   const modelDown = acc.manager?.payload?.manager_model_ok === false;
   const mAv = roleAvail("manager");
   const rejDown = downReason(["manager", "architect"]);
-  const card = el("div",{class:"card"+(planned?"":" step-locked")}, stepHead("3","整体验收", planned?"":lockBadge()),
+  const accDoneState = planned && acc.status==="APPROVED" && !acc.stale;
+  const accNowState = planned && !acc.stale && (acc.status==="NEEDS_MANAGER_CHECK" || acc.status==="AWAITING_HUMAN" || acc.status==="GAPS");
+  const card = el("div",{class:"card"+(planned?(accDoneState?" step-done":accNowState?" step-current":"") : " step-locked")}, stepHead("3","整体验收", planned?"":lockBadge(), !planned?"locked":accDoneState?"done":accNowState?"current":"locked"),
     el("div",{class:"mini"}, el("span",{},ACC[acc.status]||acc.status), acc.stale? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收"):""));
   if(acc.progress?.running){
     const STEP={tests:"跑测试",commands:"跑验收命令",contract:"校验契约",changes:"汇总改动",manager:"Manager 逐条对照",report:"生成报告"};
@@ -1661,7 +1676,7 @@ function renderDevelopers(d){
     const name = box.querySelector(".name");
     const nsig = (dev.name || "") + "|" + dev.id;
     if(box.dataset.nsig !== nsig){ box.dataset.nsig = nsig;
-      name.replaceChildren(roleIcon("developer"), document.createTextNode(dev.name || ("开发 " + dev.id)),
+      name.replaceChildren(roleIcon("developer", devLetter(dev.id)), document.createTextNode(dev.name || ("开发 " + dev.id)),
         ...(dev.name ? [el("small",{},"Developer"), el("span",{class:"devid"}, dev.id)] : []));
       name.title = dev.id; }
     const st = box.querySelector(".state");
@@ -1953,7 +1968,7 @@ function syncInspector(force){
   inspectSig=sig;
   const dispName = role==="developer" ? (name||inspectKey) : (AIDT.label("role",role).split(" ")[0]||role);
   const head=$("inspHead"); head.innerHTML="";
-  head.append(roleIcon(role), el("b",{},dispName),
+  head.append(roleIcon(role, role==="developer" ? devLetter(inspectKey) : null), el("b",{},dispName),
     el("span",{class:"hint"},role==="developer"
       ? (AIDT.label("role","developer")+" · "+inspectKey)
       : AIDT.label("role", role)),
@@ -2086,9 +2101,18 @@ const ROLE_ICONS = {
   developer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg>',
   reviewer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg>',
 };
-function roleIcon(role){
+// Instance letter for badges: developer-a -> "A", developer-b -> "B".
+// A bare "developer" (aggregate fallback roster) has no instance.
+function devLetter(id){
+  const m = /^developer-([a-z])$/i.exec(id || "");
+  return m ? m[1].toUpperCase() : null;
+}
+function roleIcon(role, letter){
   const s = el("span",{class:"role-ic "+role});
   s.innerHTML = ROLE_ICONS[role] || "";
+  // The letter renders via CSS attr(), not a text node: a text "A" before
+  // "开发 developer-a" would pollute the card name's innerText.
+  if(letter) s.append(el("span",{class:"role-letter","aria-hidden":"true","data-letter":letter}));
   return s;
 }
 for(const el2 of document.querySelectorAll(".agent .name[data-role]")){
@@ -2197,9 +2221,31 @@ function updateStatusBar(){
   const anyHuman = (ov.projects||[]).some(p=>{ const a=p.acceptance||{};
     return (a.status==="AWAITING_HUMAN" || a.status==="GAPS") && !a.stale; });
   const anyMgr = (ov.projects||[]).some(p=>(p.acceptance||{}).status==="NEEDS_MANAGER_CHECK");
-  $("sbDot").className = "dot" + (blocked ? " sb-err" : n ? " sb-run" : "");
-  $("sbState").textContent = blocked ? "有阻塞" : n ? "执行中"
+  // Roles whose last call failed but no task is BLOCKED/FAILED yet (the
+  // scheduler may still retry): the bar used to say 空闲 over red-bordered
+  // 失败 cards (UI review 图1). Name the count and jump to the first card.
+  const failedCards = [];
+  if(flowData){
+    const isFailed = info => !info.thinking && info.last_done &&
+      (info.last_done.status==="FAILED" || info.last_done.status==="ERROR");
+    for(const [role,info] of Object.entries(flowData.roles||{}))
+      if(isFailed(info)) failedCards.push("ag-"+role);
+    for(const dev of flowData.developers||[])
+      if(isFailed(dev)) failedCards.push("ag-"+dev.id);
+  }
+  const failedN = failedCards.length;
+  const showFailed = failedN > 0 && !blocked && !n;
+  $("sbDot").className = "dot" + (blocked || showFailed ? " sb-err" : n ? " sb-run" : "");
+  $("sbState").textContent = blocked ? "有阻塞" : showFailed ? `${failedN} 个角色失败` : n ? (failedN ? `执行中 · ${failedN} 个角色失败` : "执行中")
     : anyHuman ? "等你验收" : anyMgr ? "待 Manager 验收" : "空闲";
+  const sbItem = $("sbStateItem");
+  if(sbItem){
+    const canJump = failedN > 0 && !blocked;
+    sbItem.classList.toggle("sb-clickable", canJump);
+    sbItem.title = canJump ? "查看失败的角色" : "";
+    sbItem.onclick = canJump ? () => { showTab("run");
+      setTimeout(()=>document.getElementById(failedCards[0])?.scrollIntoView({behavior:"smooth", block:"center"}), 80); } : null;
+  }
   // "运行中 0" next to "空闲" said the same thing twice; only show a count
   // when something is actually running.
   $("sbRun").hidden = n === 0;

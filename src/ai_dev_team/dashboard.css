@@ -74,8 +74,8 @@ tr.jk-on { outline: 2px solid var(--accent); outline-offset: -2px; }
    Widths sum to 1164px, inside the card's 1170px content width at a
    1400px viewport (card padding 12px 14px). */
 #pane-calls th:nth-child(1) { width: 104px; }
-#pane-calls th:nth-child(2) { width: 140px; }
-#pane-calls th:nth-child(3) { width: 180px; }
+#pane-calls th:nth-child(2) { width: 172px; }
+#pane-calls th:nth-child(3) { width: 148px; }
 #pane-calls th:nth-child(4) { width: 104px; }
 #pane-calls th:nth-child(5) { width: 84px; }
 #pane-calls th:nth-child(6) { width: 150px; }
@@ -84,11 +84,15 @@ tr.jk-on { outline: 2px solid var(--accent); outline-offset: -2px; }
 #pane-calls th:nth-child(9) { width: 230px; }
 #pane-calls td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #pane-calls td.outprev { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 380px; }
-/* A failed call leads with the human-readable one-liner (v10.43): it
-   wraps to two lines inside the otherwise single-line preview cell. */
-#pane-calls td.outprev .call-err { white-space: normal; color: var(--err);
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-#pane-calls td.outprev .call-err-action { white-space: normal; color: var(--mute); }
+/* A failed call leads with the human-readable one-liner (v10.43), kept
+   on ONE line (UI review 图3/图4): summary + suggested action + hint are
+   inline spans the cell ellipsizes once. The old block + line-clamp
+   version grew the row to ~150px, repeated the same advice on every
+   failed row, and let red text spill past the card's right edge. The
+   full text stays one click away (the row opens the call) and in the
+   cell's title attribute. */
+#pane-calls td.outprev .call-err { color: var(--err); }
+#pane-calls td.outprev .call-err-action { color: var(--mute); }
 .diffstat .add { color: var(--mute); }
 .diffstat .del { color: var(--mute); }
 .mergechip { border: 1px solid var(--warn); color: var(--warn); border-radius: 99px; padding: 1px 8px; white-space: nowrap; }
@@ -151,8 +155,12 @@ th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); white-spac
 .TESTING, .REVIEWING { background: var(--review-soft); color: var(--review); }
 .REWORK { background: var(--err-soft); color: var(--err); }
 .MERGE_QUEUED, .MERGED { background: var(--info-soft); color: var(--info); }
-.COMPLETED { background: var(--surface-3); color: var(--mute); }
-.BLOCKED, .FAILED { background: var(--err); color: var(--on-err); }
+/* Soft fills, same as ui.css .st.* (UI review cross-page #1): one capsule
+   language app-wide. ui.css wins on specificity either way; these rules
+   state the same values so this file no longer claims a solid-red
+   variant that never rendered. */
+.COMPLETED { background: var(--ok-soft); color: var(--ok); }
+.BLOCKED, .FAILED { background: var(--err-soft); color: var(--err); }
 .CANCELLED { background: var(--surface-3); color: var(--mute); }
 
 .mono { font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-sm); }
@@ -200,6 +208,14 @@ body.embed header { position: static; background: transparent; border-bottom: 0;
    in a colspan cell, where it centred on the whole (overflowing) table
    and landed right of view (v10.20). */
 .calls-more { text-align: center; padding: 10px 0 4px; }
+.calls-more:empty { display: none; }
+.calls-more:not(:empty) { border-top: 1px solid var(--line); margin-top: 4px; }
+/* Empty run (UI review 图3): one statement, not four stacked layers.
+   The chips line already says 本次运行无任务。 — the heading, search box
+   and empty table card hide with it (body.board-empty, set from load()). */
+body.board-empty #tasksTitle { display: none; }
+body.board-empty #tableView { display: none; }
+body.board-empty .task-search { display: none; }
 /* Role icon in the calls table: the same small coloured icon the board
    uses (app.js roleIcon), shrunk for the dense table rows (v10.20). */
 #pane-calls .role-ic { display: inline-flex; align-items: center; justify-content: center;
@@ -209,6 +225,14 @@ body.embed header { position: static; background: transparent; border-bottom: 0;
 #pane-calls .role-ic.architect { background: var(--role-architect-soft); color: var(--role-architect); }
 #pane-calls .role-ic.developer { background: var(--role-developer-soft); color: var(--role-developer); }
 #pane-calls .role-ic.reviewer { background: var(--role-reviewer-soft); color: var(--role-reviewer); }
+/* Developer instance letter at the icon corner (UI review Top-5 #5),
+   sized down for the dense table icon. */
+#pane-calls .role-ic { position: relative; }
+#pane-calls .role-letter { position: absolute; right: -4px; bottom: -4px; min-width: 9px; height: 9px; padding: 0 1px;
+  box-sizing: border-box; border-radius: 99px; border: 1px solid var(--card);
+  background: var(--role-developer); color: #fff; font-size: 7px; font-weight: 700; line-height: 7px; text-align: center;
+  display: grid; place-items: center; }
+#pane-calls .role-letter::after { content: attr(data-letter); }
 
 tr.click { cursor: pointer; }
 

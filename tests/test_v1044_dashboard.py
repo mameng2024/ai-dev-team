@@ -30,7 +30,7 @@ from ai_dev_team.settings_server import make_handler
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "v1044-test"
 LONG_MODEL = "usage/model-" + "x" * 158  # 170 chars
-CALL_WIDTHS = [104, 140, 180, 104, 84, 150, 88, 84, 230]
+CALL_WIDTHS = [104, 172, 148, 104, 84, 150, 88, 84, 230]
 
 
 def _launch(p):

@@ -298,7 +298,7 @@ def test_static_markers():
     js = (ROOT / "src" / "ai_dev_team" / "settings.js").read_text(encoding="utf-8")
     css = (ROOT / "src" / "ai_dev_team" / "settings.css").read_text(encoding="utf-8")
     assert "executorSuffix" not in js
-    assert "function roleIcon(role)" in js and "ROLE_ICONS" in js
+    assert "function roleIcon(role, letter)" in js and "ROLE_ICONS" in js
     assert ".defaults-grid" in css and ".def-item" in css
     assert ".check-badge" in css and "margin-block: 8px" in css
 

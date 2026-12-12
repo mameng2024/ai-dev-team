@@ -188,8 +188,15 @@ details.adv .card { margin-top: 10px; border: none; background: transparent; pad
 
 /* Role icon chip on agent card titles (v10.44, Fable 2-8): same set as
    the run page (app.css). */
-.role-ic { display: inline-flex; align-items: center; justify-content: center; align-self: center;
+.role-ic { display: inline-flex; align-items: center; justify-content: center; align-self: center; position: relative;
   width: 22px; height: 22px; border-radius: 6px; flex: none; }
+/* Developer instance letter at the icon corner (UI review Top-5 #5),
+   matching the run page and the board. */
+.role-letter { position: absolute; right: -5px; bottom: -5px; min-width: 11px; height: 11px; padding: 0 2px;
+  box-sizing: border-box; border-radius: 99px; border: 1px solid var(--card);
+  background: var(--role-developer); color: #fff; font-size: 8px; font-weight: 700; line-height: 9px; text-align: center;
+  display: grid; place-items: center; }
+.role-letter::after { content: attr(data-letter); }
 .role-ic svg { width: 14px; height: 14px; stroke-width: 2.4; }
 .role-ic.manager { background: var(--role-manager-soft); color: var(--role-manager); }
 .role-ic.architect { background: var(--role-architect-soft); color: var(--role-architect); }

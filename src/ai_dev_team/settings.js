@@ -647,11 +647,18 @@ const ROLE_ICONS = {
   developer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg>',
   reviewer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg>',
 };
-function roleIcon(role){
+function roleIcon(role, letter){
   const s=document.createElement("span");
   s.className="role-ic "+role;
   s.innerHTML=ROLE_ICONS[role]||"";
+  // CSS attr() rendering keeps the letter out of the title's textContent.
+  if(letter){ const b=document.createElement("span"); b.className="role-letter"; b.dataset.letter=letter; b.setAttribute("aria-hidden","true"); s.append(b); }
   return s;
+}
+// Instance letter for badges: developer-a -> "A", developer-b -> "B".
+function devLetter(id){
+  const m = /^developer-([a-z])$/i.exec(id || "");
+  return m ? m[1].toUpperCase() : null;
 }
 // Agent roles are uppercase ("DEVELOPER"); worker ids carry a suffix
 // ("developer-a") — both fold to the base role.
@@ -757,7 +764,7 @@ function renderAgents(){
     const execNoteRow = a.role==="DEVELOPER"
       ? el("div",{class:"hint ctrl-note"}, executorBlurb(a.executor)) : null;
     box.append(el("div",{class:"card",id:"ag-card-"+id},
-      el("div",{class:"title"},roleIcon(roleBase(a.role)),el("b",{title:a.name || cnRole || id},a.name || cnRole || id),
+      el("div",{class:"title"},roleIcon(roleBase(a.role), a.role==="DEVELOPER" ? devLetter(id) : null),el("b",{title:a.name || cnRole || id},a.name || cnRole || id),
         (a.name || cnRole) && (a.name || cnRole) !== id ? el("span",{class:"hint mono",title:id},id) : "",
         ...(delBtn ? [el("span",{style:"flex:1"}), delBtn] : [])),
       el("div",{class:"hint"},roleDesc),
@@ -783,9 +790,11 @@ function renderAgents(){
         el("button",{class:"btn-sm",onclick:()=>testModel(a.model,a.reasoning,out,a.executor)},"测试"),
         el("button",{class:"btn-sm",title:"从当前厂商里挑一个能力最强的模型",onclick:()=>applyRecommended(a,out)},"推荐模型")),
       fbRow,
-      // v10.50 U-2: one primary button per card — the action the card exists
-      // for is accent-filled; 测试/推荐模型 stay plain bordered secondaries.
-      el("div",{class:"row ctrl-note"},el("button",{class:"btn-sm primary",onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out,a.executor);}}, "依次测试全部"))
+      // Plain secondary (UI review cross-page #4), reversing v10.50 U-2:
+      // five accent-filled buttons on one page meant no primary at all.
+      // 测试/推荐模型 are the same weight; this row just runs them in
+      // sequence, so it reads as part of the same button group.
+      el("div",{class:"row ctrl-note"},el("button",{class:"btn-sm",onclick:async()=>{for(const m of [a.model,...(a.fallbacks||[])]) await testModel(m,a.reasoning,out,a.executor);}}, "依次测试全部"))
     ));
     syncProvWarn(); syncProvSrc();
   }

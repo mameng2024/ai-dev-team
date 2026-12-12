@@ -66,6 +66,10 @@ async function load(){
   const picks=[["全部任务",total,""],["进行中",inProg,"IN_PROGRESS"], ["就绪",counts.READY||0,"READY"],
                ["等待依赖",counts.PENDING||0,"PENDING"], ["阻塞/失败",blkFail,"BLOCKED_OR_FAILED"],
                ["完成",doneClosed,"DONE_OR_CLOSED"]];
+  // Empty run: one statement only (UI review 图3) — body.board-empty hides
+  // the 任务 heading, the search box and the empty table card, and no
+  // empty-body row is appended below.
+  document.body.classList.toggle("board-empty", total === 0 && !d.note);
   if(total === 0 && !d.note){
     c.append(el("div",{class:"chips-empty"},"本次运行无任务。"));
   } else {
@@ -95,8 +99,7 @@ async function load(){
   // just says 任务, and the empty states still explain why there is nothing.
   document.getElementById("runHint").textContent = d.run ? "" : allTasks.length
     ? "（本次启动暂无新运行，以下为历史任务）" : "（本次启动还没有运行）";
-  if(!tasks.length) tb.append(el("tr",{},el("td",{colspan:7,class:"mute"},
-    d.run?"没有匹配当前筛选的任务。":"本次启动还没有运行。点「项目与运行」开始一次规划或开发，计数会从 0 开始。")));
+  if(!tasks.length && allTasks.length) tb.append(el("tr",{},el("td",{colspan:7,class:"mute"},"没有匹配当前筛选的任务。")));
   for(const t of tasks){
     const notes=t.rework_notes||[]; const lastNote=notes.length?notes[notes.length-1]:"";
     const rv=(t.last_review||"").trim();
@@ -198,7 +201,7 @@ function renderLive(d, box){
   const seen=new Set(), row=el("div",{class:"livebar"},el("span",{class:"mute"},"当前运行模型"));
   for(const a of calls){
     const key=(a.role||"")+":"+(a.model||""); if(seen.has(key)) continue; seen.add(key);
-    const who=ROLE[a.role]||a.role||"模型";
+    const who=roleLabel(a.role)||"模型";
     row.append(el("span",{class:"modelchip",title:(a.role||"")+" · "+(a.model||"")},
       who+" · "+modelLabel(a.model)));
     if(seen.size>=6) break;
@@ -429,11 +432,26 @@ const ROLE_ICONS = {
   developer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg>',
   reviewer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg>',
 };
-function roleIcon(role){
+function roleIcon(role, letter){
   const s=document.createElement("span");
   s.className="role-ic "+role;
   s.innerHTML=ROLE_ICONS[role]||"";
+  // CSS attr() rendering keeps the letter out of the cell's textContent.
+  if(letter){ const b=document.createElement("span"); b.className="role-letter"; b.dataset.letter=letter; b.setAttribute("aria-hidden","true"); s.append(b); }
   return s;
+}
+// Instance letter for badges: developer-a -> "A", developer-b -> "B".
+function devLetter(id){
+  const m = /^developer-([a-z])$/i.exec(id || "");
+  return m ? m[1].toUpperCase() : null;
+}
+// One role naming everywhere (UI review Top-5 #5): 中文名 + 实例名.
+// The calls table recorded the worker id ("developer-a") with no Chinese
+// name and no letter badge, so Developer A/B differed by one easily
+// missed trailing letter in a truncating column.
+function roleLabel(role){
+  if((role||"").toLowerCase().startsWith("developer")) return "开发 " + role;
+  return ROLE[role] || role || "";
 }
 // Calls record the worker id ("developer-a"), not the base role.
 function roleBase(role){
@@ -471,7 +489,7 @@ function renderCalls(){
       : el("span",{class:"st "+c.status},CALLST[c.status]||c.status);
     const row=el("tr",{class:"click",title:"点击查看完整输入和输出"},
       el("td",{class:"mute aux",style:"white-space:nowrap"},ago(c.created_at)),
-      el("td",{},roleIcon(roleBase(c.role))," ",(ROLE[c.role]||c.role)+(KIND[c.kind]?` · ${KIND[c.kind]}`:"")),
+      el("td",{title:c.role||""},roleIcon(roleBase(c.role), devLetter(c.role))," ",roleLabel(c.role)+(KIND[c.kind]?` · ${KIND[c.kind]}`:"")),
       el("td",{class:"mono mute modelcol aux",title:c.model||""},c.model||""),
       el("td",{class:"mono",title:c.task_id||""},shortTaskId(c.task_id)),
       el("td",{},statusCell),
@@ -483,17 +501,18 @@ function renderCalls(){
       el("td",{class:"num"},(!unmetered && c.cost_usd!=null)
         ? AIDT.fmt.usd(c.cost_usd)
         : el("span",{title:unmetered?"未计量：执行器没有上报这次调用的用量，金额估算不含这类调用":""},"—")),
-      el("td",{class:"num"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
-      el("td",{class:"mute outprev"},
-        // A failed call leads with the human-readable one-liner (v10.43);
-        // the raw output stays one click away in the modal.
+      el("td",{class:"num"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:(secs(c.duration_ms) || "—")),
+      el("td",{class:"mute outprev", title:(failed && c.error_summary)
+          ? c.error_summary.summary + (c.error_summary.action ? "\n建议：" + c.error_summary.action : "") : undefined},
+        // A failed call leads with the human-readable one-liner (v10.43),
+        // kept to a single ellipsized line (UI review 图3/图4): summary,
+        // suggested action and the click hint are inline spans; the raw
+        // output stays one click away in the modal.
         (failed && c.error_summary)
-          ? el("div",{class:"call-err",title:c.error_summary.summary},c.error_summary.summary)
-          : summarizeOutput(c.output_preview) || "—",
-        (failed && c.error_summary?.action)
-          ? el("div",{class:"call-err-action",title:c.error_summary.action},c.error_summary.action)
-          : "",
-        failed?el("span",{class:"call-view-hint"},"点击查看详情 ›"):""));
+          ? [el("span",{class:"call-err"},c.error_summary.summary),
+             c.error_summary.action ? el("span",{class:"call-err-action"}," · " + c.error_summary.action) : "",
+             el("span",{class:"call-view-hint"},"点击查看详情 ›")]
+          : summarizeOutput(c.output_preview) || "—"));
     row.onclick=()=>openCall(c.id); tb.append(row);
   }
   // "加载更多" lives under the table, not in a colspan cell: inside the
@@ -537,7 +556,7 @@ function closeCallModal(){
 async function openCall(id){
   const r=await fetch("/api/calls/"+id,{headers:{"X-Token":TOKEN}}); if(!r.ok) return;
   const c=await r.json(); openText={in:c.input_text,out:c.output_text};
-  document.getElementById("callTitle").textContent=`${ROLE[c.role]||c.role} · ${c.model||""} · ${CALLST[c.status]||c.status}${c.task_id?" · "+c.task_id:""}`;
+  document.getElementById("callTitle").textContent=`${roleLabel(c.role)} · ${c.model||""} · ${CALLST[c.status]||c.status}${c.task_id?" · "+c.task_id:""}`;
   document.getElementById("callIn").textContent=c.input_text||"（空）";
   // A failed call leads with the human-readable one-liner (v10.43);
   // the raw output follows unchanged below it.

@@ -274,8 +274,9 @@ def test_lastdone_row_has_divider(tmp_path):
 
 
 def test_legend_has_error_entry(tmp_path):
-    """2-6: the flow legend carries a 失败 entry — a red ring, distinct
-    from the solid red 阻塞 dot."""
+    """2-6: the flow legend carries a 失败 entry — a miniature capsule in
+    the same soft-red fill as the card's 失败 capsule, kept distinct from
+    阻塞 by shape (pill vs square corner)."""
     srv, url = _server(tmp_path / "legend-err")
     try:
         with sync_playwright() as p:
@@ -294,14 +295,15 @@ def test_legend_has_error_entry(tmp_path):
               const blkDot = document.querySelector('.flowlegend i.blk');
               const ce = getComputedStyle(errDot), cb = getComputedStyle(blkDot);
               return {items, errBg: ce.backgroundColor,
-                      errBorder: ce.borderTopWidth + ' ' + ce.borderTopColor,
-                      blkBg: cb.backgroundColor,
+                      errBorderColor: ce.borderTopColor,
+                      errRadius: ce.borderTopLeftRadius, blkRadius: cb.borderTopLeftRadius,
+                      blkBg: cb.backgroundColor, errSoft: probe('var(--err-soft)'),
                       errRed: probe('var(--err)')}; }""")
             assert "失败" in m["items"], m
-            assert m["errBg"] == "rgba(0, 0, 0, 0)", m
-            assert m["errBorder"] == "2px " + m["errRed"], m
-            assert m["blkBg"] == m["errRed"], m
-            assert m["errBg"] != m["blkBg"], m
+            assert m["errBg"] == m["errSoft"], m
+            assert m["errBorderColor"] == m["errRed"], m
+            assert m["blkBg"] == m["errSoft"], m
+            assert m["errRadius"] != m["blkRadius"], m
             assert not errors
             browser.close()
     finally:

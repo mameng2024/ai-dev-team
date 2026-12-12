@@ -180,10 +180,18 @@ iframe { border: 0; width: 100%; height: 100%; background: var(--bg); }
    button, and the smaller box no longer inflates the row height. The h3 is
    a flex row with align-items:center, so the circle and the title share one
    centre line; the digit is centred in the circle by grid. */
-.stepnum { flex: none; display: grid; place-items: center;
+.stepnum { flex: none; display: grid; place-items: center; box-sizing: border-box;
   width: 24px; height: 24px; padding: 0; border-radius: 50%; background: #3b5bdb; color: #fff;
   font-family: Inter, var(--font-sans); font-size: 13px; font-weight: 600; line-height: 1;
   font-variant-numeric: tabular-nums; }
+/* Three badge states (UI review Top-5 #1): done reads green with a tick,
+   current keeps the solid blue, upcoming/locked is a grey outline. The
+   digit stays in the DOM (headings still read "2 开发" for tests and
+   screen readers); the tick only replaces it visually via ::after. */
+.stepnum.is-done { background: var(--ok); font-size: 0; }
+.stepnum.is-done::after { content: "✓"; font-size: 13px; font-weight: 700; line-height: 1; }
+.stepnum.is-locked { background: transparent; border: 1.5px solid var(--line-strong); color: var(--mute); }
+.card.step-locked .stepnum { background: transparent; border: 1.5px solid var(--line-strong); color: var(--mute); }
 .steptitle { font-size: 16px; font-weight: 600; line-height: 1.3; min-width: 0; }
 /* The title text already starts with a space, so 4px here reads as the
    requested 8px between circle and word. */
@@ -362,7 +370,18 @@ textarea { min-height: 96px; resize: vertical; }
 .acc-evidence { white-space: pre-wrap; font-size: var(--text-sm); color: var(--mute); }
 .acc-shots { flex-wrap: wrap; gap: 6px; }
 .acc-shot { height: 90px; border: 1px solid var(--line); border-radius: 6px; }
-.commits { font: var(--text-sm)/1.6 var(--font-mono, ui-monospace, Menlo, monospace); color: var(--mute); max-height: 120px; overflow: auto; }
+/* Commit records sit in their own quiet block (UI review 图2), not as bare
+   lines competing with the step's explanatory text. */
+.commits { font: var(--text-sm)/1.6 var(--font-mono, ui-monospace, Menlo, monospace); color: var(--mute);
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+  max-height: 120px; overflow: auto; }
+/* .problems is a div of <li>s (step 4 notice, acceptance follow-ups): give
+   the marker its own inset box so the disc never falls outside the card's
+   padding (UI review 图2). */
+.problems { list-style: none; margin: 0 0 8px; padding: 0; font-size: var(--text-sm); }
+.problems li { position: relative; padding-left: 16px; }
+.problems li::before { content: ""; position: absolute; left: 0; top: 7px; width: 6px; height: 6px;
+  border-radius: 50%; background: var(--warn); }
 .copy { font: var(--text-sm) var(--font-mono, ui-monospace, Menlo, monospace); background: var(--surface-3); border-radius: 8px; padding: 8px; word-break: break-all; }
 .empty { color: var(--mute); font-size: var(--text-base); }
 
@@ -442,15 +461,18 @@ textarea { min-height: 96px; resize: vertical; }
   box-shadow: var(--shadow-md); }
 .legend-wrap:hover .legend-pop, .legend-wrap:focus-within .legend-pop { display: flex; }
 .flowlegend { display: flex; gap: 10px; font-size: var(--text-xs); color: var(--mute); flex-wrap: wrap; }
-.flowlegend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: middle; margin-right: 4px; background: var(--line-strong); }
-.flowlegend i.ring { background: var(--accent); }
-.flowlegend i.wait { background: var(--warn); }
-.flowlegend i.blk { background: var(--err); border-radius: 2px; }
-/* 失败 gets a red ring, not the solid red dot of 阻塞 (v10.47, Fable 2-6):
-   both states use red, so the shape carries the difference — hollow ring
-   vs solid square. The same pairing shows on the cards themselves. */
-.flowlegend i.err { background: transparent; border: 2px solid var(--err); box-sizing: border-box; }
-.flowlegend i.un { background: transparent; border: 2px dashed var(--warn); box-sizing: border-box; }
+/* Legend swatches are miniature capsules (UI review 图1): the marker in
+   the legend is the marker on the card — soft fill + coloured border — so
+   失败 reads the same way in both places. 阻塞 keeps a squarer shape and
+   不可用 a dashed border, so the three red/amber states still differ by
+   shape, not colour alone (v10.47, Fable 2-6). */
+.flowlegend i { display: inline-block; width: 16px; height: 9px; border-radius: 99px; box-sizing: border-box;
+  vertical-align: middle; margin-right: 4px; background: var(--surface-3); border: 1px solid var(--line-strong); }
+.flowlegend i.ring { background: var(--accent-soft); border-color: var(--accent); }
+.flowlegend i.wait { background: var(--warn-soft); border-color: var(--warn); }
+.flowlegend i.blk { background: var(--err-soft); border-color: var(--err); border-radius: 2px; }
+.flowlegend i.err { background: var(--err-soft); border-color: var(--err); }
+.flowlegend i.un { background: var(--warn-soft); border: 1px dashed var(--warn); }
 .flowedge-note { display: inline-flex; align-items: center; font-size: var(--text-xs); color: var(--mute); white-space: nowrap; }
 .flowedge-note i { display: inline-block; width: 16px; border-top: 3px dashed var(--accent); margin-right: 5px; }
 
@@ -574,8 +596,16 @@ textarea { min-height: 96px; resize: vertical; }
 .calltext { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px;
   padding: 8px 10px; font-size: var(--text-xs); max-height: 260px; overflow: auto;
   white-space: pre-wrap; word-break: break-word; margin: 6px 0 2px; }
-.role-ic { display: inline-flex; align-items: center; justify-content: center; align-self: center;
+.role-ic { display: inline-flex; align-items: center; justify-content: center; align-self: center; position: relative;
   width: 22px; height: 22px; border-radius: 6px; flex: none; }
+/* Instance letter at the icon's corner (UI review Top-5 #5): Developer A/B
+   share an icon and colour, so the corner badge carries the difference
+   instead of one easily-missed letter at the end of a long id. */
+.role-letter { position: absolute; right: -5px; bottom: -5px; min-width: 11px; height: 11px; padding: 0 2px;
+  box-sizing: border-box; border-radius: 99px; border: 1px solid var(--surface-2);
+  background: var(--role-developer); color: #fff; font-size: 8px; font-weight: 700; line-height: 9px; text-align: center;
+  display: grid; place-items: center; }
+.role-letter::after { content: attr(data-letter); }
 .role-ic svg { width: 14px; height: 14px; stroke-width: 2.4; }
 .role-ic.manager { background: var(--role-manager-soft); color: var(--role-manager); }
 .role-ic.architect { background: var(--role-architect-soft); color: var(--role-architect); }
@@ -599,7 +629,19 @@ textarea { min-height: 96px; resize: vertical; }
    when the colour is lost (low-contrast screen, colour-blind reader). */
 .agent.blocked .state::before { content: "⏸ "; }
 .agent.errored .state::before { content: "✕ "; }
-
+/* Cascade fix (UI review 图1): a failed card also carries .done (it has a
+   last_done), and .done sat below the old .errored rule at equal
+   specificity — so 失败 rendered as the grey 空闲 capsule. The errored
+   colour now re-asserts itself after .done, and outranks 不可用: a failed
+   call outranks a missing key on the same card. The same .done collision
+   greyed out 不可用 on finished cards, so it re-asserts here too —
+   ordered before the errored rule so errored+unavail stays red. */
+.agent.done.unavail .state { background: var(--warn-soft); color: var(--warn); }
+.agent.done.errored .state, .agent.errored.unavail .state { background: var(--err-soft); color: var(--err); }
+.agent.blocked.unavail .state { background: var(--err-soft); color: var(--err); }
+/* Status-bar state becomes a jump target when roles have failed. */
+.sb-item.sb-clickable { cursor: pointer; }
+.sb-item.sb-clickable:hover #sbState { text-decoration: underline; }
 .agent .meta { font-size: var(--text-xs); color: var(--mute); margin-top: 2px; }
 /* The time row sits 8px below whatever precedes it, behind a fine line
    (v10.47, Fable 2-4). :not(:empty) so an idle card with no last run shows

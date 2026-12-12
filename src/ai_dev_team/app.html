@@ -55,7 +55,7 @@
 <div class="conn-banner" id="connBanner" role="status" hidden>与本地服务连接中断，正在重连…</div>
 <div class="statusbar pywebview-drag-region" id="statusBar">
   <span class="sb-item">项目 <button type="button" class="sb-proj-btn" id="sbProjBtn">—</button></span>
-  <span class="sb-item"><span class="dot" id="sbDot"></span><span id="sbState">空闲</span></span>
+  <span class="sb-item" id="sbStateItem"><span class="dot" id="sbDot"></span><span id="sbState">空闲</span></span>
   <span class="sb-item" id="sbRun">运行中 0</span>
   <span class="sb-slot" id="sbPending"></span>
   <span class="spacer"></span>
@@ -71,8 +71,9 @@
         <button type="button" class="btn btn-sm quiet" id="errDismiss" title="把当前全部错误与警告标为已处理，隐藏这张卡；有新错误时卡片会重新出现">全部标为已处理</button></div>
       <div id="errList"></div>
     </div>
-    <div id="step1"></div>
-    <div id="flowAcc"></div>
+    <!-- 团队协作 sits above the numbered steps (UI review Top-5 #1): an
+         unnumbered card between 1 and 2 broke the 1-2-3-4 sequence, so the
+         steps now read continuously under it. -->
     <div class="card" id="flowCard">
       <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
         <span class="flowlegend"><span><i class="ring"></i>工作中</span><span><i class="wait"></i>等我处理</span><span><i class="blk"></i>阻塞</span><span><i class="err"></i>失败</span><span><i></i>空闲</span><span><i class="un"></i>不可用</span></span><span class="flowedge-note"><i></i>交接中</span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><button type="button" class="btn btn-sm" id="replayBtn">回放</button></div>
@@ -97,6 +98,8 @@
         <div id="inspBody"></div>
       </div>
     </div>
+    <div id="step1"></div>
+    <div id="flowAcc"></div>
     <div class="col" id="detail"></div>
   </div>
 
