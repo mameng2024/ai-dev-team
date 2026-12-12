@@ -7,39 +7,171 @@ both win the same transition. LLMs never write here directly; the scheduler does
 from __future__ import annotations
 
 import json
+import logging
+import os
 import sqlite3
-import time
-import uuid
 from collections.abc import Iterable
 
 from .db import Database
-from .domain import Claim, ReviewResult, TaskSpec, TaskStatus
+from .domain import TaskSpec, TaskStatus
+from .store.calls import CallStore
+from .store.errors import TransitionError
+from .store.events import EventStore
+from .store.executions import ExecutionStore
+from .store.plans import PlanStore
+from .store.reviews import ReviewStore
+from .store.runs import RunStore
+from .store.views import ViewStore
+
+log = logging.getLogger(__name__)
 
 S = TaskStatus
 
+
+def _pid_alive(pid: int | None) -> bool:
+    """Best-effort check that the process which took a lease still exists.
+
+    A stale pid can in theory be reused by an unrelated process; then the lease is
+    simply recovered later, at expiry. On Windows ``os.kill`` would terminate the
+    process, so OpenProcess is used there instead.
+    """
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED
+        if handle:
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return True
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+class ProcessProbe:
+    """Best-effort process liveness with an explicit "unsupported" state.
+
+    Windows OpenProcess can fail under a packaged app or restricted account. When the
+    probe is unavailable, lease recovery must fall back to expiry time instead of
+    treating every worker as dead.
+    """
+
+    def __init__(self, probe=None):
+        self._probe = probe
+        self.usable: bool | None = None
+
+    def alive(self, pid: int | None) -> bool | None:
+        if not pid or pid <= 0:
+            return False
+        try:
+            raw = (self._probe or _pid_alive)(pid)
+            if raw is None:
+                self.usable = None
+                return None
+            self.usable = True
+            return bool(raw)
+        except (OSError, AttributeError):
+            self.usable = False
+            return None
+
+    def self_check(self) -> bool:
+        self.usable = self.alive(os.getpid()) is True
+        return self.usable
+
+
 # Rule 1: legal transitions only.
 ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
-    S.PENDING: {S.READY, S.BLOCKED},
-    S.READY: {S.ASSIGNED, S.BLOCKED},
-    S.ASSIGNED: {S.RUNNING, S.READY, S.FAILED},
-    S.RUNNING: {S.TESTING, S.READY, S.REWORK, S.FAILED},
-    S.TESTING: {S.REVIEWING, S.REWORK, S.FAILED},
-    S.REVIEWING: {S.MERGE_QUEUED, S.REWORK, S.BLOCKED},
-    S.REWORK: {S.READY, S.BLOCKED},
-    S.MERGE_QUEUED: {S.MERGED, S.REWORK, S.BLOCKED},
+    S.PENDING: {S.READY, S.BLOCKED, S.CANCELLED},
+    S.READY: {S.ASSIGNED, S.BLOCKED, S.CANCELLED},
+    S.ASSIGNED: {S.RUNNING, S.READY, S.PENDING, S.FAILED, S.BLOCKED},
+    # PENDING here is lease recovery only: the run died because its worker vanished,
+    # and a dependency had been reopened, so the task must wait in the queue again
+    # (promote_ready brings it back once the dependency is COMPLETED).
+    S.RUNNING: {S.TESTING, S.READY, S.PENDING, S.REWORK, S.FAILED, S.BLOCKED,
+                S.COMPLETED,
+                # v10.38: a verification/obsolete completion whose attempt branch
+                # holds files not on integration routes them through the merge
+                # queue instead of stranding them (T092).
+                S.MERGE_QUEUED},
+    S.TESTING: {S.REVIEWING, S.REWORK, S.FAILED, S.CANCELLED},
+    S.REVIEWING: {S.MERGE_QUEUED, S.REWORK, S.BLOCKED, S.CANCELLED},
+    S.REWORK: {S.READY, S.BLOCKED, S.CANCELLED},
+    S.MERGE_QUEUED: {S.MERGED, S.REWORK, S.BLOCKED, S.CANCELLED},
     S.MERGED: {S.COMPLETED},
-    S.BLOCKED: {S.READY, S.PENDING},
-    S.FAILED: {S.READY, S.BLOCKED},
-    S.COMPLETED: set(),
+    S.BLOCKED: {S.READY, S.PENDING, S.CANCELLED, S.COMPLETED},
+    # v10.46: BLOCKED -> COMPLETED only via resolve_dispute(support) — a human
+    # ruling the developer is right on a verification task, with a passing
+    # TEST_REPORT as evidence. Never a silent transition.
+    S.FAILED: {S.READY, S.BLOCKED, S.CANCELLED},
+    # only via reopen_task(reason=...), never a silent transition. PENDING is the
+    # reopened-but-waiting-for-a-dependency state; the task cannot be claimed there.
+    S.COMPLETED: {S.READY, S.PENDING},
+    S.CANCELLED: set(),
 }
-
-
-class TransitionError(ValueError):
-    pass
 
 
 class DependencyError(ValueError):
     pass
+
+
+_TRANSITION_HINTS = {
+    (S.PENDING, S.READY): "Next: run promote_ready() after all dependencies are COMPLETED.",
+    (S.READY, S.ASSIGNED): "Next: let scheduler.claim_next() lease the task to a worker.",
+    (S.ASSIGNED, S.RUNNING): "Next: scheduler.mark_running() after the worker starts.",
+    (S.RUNNING, S.TESTING): "Next: finish_execution(success=True) from the scheduler.",
+    (S.TESTING, S.REVIEWING): "Next: start_review() after the test gate passes.",
+    (S.REVIEWING, S.MERGE_QUEUED): "Next: apply_review(PASS); a REWORK verdict goes back to READY.",
+    (S.RUNNING, S.MERGE_QUEUED): "Next: complete_obsolete/complete_verification with "
+                                  "merge_queued=True when the attempt branch holds files "
+                                  "not on integration (v10.38).",
+    (S.MERGE_QUEUED, S.MERGED): "Next: let the merge queue record_merge() into integration.",
+    (S.MERGED, S.COMPLETED): "Next: mark the task COMPLETED after integration verification.",
+    (S.BLOCKED, S.READY): "Next: retry_blocked() after fixing the cause (or re-plan).",
+    (S.BLOCKED, S.COMPLETED): "Next: resolve_dispute(support) after a human rules the developer "
+                              "is right — verification tasks only, with a passing TEST_REPORT. "
+                              "A human ruling never invents a contract pass: tasks with "
+                              "contract_refs still need a passing CONTRACT_REPORT.",
+    (S.FAILED, S.READY): "Next: retry the task from the scheduler/rework path, not directly.",
+    (S.REWORK, S.READY): "Next: apply_review(REWORK) requeues it; do not force READY.",
+    (S.COMPLETED, S.READY): "Next: reopen_task(task_id, reason=...) for a task that was "
+                            "marked complete without real work; it is audited.",
+}
+
+
+def _transition_hint(current: TaskStatus, new_status: TaskStatus) -> str:
+    specific = _TRANSITION_HINTS.get((current, new_status))
+    allowed = ", ".join(sorted(s.value for s in ALLOWED[current])) or "none"
+    if specific:
+        return f"{specific} Allowed from {current.value}: {allowed}."
+    return (f"Next: find the owning component (scheduler, test/review pipeline, merge queue, "
+            f"or plan supersede). Allowed from {current.value}: {allowed}.")
+
+
+def downstream_tasks(conn: sqlite3.Connection, task_id: str,
+                     transitive: bool = True) -> list[str]:
+    """Tasks depending on ``task_id`` (optionally transitive), from one connection."""
+    rows = conn.execute("SELECT task_id FROM task_dependencies WHERE depends_on_task_id=?",
+                        (task_id,)).fetchall()
+    found = [r[0] for r in rows]
+    if not transitive:
+        return found
+    seen = set(found)
+    queue = list(found)
+    while queue:
+        current = queue.pop()
+        for r in conn.execute(
+                "SELECT task_id FROM task_dependencies WHERE depends_on_task_id=?",
+                (current,)).fetchall():
+            if r[0] not in seen:
+                seen.add(r[0])
+                found.append(r[0])
+                queue.append(r[0])
+    return found
 
 
 def find_cycle(edges: dict[str, set[str]]) -> list[str] | None:
@@ -71,9 +203,15 @@ def find_cycle(edges: dict[str, set[str]]) -> list[str] | None:
     return None
 
 
-class TaskRepository:
-    def __init__(self, db: Database):
+class TaskRepository(RunStore, CallStore, PlanStore, ExecutionStore, ReviewStore,
+                     ViewStore, EventStore):
+    def __init__(self, db: Database, run_id: str | None = None):
         self.db = db
+        # Set by a job process (via AI_DEV_TEAM_RUN_ID): every write it makes is tagged
+        # with that run, so history never has to be reconstructed from timestamps.
+        self.run_id = run_id
+        self.process_probe = ProcessProbe()
+        self.process_probe.self_check()
 
     # ------------------------------------------------------------------ setup
     def create_project(self, project_id: str, name: str, repo_path: str, branch: str = "main"):
@@ -97,54 +235,81 @@ class TaskRepository:
                 (agent_id, role, model_id),
             )
 
+    # ------------------------------------------------------------------- runs
+
+
+
+
+
+
+
+
     # ------------------------------------------------------------------ tasks
     def create_task(self, task: TaskSpec) -> None:
         self.create_tasks([task])
 
     def create_tasks(self, tasks: Iterable[TaskSpec]) -> None:
         """Insert a batch atomically. Rejects unknown dependencies and cycles (rule 3)."""
-        tasks = list(tasks)
         with self.db.transaction() as conn:
-            new_ids = {t.id for t in tasks}
-            if len(new_ids) != len(tasks):
-                raise DependencyError("duplicate task ids in batch")
-            existing = {r[0] for r in conn.execute("SELECT id FROM tasks")}
-            clash = new_ids & existing
-            if clash:
-                raise DependencyError(f"task ids already exist: {sorted(clash)}")
-            known = existing | new_ids
-            edges: dict[str, set[str]] = {}
-            for r in conn.execute("SELECT task_id, depends_on_task_id FROM task_dependencies"):
-                edges.setdefault(r[0], set()).add(r[1])
-            for t in tasks:
-                missing = [d for d in t.dependencies if d not in known]
-                if missing:
-                    raise DependencyError(f"{t.id} depends on unknown tasks {missing}")
-                if t.id in t.dependencies:
-                    raise DependencyError(f"{t.id} depends on itself")
-                edges.setdefault(t.id, set()).update(t.dependencies)
-            cycle = find_cycle(edges)
-            if cycle:
-                raise DependencyError("dependency cycle: " + " -> ".join(cycle))
-            for t in tasks:
+            self._insert_tasks(conn, tasks)
+
+    def _insert_tasks(self, conn, tasks: Iterable[TaskSpec]) -> None:
+        """Validate and insert tasks on the caller's connection (no transaction of its own).
+
+        Shared with ``save_plan(specs=...)``: creating tasks and storing the plan that
+        owns them must commit or roll back together, or a rejected plan leaves PENDING
+        orphans that no plan, promote_ready sweep or cleanup path will ever touch.
+        """
+        tasks = list(tasks)
+        new_ids = {t.id for t in tasks}
+        if len(new_ids) != len(tasks):
+            raise DependencyError("duplicate task ids in batch")
+        existing = {r[0] for r in conn.execute("SELECT id FROM tasks")}
+        clash = new_ids & existing
+        if clash:
+            raise DependencyError(f"task ids already exist: {sorted(clash)}")
+        known = existing | new_ids
+        edges: dict[str, set[str]] = {}
+        for r in conn.execute("SELECT task_id, depends_on_task_id FROM task_dependencies"):
+            edges.setdefault(r[0], set()).add(r[1])
+        for t in tasks:
+            missing = [d for d in t.dependencies if d not in known]
+            if missing:
+                raise DependencyError(f"{t.id} depends on unknown tasks {missing}")
+            if t.id in t.dependencies:
+                raise DependencyError(f"{t.id} depends on itself")
+            edges.setdefault(t.id, set()).update(t.dependencies)
+        cycle = find_cycle(edges)
+        if cycle:
+            raise DependencyError("dependency cycle: " + " -> ".join(cycle))
+        for t in tasks:
+            conn.execute(
+                """INSERT INTO tasks(
+                    id,project_id,title,description,acceptance_criteria_json,
+                    required_capabilities_json,owned_files_json,required_symbols_json,
+                    contract_refs_json,priority,max_retries,status,fast_lane
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    t.id, t.project_id, t.title, t.description,
+                    json.dumps(t.acceptance_criteria, ensure_ascii=False),
+                    json.dumps(t.required_capabilities, ensure_ascii=False),
+                    json.dumps(t.owned_files, ensure_ascii=False),
+                    json.dumps(t.required_symbols, ensure_ascii=False),
+                    json.dumps(t.contract_refs, ensure_ascii=False),
+                    t.priority, min(t.max_retries, 3), S.PENDING.value,
+                    1 if t.fast_lane else 0,
+                ),
+            )
+            for dep in t.dependencies:
+                dep_type = t.dependency_types.get(dep) or (
+                    "optional" if t.dependency_policy == "optional" else "required")
                 conn.execute(
-                    """INSERT INTO tasks(
-                        id,project_id,title,description,acceptance_criteria_json,
-                        required_capabilities_json,priority,max_retries,status
-                    ) VALUES(?,?,?,?,?,?,?,?,?)""",
-                    (
-                        t.id, t.project_id, t.title, t.description,
-                        json.dumps(t.acceptance_criteria, ensure_ascii=False),
-                        json.dumps(t.required_capabilities, ensure_ascii=False),
-                        t.priority, min(t.max_retries, 3), S.PENDING.value,
-                    ),
+                    """INSERT INTO task_dependencies(
+                           task_id,depends_on_task_id,dependency_type,created_at)
+                       VALUES(?,?,?,CURRENT_TIMESTAMP)""",
+                    (t.id, dep, dep_type),
                 )
-                for dep in t.dependencies:
-                    conn.execute(
-                        "INSERT INTO task_dependencies(task_id,depends_on_task_id) VALUES(?,?)",
-                        (t.id, dep),
-                    )
-                self._event(conn, "TASK_CREATED", task_id=t.id, project_id=t.project_id)
+            self._event(conn, "TASK_CREATED", task_id=t.id, project_id=t.project_id)
 
     def list_tasks(self, project_id: str | None = None) -> list[dict]:
         query = ("SELECT id,project_id,title,status,priority,retry_count,max_retries,"
@@ -170,12 +335,14 @@ class TaskRepository:
     # ------------------------------------------------------------ transitions
     def transition(self, task_id: str, new_status: TaskStatus, *, reason: str | None = None,
                    expected: TaskStatus | None = None) -> TaskStatus:
+        """Move the task and return **new_status** (the status it now has)."""
         with self.db.transaction() as conn:
             return self._transition(conn, task_id, new_status, reason=reason, expected=expected)
 
     def _transition(self, conn: sqlite3.Connection, task_id: str, new_status: TaskStatus, *,
                     reason: str | None = None, expected: TaskStatus | None = None,
                     extra_sql: str = "", extra_params: tuple = ()) -> TaskStatus:
+        """Apply a validated transition on ``conn`` and return the **new** status."""
         row = conn.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
         if row is None:
             raise KeyError(f"Unknown task: {task_id}")
@@ -183,9 +350,13 @@ class TaskRepository:
         if expected is not None and current != expected:
             raise TransitionError(f"{task_id}: expected {expected}, found {current}")
         if new_status not in ALLOWED[current]:
-            raise TransitionError(f"Illegal task transition: {current} -> {new_status}")
+            raise TransitionError(
+                f"Illegal task transition: {current.value} -> {new_status.value}. "
+                + _transition_hint(current, new_status))
         if new_status == S.READY:
             self._assert_deps_completed(conn, task_id)               # rule 4
+        if new_status in (S.MERGE_QUEUED, S.COMPLETED):
+            self._assert_contract_passed(conn, task_id)              # immutable request
         if new_status == S.MERGE_QUEUED:
             self._assert_latest_review_pass(conn, task_id)           # rule 5
         cur = conn.execute(
@@ -197,19 +368,56 @@ class TaskRepository:
             raise TransitionError(f"{task_id}: concurrent modification")
         self._event(conn, "TASK_TRANSITION", task_id=task_id,
                     **{"from": current.value, "to": new_status.value, "reason": reason})
-        return current
+        if new_status in (S.FAILED, S.BLOCKED):
+            # Downstream tasks stay PENDING (never READY); record why they are waiting
+            # so the Manager and the board can explain it instead of showing a silent stall.
+            blocked = downstream_tasks(conn, task_id, transitive=True)
+            if blocked:
+                self._event(conn, "DEPENDENCY_BLOCKED", task_id=task_id,
+                            upstream_status=new_status.value, blocked_tasks=blocked,
+                            cause=reason or new_status.value)
+        return new_status
 
     def _assert_deps_completed(self, conn, task_id: str) -> None:
         open_deps = conn.execute(
             """SELECT d.depends_on_task_id FROM task_dependencies d
                JOIN tasks t ON t.id = d.depends_on_task_id
-               WHERE d.task_id=? AND t.status <> 'COMPLETED'""",
+               WHERE d.task_id=? AND d.dependency_type <> 'optional'
+                 AND t.status <> 'COMPLETED'""",
             (task_id,),
         ).fetchall()
         if open_deps:
             raise DependencyError(
                 f"{task_id} has unfinished dependencies {[r[0] for r in open_deps]}"
             )
+
+    def _assert_contract_passed(self, conn, task_id: str) -> None:
+        row = conn.execute(
+            "SELECT owned_files_json, contract_refs_json FROM tasks WHERE id=?", (task_id,)
+        ).fetchone()
+        if row is None:
+            return
+        if json.loads(row["contract_refs_json"] or "[]") == []:
+            return  # legacy task, or a plan whose request had no explicit artifacts
+        artifact = conn.execute(
+            """SELECT metadata_json FROM artifacts
+               WHERE task_id=? AND artifact_type='CONTRACT_REPORT'
+               ORDER BY created_at DESC, rowid DESC LIMIT 1""", (task_id,)
+        ).fetchone()
+        if artifact is None:
+            raise TransitionError(f"{task_id}: contract verification has not run")
+        metadata = json.loads(artifact["metadata_json"] or "{}")
+        if metadata.get("passed"):
+            return
+        # The obsolete check does not run path/command/unchanged-function checks: the
+        # required symbols already exist on the integration branch. Its report says
+        # exactly that (``partial`` + ``skipped``), so the exemption is explicit here
+        # instead of a fabricated full pass in the artifact.
+        if metadata.get("source") == "obsolete" and metadata.get("partial"):
+            log.info("%s: contract checks skipped by the obsolete check (%s)",
+                     task_id, ", ".join(metadata.get("skipped") or []))
+            return
+        raise TransitionError(f"{task_id}: contract verification failed")
 
     def _assert_latest_review_pass(self, conn, task_id: str) -> None:
         row = conn.execute(
@@ -219,334 +427,141 @@ class TaskRepository:
         if row is None or row["verdict"] != "PASS":
             raise TransitionError(f"{task_id}: only a PASS review may enter the merge queue")
 
-    def promote_ready(self, project_id: str | None = None) -> list[str]:
-        """Move PENDING tasks whose dependencies are all COMPLETED to READY."""
+    def promote_ready(self, project_id: str | None = None,
+                      task_ids: Iterable[str] | None = None) -> list[str]:
+        """Move PENDING tasks whose dependencies are all COMPLETED to READY.
+
+        task_ids scopes this to one plan/run; old tasks from earlier plans must not
+        start just because the project is reopened.
+        """
         promoted: list[str] = []
         with self.db.transaction() as conn:
             q = """SELECT t.id FROM tasks t WHERE t.status='PENDING'
                    AND NOT EXISTS (
                      SELECT 1 FROM task_dependencies d JOIN tasks dt ON dt.id=d.depends_on_task_id
-                     WHERE d.task_id=t.id AND dt.status <> 'COMPLETED')"""
+                     WHERE d.task_id=t.id AND d.dependency_type <> 'optional'
+                       AND dt.status <> 'COMPLETED')"""
             params: tuple = ()
             if project_id:
                 q += " AND t.project_id=?"
                 params = (project_id,)
+            if task_ids is not None:
+                ids = tuple(dict.fromkeys(task_ids))
+                if ids:
+                    q += f" AND t.id IN ({','.join('?' * len(ids))})"
+                    params += ids
+                else:
+                    q += " AND 1=0"
             for r in conn.execute(q, params).fetchall():
                 self._transition(conn, r["id"], S.READY, reason="dependencies satisfied")
                 promoted.append(r["id"])
         return promoted
 
-    # --------------------------------------------------------- claim & leases
-    def claim_next(self, worker_id: str, model_id: str | None, lease_seconds: int,
-                   project_id: str | None = None) -> Claim | None:
-        """Atomically lease the highest-priority READY task to ``worker_id`` (rule 2)."""
-        now = time.time()
-        with self.db.transaction() as conn:
-            busy = conn.execute(
-                "SELECT 1 FROM executions WHERE worker_id=? AND status='ACTIVE'", (worker_id,)
-            ).fetchone()
-            if busy:
-                return None
-            q = "SELECT * FROM tasks WHERE status='READY'"
-            params: tuple = ()
-            if project_id:
-                q += " AND project_id=?"
-                params = (project_id,)
-            q += " ORDER BY priority DESC, created_at, id LIMIT 1"
-            row = conn.execute(q, params).fetchone()
-            if row is None:
-                return None
-            expires = now + lease_seconds
-            self._transition(
-                conn, row["id"], S.ASSIGNED, reason=f"claimed by {worker_id}",
-                extra_sql=", assigned_worker=?, assigned_model=?, lease_owner=?, "
-                          "lease_expires_at=?",
-                extra_params=(worker_id, model_id, worker_id, expires),
-            )
-            execution_id = str(uuid.uuid4())
-            conn.execute(
-                """INSERT INTO executions(id,task_id,worker_id,model_id,started_at,status)
-                   VALUES(?,?,?,?,datetime('now'),'ACTIVE')""",
-                (execution_id, row["id"], worker_id, model_id),
-            )
-            conn.execute("UPDATE agents SET status='BUSY' WHERE id=?", (worker_id,))
-            deps = [r[0] for r in conn.execute(
-                "SELECT depends_on_task_id FROM task_dependencies WHERE task_id=?", (row["id"],))]
-            task = TaskSpec(
-                id=row["id"], project_id=row["project_id"], title=row["title"],
-                description=row["description"],
-                acceptance_criteria=json.loads(row["acceptance_criteria_json"]),
-                required_capabilities=json.loads(row["required_capabilities_json"]),
-                dependencies=deps, priority=row["priority"], max_retries=row["max_retries"],
-            )
-            return Claim(
-                execution_id=execution_id, task=task, worker_id=worker_id, model_id=model_id,
-                lease_expires_at=expires, attempt=row["retry_count"] + 1,
-                rework_notes=json.loads(row["rework_notes_json"] or "[]"),
-            )
+    # ------------------------------------------------------------ dependencies
+    def dependencies_of(self, task_id: str, *, required_only: bool = False) -> list[dict]:
+        """Dependency rows for one task, with the upstream status."""
+        q = ("SELECT d.depends_on_task_id AS id, d.dependency_type, d.created_at, "
+             "t.title, t.status FROM task_dependencies d "
+             "JOIN tasks t ON t.id=d.depends_on_task_id WHERE d.task_id=?")
+        if required_only:
+            q += " AND d.dependency_type <> 'optional'"
+        q += " ORDER BY d.depends_on_task_id"
+        with self.db.connect() as conn:
+            return [dict(r) for r in conn.execute(q, (task_id,)).fetchall()]
 
-    def renew_lease(self, task_id: str, worker_id: str, lease_seconds: int) -> bool:
-        with self.db.transaction() as conn:
-            cur = conn.execute(
-                """UPDATE tasks SET lease_expires_at=? WHERE id=? AND lease_owner=?
-                   AND status IN ('ASSIGNED','RUNNING')""",
-                (time.time() + lease_seconds, task_id, worker_id),
-            )
-            return cur.rowcount == 1
+    def merged_commit_of(self, task_id: str) -> str | None:
+        """The commit that carried this task into the integration branch.
 
-    def mark_running(self, claim: Claim) -> None:
-        with self.db.transaction() as conn:
-            self._check_owner(conn, claim)
-            self._transition(conn, claim.task.id, S.RUNNING, expected=S.ASSIGNED,
-                             reason=f"execution {claim.execution_id}")
-
-    def finish_execution(self, claim: Claim, *, success: bool, exit_code: int,
-                         timed_out: bool = False, commit_sha: str | None = None,
-                         error: str | None = None, stdout_path: str | None = None,
-                         stderr_path: str | None = None) -> TaskStatus:
-        """Close the execution and release the lease.
-
-        success -> TESTING (P3 test gate picks it up); failure -> FAILED, or back to READY
-        while rework attempts remain.
+        Prefer the MERGE artifact recorded by the merge queue; older rows fall back
+        to the task's last execution commit.
         """
-        with self.db.transaction() as conn:
-            self._check_owner(conn, claim)
-            conn.execute(
-                """UPDATE executions SET finished_at=datetime('now'), exit_code=?, timed_out=?,
-                   commit_sha=?, stdout_path=?, stderr_path=?, status=? WHERE id=?""",
-                (exit_code, int(timed_out), commit_sha, stdout_path, stderr_path,
-                 "SUCCEEDED" if success else "FAILED", claim.execution_id),
-            )
-            conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (claim.worker_id,))
-            release = ", lease_owner=NULL, lease_expires_at=NULL, commit_sha=?, last_error=?"
-            if success:
-                self._transition(conn, claim.task.id, S.TESTING, expected=S.RUNNING,
-                                 reason="execution succeeded", extra_sql=release,
-                                 extra_params=(commit_sha, None))
-                return S.TESTING
-            self._transition(conn, claim.task.id, S.FAILED, expected=S.RUNNING,
-                             reason=error or f"exit {exit_code}", extra_sql=release,
-                             extra_params=(commit_sha, error))
-            row = conn.execute("SELECT retry_count, max_retries FROM tasks WHERE id=?",
-                               (claim.task.id,)).fetchone()
-            if row["retry_count"] < row["max_retries"]:
-                conn.execute("UPDATE tasks SET retry_count=retry_count+1 WHERE id=?",
-                             (claim.task.id,))
-                self._transition(conn, claim.task.id, S.READY, reason="retry after failure")
-                return S.READY
-            self._transition(conn, claim.task.id, S.BLOCKED, reason="retries exhausted")
-            self._event(conn, "MANAGER_REPLAN", task_id=claim.task.id, cause="execution failed")
-            return S.BLOCKED
-
-    def _check_owner(self, conn, claim: Claim) -> None:
-        row = conn.execute(
-            "SELECT lease_owner FROM tasks WHERE id=?", (claim.task.id,)).fetchone()
-        ex = conn.execute("SELECT status FROM executions WHERE id=?",
-                          (claim.execution_id,)).fetchone()
-        if row is None or row["lease_owner"] != claim.worker_id or ex is None \
-                or ex["status"] != "ACTIVE":
-            raise TransitionError(f"{claim.task.id}: lease lost by {claim.worker_id}")
-
-    def recover_expired_leases(self, now: float | None = None) -> list[str]:
-        """Return tasks whose worker vanished (crash / restart) to READY.
-
-        A lost lease is not counted as a rework attempt; the abandoned execution is kept.
-        """
-        now = now or time.time()
-        recovered: list[str] = []
-        with self.db.transaction() as conn:
-            rows = conn.execute(
-                """SELECT id, status, lease_owner FROM tasks
-                   WHERE status IN ('ASSIGNED','RUNNING')
-                   AND (lease_expires_at IS NULL OR lease_expires_at < ?)""", (now,)
-            ).fetchall()
-            for r in rows:
-                conn.execute(
-                    """UPDATE executions SET status='ABANDONED', finished_at=datetime('now')
-                       WHERE task_id=? AND status='ACTIVE'""", (r["id"],))
-                if r["lease_owner"]:
-                    conn.execute("UPDATE agents SET status='IDLE' WHERE id=?", (r["lease_owner"],))
-                self._transition(
-                    conn, r["id"], S.READY, reason=f"lease expired ({r['lease_owner']})",
-                    extra_sql=", lease_owner=NULL, lease_expires_at=NULL, assigned_worker=NULL",
-                )
-                recovered.append(r["id"])
-        return recovered
-
-    # ------------------------------------------------------------ review/merge
-    def start_review(self, task_id: str) -> None:
-        self.transition(task_id, S.REVIEWING, expected=S.TESTING, reason="tests passed")
-
-    def apply_review(self, result: ReviewResult, execution_id: str | None = None) -> TaskStatus:
-        """Record a review and move the task. REWORK keeps history and carries the
-        reviewer's required fixes into the next attempt; >max_retries -> BLOCKED (rule 8)."""
-        with self.db.transaction() as conn:
-            conn.execute(
-                """INSERT INTO reviews(id,task_id,execution_id,verdict,score,reviewer_model,
-                   findings_json,required_fixes_json) VALUES(?,?,?,?,?,?,?,?)""",
-                (str(uuid.uuid4()), result.task_id, execution_id, result.verdict, result.score,
-                 result.reviewer_model,
-                 json.dumps([f.model_dump() for f in result.findings], ensure_ascii=False),
-                 json.dumps(result.required_fixes, ensure_ascii=False)),
-            )
-            tid = result.task_id
-            if result.verdict == "PASS":
-                self._transition(conn, tid, S.MERGE_QUEUED, expected=S.REVIEWING,
-                                 reason=f"review PASS ({result.score})")
-                return S.MERGE_QUEUED
-            if result.verdict == "BLOCKED":
-                self._transition(conn, tid, S.BLOCKED, expected=S.REVIEWING,
-                                 reason="reviewer BLOCKED")
-                self._event(conn, "MANAGER_REPLAN", task_id=tid, cause="reviewer blocked")
-                return S.BLOCKED
-            self._transition(conn, tid, S.REWORK, expected=S.REVIEWING, reason="review REWORK")
-            return self._requeue_rework(conn, tid, result.required_fixes)
-
-    def fail_tests(self, task_id: str, failures: list[str]) -> TaskStatus:
-        """Test gate failed: TESTING -> REWORK -> READY (with failures as fixes) or BLOCKED."""
-        with self.db.transaction() as conn:
-            self._transition(conn, task_id, S.REWORK, expected=S.TESTING, reason="tests failed")
-            return self._requeue_rework(conn, task_id, failures)
-
-    def merge_failed(self, task_id: str, fixes: list[str]) -> TaskStatus:
-        """Merge conflict or post-merge regression: MERGE_QUEUED -> REWORK -> READY/BLOCKED."""
-        with self.db.transaction() as conn:
-            self._transition(conn, task_id, S.REWORK, expected=S.MERGE_QUEUED,
-                             reason="merge conflict / regression")
-            return self._requeue_rework(conn, task_id, fixes)
-
-    def _requeue_rework(self, conn, tid: str, fixes: list[str]) -> TaskStatus:
-        row = conn.execute("SELECT retry_count, max_retries, rework_notes_json FROM tasks "
-                           "WHERE id=?", (tid,)).fetchone()
-        if row["retry_count"] >= row["max_retries"]:
-            self._transition(conn, tid, S.BLOCKED, reason="rework limit reached")
-            self._event(conn, "MANAGER_REPLAN", task_id=tid, cause="rework limit reached")
-            return S.BLOCKED
-        attempt = row["retry_count"] + 1
-        notes = json.loads(row["rework_notes_json"] or "[]") + [
-            f"[attempt {attempt}] {f}" for f in fixes]
-        self._transition(
-            conn, tid, S.READY, reason=f"rework {attempt}",
-            extra_sql=", retry_count=retry_count+1, rework_notes_json=?",
-            extra_params=(json.dumps(notes, ensure_ascii=False),),
-        )
-        return S.READY
-
-    def latest_execution(self, task_id: str) -> dict | None:
         with self.db.connect() as conn:
             row = conn.execute(
-                "SELECT * FROM executions WHERE task_id=? ORDER BY started_at DESC, rowid DESC "
-                "LIMIT 1", (task_id,)).fetchone()
-            return dict(row) if row else None
+                """SELECT commit_sha FROM artifacts WHERE task_id=? AND artifact_type='MERGE'
+                   ORDER BY created_at DESC, rowid DESC LIMIT 1""", (task_id,)).fetchone()
+            if row and row["commit_sha"]:
+                return row["commit_sha"]
+            row = conn.execute("SELECT commit_sha FROM tasks WHERE id=?", (task_id,)).fetchone()
+            return row["commit_sha"] if row else None
 
-    def task_spec(self, task_id: str) -> TaskSpec:
-        t = self.get_task(task_id)
+    def program_review_source(self, task_id: str) -> str | None:
+        """Which deterministic check stands in for a review, if any.
+
+        A COMPLETED task with no merge commit finished without the reviewer:
+        obsolete (work already on integration, ``TASK_ALREADY_DONE``) or
+        verification-only (``VERIFICATION_PASSED``). The returned marker names
+        the program check ("obsolete-check" / "verification-check"). This is
+        the backfill for tasks completed before v10.37 recorded program
+        review rows; new completions write a row, so this only fires for old
+        ones. None when the task merged normally or never finished that way.
+        """
         with self.db.connect() as conn:
-            deps = [r[0] for r in conn.execute(
-                "SELECT depends_on_task_id FROM task_dependencies WHERE task_id=?", (task_id,))]
-        return TaskSpec(
-            id=t["id"], project_id=t["project_id"], title=t["title"],
-            description=t["description"],
-            acceptance_criteria=json.loads(t["acceptance_criteria_json"]),
-            required_capabilities=json.loads(t["required_capabilities_json"]),
-            dependencies=deps, priority=t["priority"], max_retries=t["max_retries"])
+            task = conn.execute(
+                "SELECT status, commit_sha FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if (task is None or task["status"] != S.COMPLETED.value
+                    or task["commit_sha"]):
+                return None
+            event = conn.execute(
+                """SELECT event_type FROM events WHERE task_id=?
+                   AND event_type IN ('VERIFICATION_PASSED','TASK_ALREADY_DONE')
+                   ORDER BY id DESC LIMIT 1""", (task_id,)).fetchone()
+            if event is None:
+                return None
+            return ("verification-check"
+                    if event["event_type"] == "VERIFICATION_PASSED"
+                    else "obsolete-check")
 
-    def rework_notes(self, task_id: str) -> list[str]:
-        return json.loads(self.get_task(task_id)["rework_notes_json"] or "[]")
+    def completed_without_merge(self, task_id: str) -> bool:
+        """True for a COMPLETED task that deliberately produced no merge commit.
 
-    def add_artifact(self, task_id: str, artifact_type: str, metadata: dict,
-                     path: str | None = None, commit_sha: str | None = None) -> None:
-        with self.db.transaction() as conn:
-            conn.execute(
-                """INSERT INTO artifacts(id,task_id,artifact_type,path,commit_sha,metadata_json)
-                   VALUES(?,?,?,?,?,?)""",
-                (str(uuid.uuid4()), task_id, artifact_type, path, commit_sha,
-                 json.dumps(metadata, ensure_ascii=False)))
+        Verification-only tasks (``VERIFICATION_PASSED``) and tasks whose work was
+        already on integration (``TASK_ALREADY_DONE``) finish without a MERGE
+        artifact. They still satisfy dependents; treating them as a missing commit
+        blocks every downstream task with a false baseline error.
+        """
+        return self.program_review_source(task_id) is not None
 
-    def set_worktree(self, task_id: str, path: str, branch: str) -> None:
-        with self.db.transaction() as conn:
-            conn.execute("UPDATE tasks SET worktree_path=?, branch_name=? WHERE id=?",
-                         (path, branch, task_id))
+    def unfinished_dependencies(self, task_id: str) -> list[str]:
+        """Required upstream tasks that are not COMPLETED yet."""
+        return [r["id"] for r in self.dependencies_of(task_id, required_only=True)
+                if r["status"] != S.COMPLETED.value]
 
-    def dashboard(self, project_id: str | None = None, event_limit: int = 60) -> dict:
-        """Read-only snapshot for the local dashboard."""
-        where, params = ("WHERE t.project_id=?", (project_id,)) if project_id else ("", ())
+    def dependents_of(self, task_id: str, *, transitive: bool = False) -> list[str]:
+        """Tasks that depend on ``task_id`` (directly, or transitively)."""
         with self.db.connect() as conn:
-            tasks = [dict(r) for r in conn.execute(f"""
-                SELECT t.id, t.project_id, t.title, t.status, t.priority, t.assigned_worker,
-                       t.assigned_model, t.retry_count, t.max_retries, t.branch_name,
-                       t.last_error, t.updated_at, t.lease_expires_at,
-                       (SELECT verdict || ' ' || score FROM reviews r WHERE r.task_id=t.id
-                        ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS last_review,
-                       (SELECT group_concat(depends_on_task_id, ', ') FROM task_dependencies d
-                        WHERE d.task_id=t.id) AS depends_on
-                FROM tasks t {where} ORDER BY t.priority DESC, t.created_at""", params)]
-            ev_where = "WHERE e.project_id=? OR e.task_id IN (SELECT id FROM tasks " \
-                       "WHERE project_id=?)" if project_id else ""
-            ev_params = (project_id, project_id) if project_id else ()
-            events = [dict(r) for r in conn.execute(
-                f"SELECT * FROM events e {ev_where} ORDER BY e.id DESC LIMIT ?",
-                (*ev_params, event_limit))]
-            usage = [dict(r) for r in conn.execute("""
-                SELECT model_id, status, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens,
-                       SUM(output_tokens) AS output_tokens
-                FROM model_usage GROUP BY model_id, status ORDER BY calls DESC""")]
-            projects = [dict(r) for r in conn.execute(
-                "SELECT id, name, repo_path, default_branch FROM projects ORDER BY created_at")]
-        counts: dict[str, int] = {}
-        for t in tasks:
-            counts[t["status"]] = counts.get(t["status"], 0) + 1
-        return {"projects": projects, "tasks": tasks, "counts": counts, "events": events,
-                "usage": usage}
+            rows = conn.execute(
+                "SELECT task_id FROM task_dependencies WHERE depends_on_task_id=?",
+                (task_id,)).fetchall()
+            found = [r[0] for r in rows]
+            if transitive:
+                seen = set(found)
+                queue = list(found)
+                while queue:
+                    current = queue.pop()
+                    for r in conn.execute(
+                            "SELECT task_id FROM task_dependencies WHERE depends_on_task_id=?",
+                            (current,)).fetchall():
+                        if r[0] not in seen:
+                            seen.add(r[0])
+                            found.append(r[0])
+                            queue.append(r[0])
+        return found
 
-    def reviews(self, task_id: str) -> list[dict]:
-        with self.db.connect() as conn:
-            return [dict(r) for r in conn.execute(
-                "SELECT * FROM reviews WHERE task_id=? ORDER BY created_at, rowid", (task_id,))]
+    def propagate_dependency_failure(self, task_id: str, *, cause: str = "dependency failed") -> list[str]:
+        """Record that downstream tasks are blocked by a failed upstream task.
 
-    def record_merge(self, task_id: str, commit_sha: str) -> bool:
-        """Idempotent: a duplicate completion event never merges twice (rule 7).
-        Returns True if this call performed the merge record, False if already merged."""
+        The downstream tasks stay PENDING (never READY), which is what prevents dispatch.
+        This method only writes a structured event so the Manager/UI can explain *why*
+        they are waiting, instead of showing an unexplained PENDING task.
+        """
+        downstream = self.dependents_of(task_id, transitive=True)
+        if not downstream:
+            return []
         with self.db.transaction() as conn:
-            existing = conn.execute(
-                "SELECT commit_sha FROM artifacts WHERE task_id=? AND artifact_type='MERGE'",
-                (task_id,)).fetchone()
-            if existing:
-                if existing["commit_sha"] != commit_sha:
-                    raise TransitionError(
-                        f"{task_id} already merged at {existing['commit_sha']}, got {commit_sha}")
-                return False
-            self._transition(conn, task_id, S.MERGED, expected=S.MERGE_QUEUED,
-                             reason=f"merged {commit_sha}", extra_sql=", commit_sha=?",
-                             extra_params=(commit_sha,))
-            conn.execute(
-                "INSERT INTO artifacts(id,task_id,artifact_type,commit_sha) VALUES(?,?,'MERGE',?)",
-                (str(uuid.uuid4()), task_id, commit_sha))
-            # Rule 6: COMPLETED only together with a recorded merge.
-            self._transition(conn, task_id, S.COMPLETED, reason="merge recorded")
-            return True
-
-    # ------------------------------------------------------------- usage/events
-    def record_usage(self, model_id: str, input_tokens: int, output_tokens: int,
-                     status: str, task_id: str | None = None, cost: float | None = None) -> None:
-        with self.db.transaction() as conn:
-            conn.execute(
-                """INSERT INTO model_usage(id,task_id,model_id,input_tokens,output_tokens,
-                   estimated_cost,status) VALUES(?,?,?,?,?,?,?)""",
-                (str(uuid.uuid4()), task_id, model_id, input_tokens, output_tokens, cost, status))
-
-    def events(self, task_id: str | None = None) -> list[dict]:
-        with self.db.connect() as conn:
-            if task_id:
-                rows = conn.execute("SELECT * FROM events WHERE task_id=? ORDER BY id",
-                                    (task_id,)).fetchall()
-            else:
-                rows = conn.execute("SELECT * FROM events ORDER BY id").fetchall()
-            return [dict(r) for r in rows]
-
-    @staticmethod
-    def _event(conn, event_type: str, task_id: str | None = None,
-               project_id: str | None = None, **payload) -> None:
-        conn.execute(
-            "INSERT INTO events(project_id,task_id,event_type,payload_json) VALUES(?,?,?,?)",
-            (project_id, task_id, event_type, json.dumps(payload, ensure_ascii=False)))
+            status = conn.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
+            self._event(
+                conn, "DEPENDENCY_BLOCKED", task_id=task_id,
+                upstream_status=status["status"] if status else None,
+                blocked_tasks=downstream, cause=cause,
+            )
+        return downstream

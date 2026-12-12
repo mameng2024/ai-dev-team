@@ -1,0 +1,346 @@
+header {
+  position: sticky; top: 0; z-index: 5;
+  background: var(--card); border-bottom: 1px solid var(--line);
+  padding: 10px 20px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+}
+header h1 { font-size: var(--text-lg); margin: 0; }
+header .path { color: var(--mute); font-size: var(--text-sm); }
+
+main { max-width: 1360px; margin: 0 auto; padding: 16px 20px 72px;
+  display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 22px; align-items: start; }
+#sideNav { position: sticky; top: 66px; display: flex; flex-direction: column; gap: 2px; }
+/* Section nav is one step smaller than body text. Its selected state is
+   blue, like every other selected control in the app (v10.44, Fable 2-6):
+   one selected language, not one per nav level. The 1px border costs 1px
+   of padding per side so the item's outer box does not move. */
+#sideNav a { padding: 6px 10px; border-radius: 8px; color: var(--ink); text-decoration: none;
+  font-size: var(--text-sm); white-space: nowrap; }
+#sideNav a:hover { color: var(--ink); background: var(--surface-2); }
+#sideNav a.on { background: var(--accent-soft); color: var(--accent-ink); border: 1px solid var(--accent); padding: 5px 9px; font-weight: 600; }
+/* The in-app rail sits directly left of this nav; no rule between the
+   two — the selected item's own highlight carries the separation. */
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; }
+  /* The row nav sticks under the sticky header (53px) instead of
+     scrolling away with the page. */
+  #sideNav { position: sticky; top: 53px; z-index: 4; background: var(--bg);
+    flex-direction: row; overflow-x: auto; padding-bottom: 6px; }
+}
+#checkbox, h2[id] { scroll-margin-top: 64px; }
+/* Embed mode: the standalone header is hidden, so the section nav
+   sticks near the frame top and sections keep only a small margin. */
+body.embed #sideNav { top: 12px; }
+body.embed #checkbox, body.embed h2[id] { scroll-margin-top: 16px; }
+.nav-flash { animation: navflash 1.7s ease; border-radius: var(--r-lg, 10px); }
+@keyframes navflash { 0%, 55% { outline: 2px solid var(--accent); outline-offset: 3px; } 100% { outline: 2px solid transparent; outline-offset: 3px; } }
+/* Section titles align with the card's outer edge (and the description
+   under them), not with the card's inner text. */
+h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 0; position: relative; }
+/* Section titles carry one shared marker (v10.50 U-5): an accent square that
+   hangs in the left margin, so the title text stays flush with the card edge
+   and the description below it. Card titles keep their role-ic chips; status
+   dots and step icons are indicators, not titles. */
+/* Decoration removed (UI review S-2): a blue dot before section titles read
+   as the flow legend's 工作中 marker and as the router connection light. */
+h2::before { content: none; }
+.textbtn { border: 0; background: none; color: var(--accent); padding: 5px 6px; text-decoration: underline; }
+.textbtn:hover { border: 0; color: var(--accent-ink); }
+
+.card { margin-bottom: 12px; } /* visuals in ui.css */
+.compare-card { padding: 10px 14px; overflow-x: auto; }
+.compare-card table { font-size: var(--text-base); }
+.compare-card tr.click { cursor: pointer; }
+.compare-card tr.click:hover td { background: var(--surface-2); }
+
+/* Rows size to their own content. Cross-row equality (v10.9/v10.13,
+   grid-auto-rows: 1fr) stretched every short row to the tallest row: the
+   manager/architect pair sat ~150px taller than its content with the action
+   button pinned far below (v10.50, screenshot review U-1). Cards inside one
+   row still share a height — see the #agents stretch rules below. */
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.grid > .card { margin-bottom: 0; }
+/* Two columns only where two cards still fit comfortably (~420px each:
+   viewport minus nav 172px, gaps and padding). Below that the cards go
+   single-column instead of squeezing (v10.20: was 919px — at 950-1100px
+   the cards were 350-430px and every row fought for room). The nav stays
+   172px: the longest link ("厂商与 API Key") needs ~140px with padding,
+   so 120px would clip it. */
+@media (max-width: 1100px) { .grid { grid-template-columns: 1fr; } }
+@media (min-width: 1101px) {
+  .grid > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+/* Agent cards: equal height within a row is a requirement, not a grid
+   default to rely on — pin stretch at container and item level so a
+   future align change cannot silently bring back uneven rows. A card
+   with less content simply leaves the slack at its bottom. The "add
+   Developer" button stretches to the row height like a card (v10.44,
+   Fable 3-2). */
+#agents { align-items: stretch; }
+#agents > .card { align-self: stretch; }
+#agents > .adddev { align-self: stretch; }
+/* v10.20: cards are vertical flex, and the bottom action row ("依次测试
+   全部") pins itself to the bottom with margin-top:auto — cards in one
+   row share a height, so their action rows line up instead of floating
+   at different heights when the content above differs. Equal height
+   itself stays (see the grid rule above); only the slack moves. */
+#agents > .card { display: flex; flex-direction: column; }
+#agents > .card > .row:last-child { margin-top: auto; }
+/* v10.20: one label column per card, wide enough for the longest label
+   ("主模型（优先）", 6 chars). Measured 84px in headless Chromium: the
+   fallback font advances CJK glyphs at 14px even at 12px font-size, so
+   72px of arithmetic is not enough. 88px leaves a margin and still
+   covers the large-font mode (6 x 13px = 78px). */
+#agents .row > label { min-width: 88px; }
+/* Dropdowns share the control column: they stretch like the inputs
+   instead of sitting at a fixed 180px while the inputs run full width
+   (v10.44, Fable 2-4). The display-name input is the exception: it
+   takes the rest of its row. Agent rows breathe a little wider than the
+   8px default gap, so the control column starts at 100px. */
+#agents .row { gap: 12px; }
+#agents .row > select { flex: 1; min-width: 180px; }
+#agents .row .namein { flex: 1; width: auto; min-width: 0; }
+/* Notes aligned to the control column (label 88px + 12px gap). */
+.ctrl-note { margin-left: 100px; font-size: var(--text-sm); }
+/* Long hint paragraphs wrap at a readable measure (v10.50 U-4): a full-card
+   width line of small muted text (~60+ CJK chars) is hard to scan and made
+   the cards taller than the forms inside them. */
+.ctrl-note, .exec-block .hint, .card > .hint { max-width: 720px; }
+/* Section descriptions wrap at a readable measure instead of running
+   the full card width (2-9). */
+.sec-desc { max-width: 800px; }
+
+.settings-pair { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; margin-top: 8px; }
+.settings-pair h2 { margin-top: 12px; }
+@media (max-width: 900px) { .settings-pair { grid-template-columns: 1fr; } }
+
+/* A row's vertical margin must not touch its horizontal margins: the
+   `margin: 8px 0` shorthand used to zero the left offset of rows that
+   also carry .ctrl-note (v10.44, Fable 2-4 root cause). */
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-block: 8px; }
+label { color: var(--mute); font-size: var(--text-sm); min-width: 68px; }
+input, select, textarea { font: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--card); color: var(--ink); }
+input.model { flex: 1; min-width: 180px; font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-sm); }
+textarea { width: 100%; font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-sm); min-height: 48px; resize: none; }
+/* Fallback-model boxes grow with their content up to five lines (v10.50
+   U-3): the fixed-height empty box ate half a developer card and read as
+   dead space. JS auto-grows the #agents textarea on input. */
+#agents textarea { max-height: 132px; overflow-y: auto; }
+
+button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 5px 11px; cursor: pointer; white-space: nowrap; }
+button:hover { border-color: var(--line-strong); }
+/* Destructive actions read as destructive at rest, not only on hover
+   (the confirm() dialog stays as the second line of defence). */
+button.danger { color: var(--err); border-color: var(--err); }
+button.danger:hover { color: var(--err); border-color: var(--err); background: var(--err-soft); }
+.check-acts { margin-left: 8px; }
+.router-idle summary { cursor: pointer; color: var(--mute); font-size: var(--text-sm); }
+button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+/* Quiet add-row buttons (v10.50 U-2): "+ 添加…" is an affordance, not an
+   action — borderless muted text so the bordered buttons keep their weight. */
+button.quiet { border-color: transparent; background: none; color: var(--mute); }
+button.quiet:hover { color: var(--ink); background: var(--surface-2); border-color: transparent; }
+button:disabled { opacity: .5; cursor: default; }
+
+.badge { font-size: var(--text-xs); font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-ink); }
+.badge.MANAGER { background: var(--role-manager-soft); color: var(--role-manager); }
+.badge.ARCHITECT { background: var(--role-architect-soft); color: var(--role-architect); }
+.badge.DEVELOPER { background: var(--role-developer-soft); color: var(--role-developer); }
+.badge.REVIEWER { background: var(--role-reviewer-soft); color: var(--role-reviewer); }
+
+.livechip { font-size: var(--text-xs); padding: 3px 9px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-ink); border: 1px solid var(--line); white-space: nowrap; }
+.livechip::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
+
+.tablewrap { overflow-x: auto; border: 0; border-radius: 0; background: transparent; }
+.tablewrap table { min-width: 620px; }
+.tablewrap th { background: transparent; border-bottom: 1px solid var(--line); }
+#providers td { border-bottom: 1px solid var(--surface-3); padding-top: 10px; padding-bottom: 10px; }
+#providers tr:last-child td { border-bottom: 0; }
+.prov-row { cursor: pointer; }
+.prov-row:hover td { background: var(--surface-2); }
+.prov-row .chev { display: inline-block; transition: transform .15s; color: var(--mute); margin-right: 6px; vertical-align: -1px; }
+.prov-row .chev svg { width: 12px; height: 12px; display: block; }
+.prov-row.open .chev { transform: rotate(90deg); }
+.prov-base { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prov-edit td { background: var(--surface-2); padding: 12px 14px; }
+.prov-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px 18px; }
+.prov-field label { display: block; margin-bottom: 4px; min-width: 0; }
+.prov-field input { width: 100%; }
+.testres { font-size: var(--text-sm); }
+.keystat { white-space: nowrap; }
+.tablewrap th { white-space: nowrap; }
+.tablewrap td { min-width: 0; }
+.tablewrap td input { width: 100%; min-width: 0; }
+.tablewrap td .keyedit input { width: 130px; min-width: 90px; }
+.btn-group { display: flex; gap: 6px; flex-wrap: nowrap; align-items: center; }
+
+details.adv { margin-top: 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg, 10px); padding: 12px 14px; }
+details.adv > summary { cursor: pointer; color: var(--mute); font-size: var(--text-base); font-weight: 600; }
+details.adv > summary:hover { color: var(--ink); }
+/* Native disclosure triangles are replaced by the same SVG chevron as
+   the provider rows (v10.44, Fable 3-7); #diffWrap keeps its own. */
+details.adv > summary::-webkit-details-marker, details.hint > summary::-webkit-details-marker { display: none; }
+details.adv > summary::marker, details.hint > summary::marker { content: none; }
+details.adv .chev, details.hint .chev { display: inline-block; transition: transform .15s; color: var(--mute); margin-right: 6px; vertical-align: -1px; }
+details.adv .chev svg, details.hint .chev svg { width: 12px; height: 12px; display: block; }
+details.adv[open] .chev, details.hint[open] .chev { transform: rotate(90deg); }
+details.adv .card { margin-top: 10px; border: none; background: transparent; padding: 0; }
+.settings-pair details.adv { margin-top: 0; }
+
+/* Role icon chip on agent card titles (v10.44, Fable 2-8): same set as
+   the run page (app.css). */
+.role-ic { display: inline-flex; align-items: center; justify-content: center; align-self: center; position: relative;
+  width: 22px; height: 22px; border-radius: 6px; flex: none; }
+/* Developer instance letter at the icon corner (UI review Top-5 #5),
+   matching the run page and the board. */
+.role-letter { position: absolute; right: -5px; bottom: -5px; min-width: 11px; height: 11px; padding: 0 2px;
+  box-sizing: border-box; border-radius: 99px; border: 1px solid var(--card);
+  background: var(--role-developer); color: #fff; font-size: 8px; font-weight: 700; line-height: 9px; text-align: center;
+  display: grid; place-items: center; }
+.role-letter::after { content: attr(data-letter); }
+.role-ic svg { width: 14px; height: 14px; stroke-width: 2.4; }
+.role-ic.manager { background: var(--role-manager-soft); color: var(--role-manager); }
+.role-ic.architect { background: var(--role-architect-soft); color: var(--role-architect); }
+.role-ic.developer { background: var(--role-developer-soft); color: var(--role-developer); }
+.role-ic.reviewer { background: var(--role-reviewer-soft); color: var(--role-reviewer); }
+
+/* Run-parameter grid (v10.44, Fable 3-4): two columns of label + 90px
+   number input, so four parameters stop stretching across the card.
+   Labels are a fixed 160px (v10.47, Fable 3-1): the old flex:1 label
+   pushed each input to its cell's right edge, so "180" read as belonging
+   to the next column's label. The columns sit 32px apart; under 640px
+   the grid drops to one column so label + input never overflow. */
+.defaults-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 32px; }
+.def-item { display: flex; gap: 8px; align-items: center; }
+/* Right-aligned inside its fixed 160px column: the column keeps the two
+   rows aligned, while each label now hugs its input instead of floating
+   70px away from it (UI review P1). */
+.def-item label { flex: none; width: 160px; white-space: nowrap; text-align: right; }
+@media (max-width: 640px){ .defaults-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; min-width: 0; }
+/* Narrow-width title rows (v10.18): flex items default to min-width:auto,
+   so at 2-column grid widths the role label shrank to its min-content
+   ("开/发" stacked, "developer-"/"a" split) and still pushed the delete
+   button past the card edge. Labels and ids never break mid-word — they
+   ellipsize instead; the display-name input shrinks; badge and buttons
+   never shrink and stay inside the card. */
+.title > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title > .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title > .namein { min-width: 0; }
+.title > .badge, .title > button, .title > a { flex: none; }
+.title b { font-size: var(--text-md); }
+.hint { color: var(--mute); font-size: var(--text-sm); }
+.ok { color: var(--ok); }
+.warn { color: var(--warn); }
+.err { color: var(--err); }
+.result { font-size: var(--text-sm); font-family: var(--font-mono, ui-monospace, Menlo, monospace); white-space: pre-wrap; word-break: break-all; }
+
+table { width: 100%; border-collapse: collapse; }
+td, th { text-align: left; padding: 6px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); }
+/* Check lines carry their own status symbol (✕ / ! / ✓, coloured by the
+   .err/.warn/.ok classes); the default list bullet would double the mark. */
+#checks { list-style: none; padding-left: 0; }
+/* Check rows read as plain text on white, divided by fine lines (v10.47,
+   Fable 3-2): the old triple red (pink row + solid red disc + red text)
+   turned five errors into one pink block. Severity now lives only in the
+   badge disc; the row text is body ink. The li.err/li.warn colour must
+   outrank the bare .err/.warn rules below. */
+/* v10.49 (user screenshot): no row background at all. The rows sat white
+   (--card) on the section's own --surface-2 panel, so each row painted a band
+   that was lighter than the page behind it. Rows now inherit whatever panel
+   they live in, and the fine divider alone separates them. */
+#checks li { margin: 2px 0; background: transparent; padding: 10px 12px; }
+#checks li + li { border-top: 1px solid var(--line); }
+#checks li.err, #checks li.warn { color: var(--ink); }
+html[data-theme="dark"] #checks li.warn { color: var(--ink); }
+#checks li a { color: var(--accent); }
+/* Severity badge disc (v10.44, Fable 2-2): the old bare ✕ / ! glyphs
+   read as stray punctuation. The warn disc is darkened from #b26a00 to
+   #8a5200 so the amber text clears 4.5:1 on the pale warn background;
+   in dark mode the disc takes the theme amber instead. */
+/* Mark column + text column (v10.49, user screenshot): the disc used to be an
+   inline box dropped onto the text baseline with a -4px nudge. Its 18px height
+   then fed the line box, so rows with a disc sat lower than the plain rows and
+   the "!" itself landed half a pixel under the text's first line — and both
+   offsets moved again whenever the text-size control changed font metrics. With
+   a fixed mark column there is no inline alignment left to drift: the disc sits
+   at the top of the text column and the badge-centre → first-line-centre offset
+   is a constant 2px (measured by tests/test_settings_layout.py at 990px). */
+#checks li.err, #checks li.warn { display: flex; align-items: flex-start; }
+.check-mark { flex: none; display: flex; align-items: center; height: 1.5em; margin-right: 6px; }
+.check-text { flex: 1 1 auto; min-width: 0; }
+.check-badge { display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 50%; font-weight: 700; flex: none; }
+.check-badge.err { background: var(--err); color: var(--err-soft); }
+.check-badge.warn { background: #8a5200; color: var(--warn-soft); }
+html[data-theme="dark"] .check-badge.warn { background: var(--warn); }
+
+.row-flash td { background: var(--warn-soft); transition: background .3s; }
+
+.toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--card); padding: 10px 16px; border-radius: 10px; display: none; z-index: 30; }
+body.embed header { display: none; }
+
+.picker { position: absolute; z-index: 20; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-md); max-height: 360px; overflow: auto; font-size: var(--text-base); }
+.picker .pi { padding: 6px 10px; cursor: pointer; border-bottom: 1px solid var(--line); }
+.picker .pi:hover, .picker .pi.cur, .picker .pi.active { background: var(--accent-soft); }
+.picker .pi .id { font-family: var(--font-mono, ui-monospace, Menlo, monospace); }
+.picker .pi .meta { color: var(--mute); font-size: var(--text-xs); }
+.picker .sec { padding: 4px 10px; font-size: var(--text-xs); color: var(--mute); background: var(--surface-2); position: sticky; top: 0; }
+.tag { font-size: var(--text-xs); font-weight: 600; padding: 1px 6px; border-radius: 99px; margin-left: 6px; }
+.tag.free { background: var(--ok-soft); color: var(--ok); }
+.tag.no { background: var(--err-soft); color: var(--err); }
+.theme-select { width: auto; min-width: 104px; max-width: none; }
+
+.sdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--mute); flex: none; }
+.sdot.ok { background: var(--ok); }
+.sdot.warn { background: var(--warn); }
+.sdot.err { background: var(--err); }
+.router-steps { margin: 6px 0 2px; padding-left: 4px; font-size: var(--text-sm); list-style: none; }
+.router-steps li { margin: 2px 0; display: flex; gap: 6px; align-items: center; }
+.step-ic { display: inline-flex; flex: none; }
+.step-ic svg { width: 14px; height: 14px; }
+.router-steps li.done .step-ic { color: var(--ok); }
+.router-steps li.todo .step-ic { color: var(--warn); }
+/* Router service facts as a two-column key-value grid (2-4): one fact
+   per row, the value in label-size type. */
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; align-items: center; margin: 8px 0; }
+.kv .hint { white-space: nowrap; }
+.kv .mono { font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Step text stays body ink — only the icon carries the colour — and
+   completed steps dim instead of shouting green (2-3). The card's own
+   "未连接" status keeps its red; it is not part of this list. */
+.router-steps li { color: var(--ink); }
+.router-steps li.done { color: var(--mute); }
+.prov-sub td { background: var(--surface-2); color: var(--mute); font-size: var(--text-sm); }
+.prov-sub td input { width: 100%; min-width: 0; }
+.exec-block { padding: 10px 0 4px; }
+.exec-block + .exec-block { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 4px; }
+.exec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; min-width: 0; }
+.exec-head b { font-size: var(--text-md); white-space: nowrap; }
+/* Same narrow-width guard as .title (v10.18): the detail hint ellipsizes
+   instead of pushing the status out of the block. */
+.exec-head > .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.exec-head > .badge, .exec-head > .ok, .exec-head > .err { flex: none; }
+.namein { width: 128px; padding: 3px 7px; font-size: var(--text-sm); }
+/* Icon-only delete: grey at rest, red only on hover (3-5). */
+button.icon-del { color: var(--mute); border-color: var(--line); padding: 3px 7px; }
+button.icon-del svg { width: 14px; height: 14px; display: block; }
+button.icon-del:hover { color: var(--err); border-color: var(--err); background: var(--err-soft); }
+/* v10.50 U-7: the add slot is a ghost card, not a filled panel — a solid
+   surface with one centred line read as a card that failed to render. The
+   dashed outline keeps the "card-sized slot" affordance (and the stretch to
+   its row's height) while saying "nothing here yet". */
+button.adddev { border: 1px dashed var(--line-strong); border-radius: var(--r-lg, 10px); background: transparent; color: var(--mute); font-size: var(--text-base); min-height: 56px; }
+button.adddev:hover { color: var(--ink); border-color: var(--accent); }
+
+.diffbox { margin-top: 8px; }
+.diffbox summary { cursor: pointer; color: var(--mute); font-size: var(--text-sm); }
+.diffbox pre { margin: 6px 0 0; max-height: 240px; overflow: auto; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: var(--text-sm)/1.45 var(--font-mono, ui-monospace, Menlo, monospace); white-space: pre; color: var(--ink); }
+
+/* Layered panels: settings sections separate by background level *and* a
+   hairline + faint shadow (v10.50 U-8). Fully de-boxed panels stacked three
+   deep (bg / surface-2 / card) at only a few shades apart, so in dark theme
+   especially the page read as one flat slab; the hairline restores the
+   layer edge at 1px cost. */
+.card { border-color: var(--line); box-shadow: var(--shadow-sm); background: var(--surface-2); }

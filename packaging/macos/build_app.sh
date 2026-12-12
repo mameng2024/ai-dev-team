@@ -5,6 +5,7 @@
 #   ./packaging/macos/build_app.sh --install  ... and copy it to /Applications
 #   ./packaging/macos/build_app.sh --dmg      ... and make dist/AI-Dev-Team-<ver>.dmg
 #   ./packaging/macos/build_app.sh --sign "Developer ID Application: Name (TEAMID)"
+#   ./packaging/macos/build_app.sh --preset openrouter-free   switch the app to a built-in model preset
 #
 # Run it again after updating the source: it upgrades the app's environment and keeps
 # your settings, keys, projects and tasks.
@@ -15,12 +16,13 @@ SRC="$(cd "$HERE/../.." && pwd)"
 APPDIR="$HOME/Library/Application Support/AI Dev Team"
 DIST="$SRC/dist"
 APP="$DIST/AI Dev Team.app"
-INSTALL=0; DMG=0; SIGN=""
+INSTALL=0; DMG=0; SIGN=""; PRESET=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --install) INSTALL=1 ;;
     --dmg) DMG=1 ;;
     --sign) SIGN="$2"; shift ;;
+    --preset) PRESET="$2"; shift ;;
     *) echo "unknown option $1"; exit 2 ;;
   esac
   shift
@@ -68,6 +70,11 @@ if [ ! -f "$APPDIR/agents.yaml" ]; then
   if [ -f "$SRC/config/agents.yaml" ]; then cp "$SRC/config/agents.yaml" "$APPDIR/agents.yaml"; fi
 fi
 
+if [ -n "$PRESET" ]; then
+  echo "==> Model preset: $PRESET"
+  AI_DEV_TEAM_CONFIG="$APPDIR/agents.yaml" "$APPDIR/venv/bin/ai-dev-team" use-preset "$PRESET"
+fi
+
 # 4. A double-clicked app gets a minimal PATH; remember the login shell's PATH and tools.
 LOGIN_PATH="$(/bin/zsh -lic 'printf "\n__AIDT_PATH__%s\n" "$PATH"' 2>/dev/null \
   | sed -n 's/^__AIDT_PATH__//p' | tail -1 || true)"
@@ -91,9 +98,15 @@ cp "$HERE/launcher.sh" "$APP/Contents/MacOS/AIDevTeam"
 chmod 755 "$APP/Contents/MacOS/AIDevTeam"
 ICONSET="$(mktemp -d)/AppIcon.iconset"
 mkdir -p "$ICONSET"
+# The 16/32 slots come from icon-small.png: the master's hairline links vanish
+# at that pixel size, so the small variant thickens the strokes and the nodes
+# instead of trusting a downscale (v10.50, icon review I-1).
 for s in 16 32 128 256 512; do
-  sips -z $s $s "$HERE/icon.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-  sips -z $((s*2)) $((s*2)) "$HERE/icon.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+  for d in 1 2; do
+    out=$((s*d))
+    SRC="$HERE/icon.png"; [ "$out" -le 32 ] && [ -f "$HERE/icon-small.png" ] && SRC="$HERE/icon-small.png"
+    sips -z $out $out "$SRC" --out "$ICONSET/icon_${s}x${s}$([ "$d" = 2 ] && echo @2x).png" >/dev/null
+  done
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 

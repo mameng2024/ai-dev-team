@@ -1,0 +1,76 @@
+# AI Dev Team - 9Router preset (local OpenAI-compatible router on 127.0.0.1:20128)
+# Model IDs use LiteLLM format "<provider>/<model-id>"; the model part after the
+# provider is passed through to the router unchanged (no model_prefix).
+# Developer A/B run through OpenCode and need a `9router` provider in
+# ~/.config/opencode/opencode.json (baseURL http://127.0.0.1:20128/v1, env NINEROUTER_API_KEY).
+# no_proxy keeps loopback calls off the macOS system proxy.
+# AI Dev Team - per-agent model configuration (edited by `ai-dev-team ui`)
+# Model IDs use LiteLLM format "<provider>/<model-id>". Verify IDs in your provider console.
+# API keys are NOT stored here: environment variables or ~/.ai-dev-team/secrets.env.
+
+defaults:
+  timeout_s: 180
+  max_retries: 3
+  max_concurrency: 2
+  lease_seconds: 900
+providers:
+  openrouter:
+    api_key_env: OPENROUTER_API_KEY
+    api_base: https://openrouter.ai/api/v1
+    max_concurrency: 2
+  agnes:
+    api_key_env: AGNES_API_KEY
+    api_base: https://apihub.agnes-ai.com/v1
+    max_concurrency: 3
+  9router:
+    # Local OpenAI-compatible router (http://127.0.0.1:20128/v1). The LiteLLM route is
+    # openai and the model part is passed through unchanged: the router serves bare
+    # namespaces (ag/..., nvidia/...) directly, so no model_prefix. It lives on
+    # loopback, hence the proxy bypass.
+    api_key_env: NINEROUTER_API_KEY
+    api_base: http://127.0.0.1:20128/v1
+    litellm_provider: openai
+    no_proxy: true
+    max_concurrency: 3
+agents:
+  manager:
+    role: MANAGER
+    # Deliberately a different model from the Reviewer: the registry rejects a Manager
+    # and Reviewer that share one provider+model, because the check would be self-review.
+    provider: 9router
+    model: 9router/ag/gemini-4-hydrogen-high
+    reasoning: high
+    fallbacks: []
+  architect:
+    role: ARCHITECT
+    provider: 9router
+    model: 9router/nvidia/nemotron-3-ultra-550b-a55b
+    reasoning: high
+    fallbacks: []
+  developer-a:
+    role: DEVELOPER
+    provider: 9router
+    model: 9router/nvidia/nemotron-3-ultra-550b-a55b
+    reasoning: high
+    fallbacks: []
+    executor: opencode
+  developer-b:
+    role: DEVELOPER
+    provider: 9router
+    model: 9router/nvidia/nemotron-3-ultra-550b-a55b
+    reasoning: high
+    fallbacks: []
+    executor: opencode
+  reviewer:
+    role: REVIEWER
+    provider: 9router
+    model: 9router/nvidia/nemotron-3-ultra-550b-a55b
+    reasoning: high
+    fallbacks: []
+    independent: true
+opencode:
+  auto_approve: true
+  model_map: {}
+developer_routing:
+  simple: ""
+  complex: ""

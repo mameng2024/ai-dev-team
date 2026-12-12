@@ -4,108 +4,90 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Dev Team · 看板</title>
-<style>
-  :root { --bg:#f6f6f4; --card:#fff; --ink:#1d1d1f; --mute:#6e6e73; --line:#e3e3e0; --accent:#2f5bea; }
-  * { box-sizing:border-box; }
-  body { margin:0; font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif; background:var(--bg); color:var(--ink); }
-  header { position:sticky; top:0; z-index:5; background:rgba(246,246,244,.92); backdrop-filter:blur(8px);
-           border-bottom:1px solid var(--line); padding:12px 24px; display:flex; align-items:center; gap:16px; }
-  header h1 { font-size:17px; margin:0; }
-  nav a { color:var(--mute); text-decoration:none; margin-right:12px; } nav a.on { color:var(--ink); font-weight:600; }
-  .spacer { flex:1; } .mute { color:var(--mute); font-size:12px; }
-  main { max-width:1200px; margin:0 auto; padding:20px 24px 60px; }
-  h2 { font-size:15px; margin:24px 0 10px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 16px; overflow-x:auto; }
-  .chips { display:flex; gap:8px; flex-wrap:wrap; }
-  .chip { border-radius:10px; padding:8px 12px; background:#fff; border:1px solid var(--line); min-width:96px; }
-  .chip b { display:block; font-size:20px; }
-  table { width:100%; border-collapse:collapse; font-size:13px; }
-  td, th { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
-  th { color:var(--mute); font-weight:500; font-size:12px; white-space:nowrap; }
-  .st { font-size:11px; font-weight:600; padding:2px 8px; border-radius:99px; white-space:nowrap; }
-  .PENDING{background:#f0f0ee;color:#6e6e73} .READY{background:#eef1fd;color:#2f5bea}
-  .ASSIGNED,.RUNNING{background:#fff4e0;color:#b26a00} .TESTING,.REVIEWING{background:#f3eefd;color:#6b3fd1}
-  .REWORK{background:#fdeeee;color:#c62828} .MERGE_QUEUED,.MERGED{background:#e9f6fb;color:#0b7285}
-  .COMPLETED{background:#eaf7ef;color:#1f8a4c} .BLOCKED,.FAILED{background:#c62828;color:#fff}
-  .mono { font-family:ui-monospace,Menlo,monospace; font-size:12px; }
-  .err { color:#c62828; font-size:12px; max-width:320px; white-space:pre-wrap; }
-  .grid2 { display:grid; grid-template-columns:2fr 1fr; gap:12px; }
-  @media (max-width:900px){ .grid2{grid-template-columns:1fr;} }
-  select { font:inherit; border:1px solid var(--line); border-radius:8px; padding:4px 8px; background:#fff; }
-  body.embed header h1, body.embed nav { display:none; }
-</style>
+<link rel="stylesheet" href="/ui.css">
+<link rel="stylesheet" href="/dashboard.css">
+<script src="/i18n.js"></script>
+<script src="/theme.js"></script>
 </head>
 <body>
 <header>
   <h1>AI Dev Team</h1>
-  <nav><a id="navSettings" href="#">模型设置</a><a class="on" href="#">看板</a></nav>
+  <span class="embed-title">看板</span>
+  <nav class="pagenav" aria-label="页面导航"><a id="navRun" href="#">项目与运行</a><a id="navBoard" class="on" href="#" aria-current="page">看板</a><a id="navIssues" href="#">问题</a><a id="navSettings" href="#">模型设置</a></nav>
   <span class="spacer"></span>
   <select id="project"><option value="">全部项目</option></select>
-  <span class="mute" id="stamp"></span>
-</header>
-<main>
-  <div class="chips" id="counts"></div>
-  <h2>任务</h2>
-  <div class="card"><table><thead><tr>
-    <th>状态</th><th>任务</th><th>依赖</th><th>Worker / 模型</th><th>返工</th><th>最近审核</th><th>分支</th><th>更新</th>
-  </tr></thead><tbody id="tasks"></tbody></table></div>
-  <div class="grid2">
-    <div><h2>最近事件</h2><div class="card"><table><tbody id="events"></tbody></table></div></div>
-    <div><h2>模型用量</h2><div class="card"><table><thead><tr><th>模型</th><th>调用</th><th>输入</th><th>输出</th></tr></thead>
-      <tbody id="usage"></tbody></table></div></div>
+  <span class="mute" id="stamp" aria-live="polite"></span>
+  <select class="theme-select" id="themeMode" data-theme-select aria-label="显示模式">
+    <option value="system">跟随系统</option>
+    <option value="light">浅色</option>
+    <option value="dark">深色</option>
+  </select>
+  <select class="theme-select" id="fontMode" data-font-select aria-label="字号">
+    <option value="small">小字</option>
+    <option value="standard">标准字号</option>
+    <option value="large">大字</option>
+  </select>
+  <select class="theme-select" id="densityMode" data-density-select aria-label="密度">
+    <option value="comfortable">舒适密度</option>
+    <option value="compact">紧凑密度</option>
+  </select>
+  <div class="seg viewtoggle" role="group" aria-label="任务视图">
+    <button class="btn on" id="viewTable" aria-pressed="true">表格</button>
+    <button class="btn" id="viewCards" aria-pressed="false">卡片</button>
   </div>
+</header>
+<div class="conn-banner" id="connBanner" role="status" hidden>与本地服务连接中断，正在重连…</div>
+<main>
+  <div class="runbar" id="runbar"></div>
+  <div class="board-toolbar">
+    <div class="chips" id="counts"></div>
+    <input id="taskSearch" type="search" class="task-search" placeholder="搜索任务 ID / 标题 / 执行者…" aria-label="搜索任务">
+  </div>
+  <h2 id="tasksTitle">任务 <span class="mute" id="runHint"></span></h2>
+  <div class="card" id="tableView"><table><thead><tr>
+    <th>状态</th><th>任务</th><th>依赖</th><th>执行</th><th title="返工次数，格式为 已用 / 上限；悬停某一行可看完整返工原因">返工</th><th>最近审核 / 测试</th><th>更新</th>
+  </tr></thead><tbody id="tasks"></tbody></table></div>
+  <div id="cardView" class="cards" aria-label="任务卡片"></div>
+  <section id="taskDrawer" class="card task-drawer" hidden aria-live="polite"></section>
+  <section id="runDetails" class="run-details">
+    <div class="details-bar">
+      <div class="details-tabs" role="tablist" aria-label="运行详情">
+        <button type="button" class="btn btn-sm on" data-dtab="calls" role="tab" aria-selected="true">用量日志</button>
+        <button type="button" class="btn btn-sm" data-dtab="events" role="tab" aria-selected="false">最近事件</button>
+        <button type="button" class="btn btn-sm" data-dtab="usage" role="tab" aria-selected="false">模型用量</button>
+      </div>
+      <span class="mute" id="callFilter"></span>
+    </div>
+    <div class="dtab-pane on" id="pane-calls">
+      <!-- The scroll area stays .table-card (sticky-header tests pin to it);
+           the load-more footer lives in the outer card below it (UI review
+           图4) instead of floating outside any card under a cut-off row. -->
+      <div class="card table-cardwrap">
+        <div class="table-card"><table><thead><tr>
+          <th>时间</th><th>角色</th><th>模型</th><th>任务</th><th>状态</th><th class="num">令牌 入 / 出</th><th class="num">金额</th><th class="num">耗时</th><th>输出开头</th>
+        </tr></thead><tbody id="calls"></tbody></table></div>
+        <div id="callsMore" class="calls-more"></div>
+      </div>
+    </div>
+    <div class="dtab-pane" id="pane-events" hidden>
+      <div class="card table-card"><table><tbody id="events"></tbody></table></div>
+    </div>
+    <div class="dtab-pane" id="pane-usage" hidden>
+      <div class="card table-card"><table><thead><tr><th>模型</th><th>调用</th><th>输入</th><th>输出</th><th>缓存读占比</th></tr></thead>
+        <tbody id="usage"></tbody></table></div>
+    </div>
+  </section>
 </main>
-<script>
-const TOKEN = new URLSearchParams(location.search).get("token");
-if (new URLSearchParams(location.search).get("embed")) document.body.classList.add("embed");
-document.getElementById("navSettings").href = "/settings?token=" + encodeURIComponent(TOKEN);
-const ORDER = ["RUNNING","ASSIGNED","TESTING","REVIEWING","REWORK","MERGE_QUEUED","READY","PENDING","BLOCKED","FAILED","MERGED","COMPLETED"];
-const CN = {PENDING:"等待依赖",READY:"就绪",ASSIGNED:"已分配",RUNNING:"开发中",TESTING:"测试中",REVIEWING:"审核中",
-  REWORK:"返工",MERGE_QUEUED:"待合并",MERGED:"已合并",COMPLETED:"完成",BLOCKED:"阻塞",FAILED:"失败"};
-function el(tag, attrs={}, ...kids){ const e=document.createElement(tag);
-  for (const [k,v] of Object.entries(attrs)) { if(k==="class") e.className=v; else if(v!=null) e.setAttribute(k,v); }
-  for (const k of kids.flat()) e.append(k?.nodeType ? k : document.createTextNode(k ?? "")); return e; }
-function ago(ts){ if(!ts) return ""; const d=new Date(ts.replace(" ","T")+"Z"); const s=(Date.now()-d)/1000;
-  return s<60?`${Math.max(0,s|0)} 秒前`:s<3600?`${s/60|0} 分钟前`:s<86400?`${s/3600|0} 小时前`:d.toLocaleString(); }
-let projectsLoaded=false;
-async function load(){
-  const p=document.getElementById("project").value;
-  const r=await fetch("/api/dashboard"+(p?`?project=${encodeURIComponent(p)}`:""),{headers:{"X-Token":TOKEN}});
-  if(!r.ok){ document.body.innerHTML="<p style='padding:24px'>无法加载，请用命令行打印的完整链接打开。</p>"; return; }
-  const d=await r.json();
-  if(!projectsLoaded){ const sel=document.getElementById("project");
-    d.projects.forEach(x=>sel.append(el("option",{value:x.id},`${x.name||x.id}`))); projectsLoaded=true; }
-  const c=document.getElementById("counts"); c.innerHTML="";
-  const total=d.tasks.length; c.append(el("div",{class:"chip"},el("b",{},String(total)),"全部任务"));
-  ORDER.filter(s=>d.counts[s]).forEach(s=>c.append(el("div",{class:"chip"},el("b",{},String(d.counts[s])),el("span",{class:"st "+s},CN[s]))));
-  if(d.note) c.append(el("div",{class:"chip mute"},d.note));
-  const tb=document.getElementById("tasks"); tb.innerHTML="";
-  const tasks=[...d.tasks].sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
-  if(!tasks.length) tb.append(el("tr",{},el("td",{colspan:8,class:"mute"},"还没有任务。用 ai-dev-team plan 生成。")));
-  for(const t of tasks){
-    tb.append(el("tr",{},
-      el("td",{},el("span",{class:"st "+t.status},CN[t.status]||t.status)),
-      el("td",{},el("div",{class:"mono"},t.id),el("div",{},t.title), t.last_error?el("div",{class:"err"},t.last_error.slice(0,300)):""),
-      el("td",{class:"mono"},t.depends_on||""),
-      el("td",{},el("div",{},t.assigned_worker||""),el("div",{class:"mono mute"},t.assigned_model||"")),
-      el("td",{},`${t.retry_count}/${t.max_retries}`),
-      el("td",{},t.last_review||""),
-      el("td",{class:"mono mute"},t.branch_name||""),
-      el("td",{class:"mute"},ago(t.updated_at))));
-  }
-  const ev=document.getElementById("events"); ev.innerHTML="";
-  for(const e of d.events){ let pl=""; try{ const o=JSON.parse(e.payload_json||"{}");
-      pl=Object.entries(o).map(([k,v])=>`${k}=${typeof v==="object"?JSON.stringify(v):v}`).join(" "); }catch{}
-    ev.append(el("tr",{},el("td",{class:"mute",style:"white-space:nowrap"},ago(e.created_at)),
-      el("td",{},el("b",{},e.event_type)," ",el("span",{class:"mono"},e.task_id||""),el("div",{class:"mute mono"},pl.slice(0,200))))); }
-  const us=document.getElementById("usage"); us.innerHTML="";
-  for(const u of d.usage) us.append(el("tr",{},el("td",{class:"mono"},u.model_id+(u.status!=="OK"?` (${u.status})`:"")),
-    el("td",{},String(u.calls)),el("td",{},String(u.input_tokens||0)),el("td",{},String(u.output_tokens||0))));
-  if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:4,class:"mute"},"暂无调用")));
-  document.getElementById("stamp").textContent="每 5 秒刷新 · "+new Date().toLocaleTimeString();
-}
-document.getElementById("project").onchange=load;
-load(); setInterval(load,5000);
-</script>
+<div id="callBox" role="dialog" aria-modal="true" aria-labelledby="callTitle">
+<div class="panel" tabindex="-1">
+  <div class="phead"><b id="callTitle"></b><span class="spacer"></span>
+    <button class="btn" id="copyIn">复制输入</button><button class="btn" id="copyOut">复制输出</button>
+    <button class="btn" id="closeCall">关闭</button></div>
+  <div class="pbody">
+    <div class="pane"><b>输入（发给模型的内容）</b><pre id="callIn" tabindex="0"></pre></div>
+    <div class="pane"><b>输出（模型返回的内容）</b><pre id="callOut" tabindex="0"></pre></div>
+  </div>
+</div></div>
+<script src="/dashboard.js"></script>
 </body>
 </html>
