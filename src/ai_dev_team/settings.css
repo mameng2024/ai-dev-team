@@ -40,8 +40,9 @@ h2 { font-size: var(--text-md); margin: 22px 0 10px; padding-left: 0; position: 
    hangs in the left margin, so the title text stays flush with the card edge
    and the description below it. Card titles keep their role-ic chips; status
    dots and step icons are indicators, not titles. */
-h2::before { content: ""; position: absolute; left: -14px; top: 50%; transform: translateY(-50%);
-  width: 6px; height: 6px; border-radius: 2px; background: var(--accent); opacity: .85; }
+/* Decoration removed (UI review S-2): a blue dot before section titles read
+   as the flow legend's 工作中 marker and as the router connection light. */
+h2::before { content: none; }
 .textbtn { border: 0; background: none; color: var(--accent); padding: 5px 6px; text-decoration: underline; }
 .textbtn:hover { border: 0; color: var(--accent-ink); }
 
@@ -203,7 +204,10 @@ details.adv .card { margin-top: 10px; border: none; background: transparent; pad
    the grid drops to one column so label + input never overflow. */
 .defaults-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 32px; }
 .def-item { display: flex; gap: 8px; align-items: center; }
-.def-item label { flex: none; width: 160px; white-space: nowrap; }
+/* Right-aligned inside its fixed 160px column: the column keeps the two
+   rows aligned, while each label now hugs its input instead of floating
+   70px away from it (UI review P1). */
+.def-item label { flex: none; width: 160px; white-space: nowrap; text-align: right; }
 @media (max-width: 640px){ .defaults-grid { grid-template-columns: minmax(0, 1fr); } }
 
 .title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; min-width: 0; }

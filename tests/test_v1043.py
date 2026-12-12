@@ -272,12 +272,12 @@ def test_run_page_keeps_reading_position_on_forced_render(tmp_path, wide):
             _open_run(page, url)
             page.wait_for_function(
                 "() => [...document.querySelectorAll('#detail .card h3')]"
-                ".some(h => h.textContent.includes('② 开发'))",
+                ".some(h => h.textContent.includes('2 开发'))",
                 timeout=20000)
             measure = f"""() => {{
               const m = document.querySelector("{scroller}");
               const card = [...document.querySelectorAll('#detail .card h3')]
-                .find(h => h.textContent.includes('② 开发'))?.closest('.card');
+                .find(h => h.textContent.includes('2 开发'))?.closest('.card');
               return {{st: m.scrollTop,
                        off: Math.round(card.getBoundingClientRect().top
                                        - m.getBoundingClientRect().top)}}; }}"""
@@ -308,7 +308,7 @@ def test_run_page_keeps_reading_position_on_forced_render(tmp_path, wide):
 
 
 def test_manager_card_shows_error_summary(tmp_path):
-    """2+4: after a failed Manager call the card reads 出错 (not 空闲)
+    """2+4: after a failed Manager call the card reads 失败 (not 空闲)
     and shows the one-liner under the model line."""
     srv, url = _server(tmp_path / "errcard", _seed_failed_manager)
     try:
@@ -319,7 +319,7 @@ def test_manager_card_shows_error_summary(tmp_path):
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             _open_run(page, url)
             page.wait_for_selector("#ag-manager .err-line", timeout=20000)
-            assert page.locator("#ag-manager .state").inner_text() == "出错"
+            assert page.locator("#ag-manager .state").inner_text() == "失败"
             line = page.locator("#ag-manager .err-line").inner_text()
             assert "HTTP 403" in line and "1 分 57 秒" in line, line
             action = page.locator("#ag-manager .err-action").inner_text()
@@ -346,7 +346,7 @@ def test_manager_inspector_shows_error_summary(tmp_path):
             page.click("#ag-manager")
             page.wait_for_selector("#inspectorCard .insp-err", timeout=20000)
             text = page.locator("#inspectorCard").inner_text()
-            assert "出错原因" in text and "HTTP 403" in text, text
+            assert "失败原因" in text and "HTTP 403" in text, text
             assert "建议" in text and "9router" in text, text
             assert not errors
             browser.close()

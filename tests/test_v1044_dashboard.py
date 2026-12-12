@@ -178,10 +178,16 @@ def test_calls_table_fixed_column_widths(tmp_path):
         cell = page.evaluate("""() => {
           const cell = [...document.querySelectorAll('#calls td.modelcol')]
             .find(td => td.title.length > 100);
-          return cell ? {text: cell.textContent, title: cell.title} : null; }""")
+          return cell ? {text: cell.textContent, title: cell.title,
+                         ellipsis: getComputedStyle(cell).textOverflow,
+                         nowrap: getComputedStyle(cell).whiteSpace} : null; }""")
         assert cell is not None, "no long-model cell"
         assert cell["title"] == LONG_MODEL, cell
-        assert cell["text"] == LONG_MODEL[:15] + "…" + LONG_MODEL[-13:], cell
+        # The full id is the cell text; CSS truncates the tail once. The old
+        # middle-ellipsis then got ellipsized again by CSS, hiding the
+        # distinguishing tail behind two ellipses (UI review P1).
+        assert cell["text"] == LONG_MODEL, cell
+        assert cell["ellipsis"] == "ellipsis" and cell["nowrap"] == "nowrap", cell
         assert not errors
     finally:
         _close(srv, pw, browser)
@@ -215,16 +221,16 @@ def test_calls_token_thousands_and_cache_line(tmp_path):
 
 
 def test_review_pass_weight(tmp_path):
-    """5-5: PASS verdict reads at weight 500, not 600; the 0/3 retry
-    cell is untouched."""
+    """5-5: the PASS verdict reads as regular prose (通过 · 100) in the
+    ok colour; the 0/3 retry cell is untouched."""
     srv, pw, browser, page, errors = _open_board(tmp_path / "pass", _seed_pass_100)
     try:
         page.wait_for_selector("#tasks span.review-pass", timeout=20000)
         weight = page.evaluate(
             "() => getComputedStyle(document.querySelector('#tasks span.review-pass'))"
             ".fontWeight")
-        assert weight == "500", weight
-        assert "PASS 100" in page.locator("#tasks span.review-pass").inner_text()
+        assert weight == "400", weight
+        assert "通过 · 100" in page.locator("#tasks span.review-pass").inner_text()
         row_text = page.evaluate("""() => [...document.querySelectorAll('#tasks tr')]
           .find(tr => tr.textContent.includes('T1')).textContent""")
         assert "0/3" in row_text, row_text
@@ -268,10 +274,12 @@ def test_run_kind_label_hidden(tmp_path):
     srv, pw, browser, page, errors = _open_board(tmp_path / "kind", _seed_second_run_yunxing)
     try:
         page.wait_for_selector("#runbar .run", timeout=20000)
+        # The scope is said once, on the run bar: the table heading is bare.
         hint = page.locator("#runHint").inner_text()
-        assert hint == "· 最近一次运行", hint
-        when = page.locator("#runbar .run .when").inner_text()
-        assert "运行" not in when, when
+        assert hint == "", hint
+        bar = page.locator("#runbar .run").inner_text()
+        assert bar.startswith("运行"), bar
+        assert "最近一次" in bar, bar
         options = page.evaluate(
             "() => [...document.querySelectorAll('.run-switch option')]"
             ".map(o => o.textContent)")
@@ -353,7 +361,7 @@ def test_static_markers():
     the sources."""
     js = (ROOT / "src" / "ai_dev_team" / "dashboard.js").read_text(encoding="utf-8")
     css = (ROOT / "src" / "ai_dev_team" / "dashboard.css").read_text(encoding="utf-8")
-    assert js.count("runKindLabel(") >= 4  # definition + runHint + run bar + switch
+    assert js.count("runKindLabel(") >= 2  # definition + the run switch
     assert "function runKindLabel(r)" in js
     assert "table-layout: fixed" in css
     for i, w in enumerate(CALL_WIDTHS, 1):

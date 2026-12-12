@@ -189,8 +189,8 @@ def test_call_table_two_tiers(tmp_path):
 
 
 def test_long_model_middle_ellipsis(tmp_path):
-    """4-4: a 170-char model id shows as first 15 + "…" + last 13; the
-    full id stays in the title attribute."""
+    """4-4: a 170-char model id stays whole in the cell and is truncated
+    once by CSS; the full id also stays in the title attribute."""
     srv, pw, browser, page, errors = _open_board(tmp_path / "mid", _seed_calls)
     try:
         m = page.evaluate("""() => {
@@ -199,8 +199,8 @@ def test_long_model_middle_ellipsis(tmp_path):
           return cell ? {text: cell.textContent, title: cell.title} : null; }""")
         assert m is not None, "no long-model cell"
         assert m["title"] == LONG_MODEL, m
-        assert m["text"] == LONG_MODEL[:15] + "…" + LONG_MODEL[-13:], m
-        assert len(m["text"]) == 29, m
+        # Full id as text, one CSS ellipsis: no second, mid-string cut.
+        assert m["text"] == LONG_MODEL, m
         assert not errors
     finally:
         _close(srv, pw, browser)

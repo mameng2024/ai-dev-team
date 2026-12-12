@@ -17,10 +17,9 @@ function ago(ts){ if(!ts) return ""; const d=new Date(ts.replace(" ","T")+"Z"); 
   if(s<60) return `${Math.max(0,s|0)} 秒前`;
   if(s<3600) return `${s/60|0} 分钟前`;
   if(s<86400) return `${s/3600|0} 小时前`;
-  // Older than a day: the one absolute format used app-wide, M/D HH:MM —
-  // a bare date made same-day ordering impossible to reconstruct.
-  const p=n=>String(n).padStart(2,"0");
-  return `${d.getMonth()+1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`; }
+  // Older than a day: the one absolute format used app-wide, MM/DD HH:MM
+  // (shared with the run page through AIDT.fmt).
+  return AIDT.fmt.mdhm(d); }
 function longText(cls, short, full, detKey){
   return full.length <= 120 ? el("div",{class:cls},short)
     : el("details",detKey?{"data-det-key":detKey}:{}, el("summary",{class:cls},short+" …（展开）"),
@@ -61,17 +60,24 @@ async function load(){
   const doneClosed = (counts.COMPLETED||0)+(counts.MERGED||0)+(counts.CANCELLED||0);
   const c=document.getElementById("counts"); c.innerHTML="";
   const total=allTasks.length;
+  // Six zeros under a project total of 103 read as lost data (UI review
+  // P1): the label names the scope, and an all-zero run folds into one line
+  // instead of a row of zero chips.
   const picks=[["全部任务",total,""],["进行中",inProg,"IN_PROGRESS"], ["就绪",counts.READY||0,"READY"],
                ["等待依赖",counts.PENDING||0,"PENDING"], ["阻塞/失败",blkFail,"BLOCKED_OR_FAILED"],
                ["完成",doneClosed,"DONE_OR_CLOSED"]];
-  for(const [lbl,num,key] of picks){
-    const title = key==="DONE_OR_CLOSED" ? "包含已合并和已关闭任务" : key==="IN_PROGRESS" ? "包含待合并任务" : "";
-    const btn = el("button",{type:"button",class:"chip"+(num===0?" zero":"")+(statusFilter===key?" on":""),title,
-      onclick:()=>{ statusFilter = statusFilter===key ? "" : key; load(); }},
-      el("b",{},String(num)), el("span",{},lbl));
-    c.append(btn);
+  if(total === 0 && !d.note){
+    c.append(el("div",{class:"chips-empty"},"本次运行无任务。"));
+  } else {
+    for(const [lbl,num,key] of picks){
+      const title = key==="DONE_OR_CLOSED" ? "包含已合并和已关闭任务" : key==="IN_PROGRESS" ? "包含待合并任务" : "";
+      const btn = el("button",{type:"button",class:"chip"+(num===0?" zero":"")+(statusFilter===key?" on":""),title,
+        onclick:()=>{ statusFilter = statusFilter===key ? "" : key; load(); }},
+        el("b",{},String(num)), el("span",{},lbl));
+      c.append(btn);
+    }
+    if(d.note) c.append(el("div",{class:"chip mute"},d.note));
   }
-  if(d.note) c.append(el("div",{class:"chip mute"},d.note));
   renderRuns(d);
   jkIdx = -1;
   const tb=document.getElementById("tasks"); const openTbl=saveOpenDetails(tb); tb.innerHTML="";
@@ -85,9 +91,10 @@ async function load(){
     if(q && !(`${t.id} ${t.title||""} ${t.assigned_worker||""} ${t.assigned_name||""}`).toLowerCase().includes(q)) return false;
     return true;
   }).sort((a,b)=>ORDER.indexOf(a.status)-ORDER.indexOf(b.status));
-  document.getElementById("runHint").textContent=d.run
-    ? "· "+(d.run.id===((d.runs||[])[0]||{}).id?"最近一次运行":"历史运行")+(runKindLabel(d.run)?" "+runKindLabel(d.run):"")
-    : allTasks.length ? "（本次启动暂无新运行，以下为历史任务）" : "（本次启动还没有运行）";
+  // The scope lives on the run bar alone (UI review K-1): the table heading
+  // just says 任务, and the empty states still explain why there is nothing.
+  document.getElementById("runHint").textContent = d.run ? "" : allTasks.length
+    ? "（本次启动暂无新运行，以下为历史任务）" : "（本次启动还没有运行）";
   if(!tasks.length) tb.append(el("tr",{},el("td",{colspan:7,class:"mute"},
     d.run?"没有匹配当前筛选的任务。":"本次启动还没有运行。点「项目与运行」开始一次规划或开发，计数会从 0 开始。")));
   for(const t of tasks){
@@ -96,7 +103,10 @@ async function load(){
     const rvCls=!rv?(t.retry_count?"review-warn":"mute")
       :rv.startsWith("PASS")?"review-pass"
       :(rv.startsWith("REWORK")||rv.startsWith("BLOCKED"))?"review-rework":"review-warn";
-    const rvText=rv|| (t.retry_count?"无审核记录（看返工原因）":"未审核");
+    // The verdict is prose, not a shout (UI review K-3): 通过 · 100 in the
+    // same Chinese as its neighbours instead of a bold "PASS 100".
+    const pass = /^PASS\b[\s:：-]*([0-9.]+)?/i.exec(rv);
+    const rvText = pass ? ("通过" + (pass[1] ? " · " + pass[1] : "")) : (rv || (t.retry_count?"无审核记录（看返工原因）":"未审核"));
     const isBlk = t.status==="BLOCKED" || t.status==="FAILED";
     const row=el("tr",{class:"click"+(t.id===taskFilter?" sel":"")+(isBlk?" is-blocked":""),title:"点击查看详情与模型调用"},
       el("td",{},el("span",{class:"st "+t.status},CN[t.status]||t.status)),
@@ -152,7 +162,14 @@ async function load(){
   if(!d.usage.length) us.append(el("tr",{},el("td",{colspan:5,class:"mute"},"暂无用量：还没有被计量的模型调用。运行一次规划或开发后，这里会按模型汇总调用次数与令牌。")));
   renderTaskDrawer(taskMap.get(taskFilter), taskMap);
   await loadCalls(p);
-  document.getElementById("stamp").textContent=((sseOpen||IN_IFRAME)?"实时同步 · ":"每 5 秒刷新 · ")+new Date().toLocaleTimeString("zh-CN",{hour12:false});
+  const st=document.getElementById("stamp");
+  if(st){
+    // One icon instead of a sentence (UI review P1): the header already
+    // carries health, cost and the view toggle. The dot says live/polling,
+    // the time says when, the title explains the rest.
+    st.textContent="更新于 "+new Date().toLocaleTimeString("zh-CN",{hour12:false});
+    st.title=(sseOpen||IN_IFRAME)?"实时同步：服务端推送，状态变化即刷新":"每 5 秒刷新一次（实时推送不可用）";
+  }
 }
 const RUNST={running:"进行中",succeeded:"完成",failed:"失败",stopped:"已停止"};
 // The run kind doubles as the label when no label was given ("run" ->
@@ -160,22 +177,14 @@ const RUNST={running:"进行中",succeeded:"完成",failed:"失败",stopped:"已
 // the word three times on one bar (v10.44, Fable 5-7). A bare kind of
 // "运行" reads as no label at all; any other kind still shows.
 function runKindLabel(r){ const k = (r.label || r.kind || ""); return k === "运行" ? "" : k; }
-function runTime(ts){ return ts?new Date(ts*1000).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}):"—"; }
+function runTime(ts){ return ts?AIDT.fmt.mdhm(new Date(ts*1000)):"—"; }
 function modelLabel(m){ const s=(m||"").replace(/^openrouter\//,""); return s.split("/").pop()||s; }
-// Long model ids collapse to first 15 + "…" + last 13 (v10.47, Fable 4-4):
-// the full id stays in the title attribute, and the CSS tail-ellipsis
-// remains as the narrow-window fallback.
-function midEllipsis(s, max=30){
-  s = s || "";
-  if(s.length <= max) return s;
-  return s.slice(0, 15) + "…" + s.slice(-13);
-}
 function taskExtras(t){
   const bits=[];
   if(t.diff) bits.push(el("span",{class:"diffstat",title:"最近一次审核时的改动量"},
     el("span",{class:"add"},`+${t.diff.added}`), " ",
     el("span",{class:"del"},`−${t.diff.removed}`), ` · ${t.diff.files} 文件`));
-  if(t.cost_usd!=null) bits.push(el("span",{class:"mute"},`估算 $${t.cost_usd>=1?t.cost_usd.toFixed(2):t.cost_usd.toFixed(4)}`));
+  if(t.cost_usd!=null) bits.push(el("span",{class:"mute"},`估算 ${AIDT.fmt.usd(t.cost_usd)}`));
   if(t.status==="MERGE_QUEUED") bits.push(el("span",{class:"mergechip"},"可合并"));
   else if(t.merge_sha) bits.push(el("span",{class:"mergechip done"},"已合并"));
   if(!bits.length) return "";
@@ -207,23 +216,23 @@ function renderRuns(d){
   const r=d.run; const live=["ASSIGNED","RUNNING","TESTING","REVIEWING","REWORK","MERGE_QUEUED"];
   const running=(d.tasks||[]).filter(t=>live.includes(t.status)).length;
   const failed=(d.tasks||[]).filter(t=>t.status==="FAILED").length;
+  // One scope control (UI review K-1): the bar used to repeat the run three
+  // ways (最近一次运行 / 运行记录 / 所选运行). It now reads 运行 [switch] and
+  // adds 最近一次 only for the newest run; the chips carry no scope label.
+  const latest = r.id === runs[0].id;
   const bar=el("div",{class:"run"},
     el("span",{class:"dot "+(r.status||"")}),
-    el("div",{},el("b",{},r.id===runs[0].id?"最近一次运行":"历史运行"),
-      el("span",{class:"when"}," · "+(runKindLabel(r)?runKindLabel(r)+" · ":"")+runTime(r.started))),
-    el("span",{class:"st "+runStatusClass(r.status)},RUNST[r.status]||r.status||""),
+    el("span",{class:"run-label"},"运行"),
+    runs.length > 1
+      ? el("select",{class:"run-switch",title:"切换运行",
+          onchange:e=>selectRun(e.target.value)},
+          runs.map(x=>{ const o=el("option",{value:x.id},
+            `${runTime(x.started)} · ${runKindLabel(x)?runKindLabel(x)+" · ":""}${RUNST[x.status]||x.status||""}`);
+            if(x.id===r.id) o.selected=true; return o; }))
+      : el("span",{class:"run-when"}, `${runTime(r.started)} · ${RUNST[r.status]||r.status||""}`),
+    latest ? el("span",{class:"run-latest"},"最近一次") : "",
     running?el("span",{class:"mute"},"进行中 "+running):"",
     failed?el("span",{class:"mute"},"失败 "+failed):"");
-  if(runs.length>1){
-    // Run switching is a plain select on the same bar as 最近一次运行 —
-    // the old "运行记录（N 次，点击切换）" details line was too easy to miss.
-    const sel=el("select",{class:"run-switch",title:"切换到另一次运行",
-      onchange:e=>selectRun(e.target.value)},
-      runs.map(x=>{ const o=el("option",{value:x.id},
-        `${runTime(x.started)} · ${runKindLabel(x)?runKindLabel(x)+" · ":""}${RUNST[x.status]||x.status||""}`);
-        if(x.id===r.id) o.selected=true; return o; }));
-    bar.append(el("span",{class:"spacer"}), el("span",{class:"mute"},"运行记录"), sel);
-  }
   box.append(bar);
   renderLive(d, box);
 }
@@ -239,7 +248,11 @@ function renderDeps(raw, taskMap){
     const st = dep?.status;
     const cls = (st==="COMPLETED"||st==="MERGED") ? " ok" : ((st==="BLOCKED"||st==="FAILED") ? " bad" : "");
     const icon = cls===" ok" ? "✓ " : (cls===" bad" ? "✕ " : "");
-    wrap.append(el("span",{class:"dep-chip"+cls, title: dep ? `${id} (${CN[st]||st})` : id}, icon+id));
+    // Single-project view: the "project:" prefix repeats on every chip and
+    // stacked chips grew the row (UI review K-4). Show the short id, keep
+    // the full one in the title, and let the list run horizontally.
+    wrap.append(el("span",{class:"dep-chip"+cls, title: dep ? `${id} (${CN[st]||st})` : id},
+      icon + shortTaskId(id)));
   }
   return wrap;
 }
@@ -459,7 +472,7 @@ function renderCalls(){
     const row=el("tr",{class:"click",title:"点击查看完整输入和输出"},
       el("td",{class:"mute aux",style:"white-space:nowrap"},ago(c.created_at)),
       el("td",{},roleIcon(roleBase(c.role))," ",(ROLE[c.role]||c.role)+(KIND[c.kind]?` · ${KIND[c.kind]}`:"")),
-      el("td",{class:"mono mute modelcol aux",title:c.model||""},midEllipsis(c.model||"")),
+      el("td",{class:"mono mute modelcol aux",title:c.model||""},c.model||""),
       el("td",{class:"mono",title:c.task_id||""},shortTaskId(c.task_id)),
       el("td",{},statusCell),
       el("td",{class:"num"},unmetered
@@ -468,7 +481,7 @@ function renderCalls(){
             (c.cache_read_tokens>0&&c.input_tokens>0)
               ? el("div",{class:"cachepct"},`缓存 ${Math.round(c.cache_read_tokens/c.input_tokens*100)}%`) : ""]),
       el("td",{class:"num"},(!unmetered && c.cost_usd!=null)
-        ? `$${c.cost_usd>=1?c.cost_usd.toFixed(2):c.cost_usd.toFixed(4)}`
+        ? AIDT.fmt.usd(c.cost_usd)
         : el("span",{title:unmetered?"未计量：执行器没有上报这次调用的用量，金额估算不含这类调用":""},"—")),
       el("td",{class:"num"},c.status==="RUNNING"?`${c.elapsed_s??0} 秒…`:secs(c.duration_ms)),
       el("td",{class:"mute outprev"},

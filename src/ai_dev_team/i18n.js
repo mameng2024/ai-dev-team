@@ -14,9 +14,13 @@
       CANCELLED: "已关闭"
     },
     job: { running: "进行中", succeeded: "完成", failed: "失败", stopped: "已停止" },
+    /* Three failure words app-wide (UI review P1): 失败 / 阻塞 / 已停止.
+       The old 出错 (call error, agent card) and 已中断 (stale call) were a
+       fourth and fifth word for the same thing; the reason lives in the
+       error summary, not in the status word. */
     call: {
-      OK: "成功", INVALID: "格式不对", ERROR: "出错", FAILED: "失败", TIMEOUT: "超时",
-      RUNNING: "进行中", STALE: "已中断"
+      OK: "成功", INVALID: "格式不对", ERROR: "失败", FAILED: "失败", TIMEOUT: "超时",
+      RUNNING: "进行中", STALE: "已停止"
     },
     review: { PASS: "通过", REWORK: "返工", BLOCKED: "阻塞" },
     role: {
@@ -46,6 +50,22 @@
   };
   var COLORS = { met: "var(--green)", unmet: "var(--red)", needs_human: "var(--warn)" };
 
+  /* One formatter per shape (UI review P1): the app and the board used to
+     render the same number two ways ($0.033 vs $0.0000, 12/8 vs 12/08).
+     Pages call these instead of building strings in templates. */
+  var FMT = {
+    usd: function (v) {
+      if (v == null) return "";
+      return "$" + Number(v).toFixed(3);
+    },
+    mdhm: function (v) {
+      var d = v instanceof Date ? v : new Date(v);
+      if (isNaN(d)) return "";
+      var p = function (n) { return String(n).padStart(2, "0"); };
+      return p(d.getMonth() + 1) + "/" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+    }
+  };
+
   function label(kind, key) {
     var group = WORDS[kind] || {};
     return group[key] || key || "";
@@ -55,4 +75,5 @@
   window.AIDT.label = label;
   window.AIDT.words = WORDS;
   window.AIDT.colors = COLORS;
+  window.AIDT.fmt = FMT;
 })();

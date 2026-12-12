@@ -10,7 +10,7 @@ function el(tag, attrs={}, ...kids){ const e=document.createElement(tag);
   for (const [k,v] of Object.entries(attrs)) { if(k==="class") e.className=v; else if(k.startsWith("on")) e[k]=v; else if(v!=null) e.setAttribute(k,v); }
   for (const k of kids.flat()) e.append(k?.nodeType ? k : document.createTextNode(k ?? "")); return e; }
 function toast(msg){ const t=$("toast"); t.textContent=msg; t.style.display="block"; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display="none",4000); }
-function lockBadge(){ return el("span",{class:"lock-badge"},"需先完成 ①"); }
+function lockBadge(){ return el("span",{class:"lock-badge"},"需先完成第 1 步"); }
 async function api(path, body){
   const r = await fetch(path, body===undefined ? {headers:H} : {method:"POST", headers:H, body:JSON.stringify(body)});
   const d = await r.json().catch(()=>({}));
@@ -650,6 +650,22 @@ async function discardDraft(){
   } catch(e){ toast("丢弃失败："+e.message); }
 }
 const foldState = new Map();
+// Step titles carry a round number badge (UI review R-4): the ①②③④
+// characters are thin, small and read like the rail's 问题 icon. The badge
+// is the circle, so its content is a plain digit — a circled glyph inside a
+// circle drew a second ring.
+function stepHead(num, title, extra){
+  // The character stays inside the badge, so headings still read
+  // "1 需求" (tests and handlers match that text) — only its shape changes.
+  // Badge and title are two flex items on the heading's centre line, so the
+  // circle and the text share one vertical axis. The leading space keeps
+  // textContent reading "1 需求" (tests and handlers match that text).
+  // The leading space is part of the title text (keeps "1 需求" readable
+  // for tests and screen readers), so the heading's own gap drops to 4px:
+  // 4 + one space ≈ the 8px the badge/title pair should read as.
+  return el("h3",{class:"stephead"}, el("span",{class:"stepnum"}, num),
+    el("span",{class:"steptitle"}, " " + title), extra || "");
+}
 function foldable(card, key, startFolded){
   const h = card.querySelector("h3"); if(!h) return card;
   const folded = foldState.has(key) ? foldState.get(key) : startFolded;
@@ -730,21 +746,30 @@ function renderDetail(){
   const stepsGrid = el("div",{class:"steps-grid"});
   const integ = p.integration, acc = p.acceptance || {};
   const reqSum = (req.value || "").trim().split("\n")[0].slice(0, 80);
-  const s1Card = foldable(el("div",{class:"card"+(planned?"":" step-current")}, el("h3",{},"① 需求"),
-    el("div",{class:"fold-sum"}, reqSum ? "需求：" + reqSum : "还没写需求，展开填写。"), req,
+  const s1Card = foldable(el("div",{class:"card"+(planned?"":" step-current")}, stepHead("1","需求"),
+    el("div",{class:"fold-sum"}, reqSum ? "需求：" + reqSum : "还没写需求，展开填写。"),
+    reqSum ? "" : el("div",{class:"hint",style:"margin-bottom:6px"},"写下这次要做的事，然后生成计划草稿。"),
+    req,
     el("div",{class:"row",style:"margin-top:10px"},
-      el("button",{class:"btn primary",disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿")),
-    allDone ? el("div",{class:"hint",style:"margin-top:6px"},"上一计划的任务已全部完成，可以写新需求了。") : ""), "s1", !!draftState || (planned && !allDone));
+      el("button",{class:"btn"+(planned?"":" primary"),disabled:running?"":null,onclick:()=>start("plan",{project:p.id,request:req.value,draft:true})},"生成计划草稿")),
+    allDone ? el("div",{class:"hint",style:"margin-top:6px"},"上一计划的任务已全部完成，可以写新需求了。") : ""), "s1",
+    // An empty requirement keeps the card open: the fold-sum one-liner
+    // ("还没写需求，展开填写。") put the product's entry point below an
+    // error banner in weight (UI review P1).
+    !!reqSum && (!!draftState || (planned && !allDone)));
   $("step1").replaceChildren(s1Card);
 
   // Only the primary action is always shown; the repair actions appear when
   // the state they fix actually exists (merge queue non-empty, tasks left
   // mid-flight with nothing running, blocked tasks).
-  const devBtns = [el("button",{class:"btn" + (allDone ? "" : " primary"),disabled:devDisabled?"":null,onclick:()=>start("run",{project:p.id,mode:"opencode"})},"开始正式开发")];
+  // One filled button per page (UI review R-3): 开发 is only primary while
+  // it is the step the user should take; once the round is accepted it
+  // drops to a bordered secondary.
+  const devBtns = [el("button",{class:"btn" + (planned && !allDone && acc.status!=="APPROVED" ? " primary" : ""),disabled:devDisabled?"":null,onclick:()=>start("run",{project:p.id,mode:"opencode"})},"开始正式开发")];
   if(c.MERGE_QUEUED) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("merge",{project:p.id})},"处理合并队列"));
   if(!running && ((c.ASSIGNED||0) + (c.RUNNING||0)) > 0) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>start("recover")},"恢复中断任务"));
   if(c.BLOCKED) devBtns.push(el("button",{class:"btn",disabled:devDisabled?"":null,onclick:()=>{ if(confirm("把最新计划里阻塞的任务重新排队？旧计划的任务不受影响。")) start("retry_blocked",{project:p.id}); }},"重试阻塞任务"));
-  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"② 开发", planned?"":lockBadge()),
+  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, stepHead("2","开发", planned?"":lockBadge()),
     el("div",{class:"row"}, ...devBtns),
     allDone ? el("div",{style:"margin-top:8px"}, el("span",{class:"mergechip done"},"✓ 本轮任务已全部完成")) : "",
     (ov.concurrency || ov.process_probe === false) ? el("div",{class:"hint"},
@@ -756,7 +781,7 @@ function renderDetail(){
   stepsGrid.append(accCard);
 
   const canMerge = acc.status==="APPROVED" && !running;
-  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"④ 检查集成分支，合并到 main", planned?"":lockBadge()),
+  stepsGrid.append(foldable(el("div",{class:"card"+(planned?"":" step-locked")}, stepHead("4","检查集成分支，合并到 main", planned?"":lockBadge()),
     integ && integ.commits.length ? [
       acc.status!=="APPROVED" && acc.status!=="NO_PLAN" ? el("div",{class:"problems"},el("li",{},"还没通过人工验收，验收通过后才能合并。")) : "",
       el("div",{class:"row"}, el("span",{},"集成分支 "),
@@ -907,8 +932,10 @@ function slimAcceptance(p, acc){
   // The run page keeps only a pointer; the approval itself (readiness
   // checklist, Manager report, note, decide buttons) lives in the issues
   // queue, which is the single place the user acts on it (R3).
-  const card = el("div",{class:"card"}, el("h3",{},"③ 整体验收"));
-  const line = el("div",{class:"mini"}, el("span",{}, ACC[acc.status] || acc.status),
+  const card = el("div",{class:"card"}, stepHead("3","整体验收"));
+  const accepted = acc.status === "APPROVED" && !acc.stale;
+  const line = el("div",{class:"mini"},
+    el("span",{class: accepted ? "c-ok" : ""}, ACC[acc.status] || acc.status),
     acc.stale ? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收") : "");
   if(acc.status === "IN_PROGRESS")
     line.append(el("span",{}, `还有 ${(acc.pending || []).length} 个任务没完成`));
@@ -945,7 +972,7 @@ function acceptanceCard(p, running, planned){
   const modelDown = acc.manager?.payload?.manager_model_ok === false;
   const mAv = roleAvail("manager");
   const rejDown = downReason(["manager", "architect"]);
-  const card = el("div",{class:"card"+(planned?"":" step-locked")}, el("h3",{},"③ 整体验收", planned?"":lockBadge()),
+  const card = el("div",{class:"card"+(planned?"":" step-locked")}, stepHead("3","整体验收", planned?"":lockBadge()),
     el("div",{class:"mini"}, el("span",{},ACC[acc.status]||acc.status), acc.stale? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收"):""));
   if(acc.progress?.running){
     const STEP={tests:"跑测试",commands:"跑验收命令",contract:"校验契约",changes:"汇总改动",manager:"Manager 逐条对照",report:"生成报告"};
@@ -1045,7 +1072,7 @@ function renderFlowAcc(){
   // Pinned acceptance card on the flow page: the Manager check now starts by
   // itself when a run finishes, and once it is done the full result and the
   // human decision live here — no detour via the issues queue, no expanding.
-  // Other states render nothing; the run page's slim ③ card already gives
+  // Other states render nothing; the run page's slim step-3 card already gives
   // the one-line status for those.
   const box = $("flowAcc"); if(!box) return;
   const p = (ov.projects || []).find(x => x.id === current);
@@ -1054,7 +1081,7 @@ function renderFlowAcc(){
   if(!p || !acc) return;
   if(acc.status === "NEEDS_MANAGER_CHECK"){
     // Pinned status card, not the step itself: no step number here, so the
-    // page does not read ① → ③ (the numbered sequence lives in the steps).
+    // page does not read 1 → 3 (the numbered sequence lives in the steps).
     const card = el("div",{class:"card"}, el("h3",{},"整体验收"));
     card.append(el("div",{class:"mini"}, el("span",{},ACC[acc.status] || acc.status),
       acc.stale ? el("span",{class:"c-warn"},"集成分支有新改动，需要重新验收") : ""));
@@ -1200,6 +1227,19 @@ function groupErrRows(rows){
 function errLabelText(r){
   return r.label + (r.exitCode != null ? " · 退出码 " + r.exitCode : "");
 }
+// The run-view summary leads with the actionable bits (HTTP status, error
+// code) instead of the model name the raw message starts with: a 403 /
+// account_overdue used to sit past the ellipsis (UI review P1).
+function errHeadText(r){
+  const raw = String(r.label || "");
+  const codes = [];
+  for(const m of raw.matchAll(/\[(\d{3})\]/g)) codes.push(m[1]);
+  for(const m of raw.matchAll(/"(?:code|type)"\s*:\s*"([\w.\-]+)"/g)) codes.push(m[1]);
+  if(!codes.length && r.exitCode != null) codes.push("退出码 " + r.exitCode);
+  const uniq = [...new Set(codes)];
+  const head = raw.replace(/\s+/g, " ").slice(0, 120);
+  return (uniq.length ? uniq.join(" · ") + " — " : "") + head + (raw.length > 120 ? "…" : "");
+}
 async function loadErrors(){
   let d; try { d = await api("/api/errors"); } catch(e){ return; }
   const rows=[...(d.failed_jobs||[]).map(j=>({
@@ -1237,9 +1277,27 @@ async function loadErrors(){
   const parts = [];
   if(nErr) parts.push(`${nErr} 个错误`);
   if(nWarn) parts.push(`${nWarn} 条警告`);
+  // One row: counts and the newest entry share the card's second line, and
+  // the full grouped list opens behind 查看全部 (UI review R-1).
   box.append(el("div",{class:"err-summary"},
     el("span",{}, parts.join(" · ")),
-    rows[0] ? el("span",{class:"err-latest",title:errLabelText(rows[0])}, "最近一条：" + errLabelText(rows[0])) : ""));
+    rows[0] ? el("span",{class:"err-latest",title:errLabelText(rows[0])}, "最近：" + errHeadText(rows[0])) : ""));
+  const groupsBox = el("div",{class:"col err-groups",hidden:""});
+  for(const [fp, rs] of groups.slice(0, 20)){
+    const r = rs[0];
+    groupsBox.append(el("div",{class:"err-row"},
+      el("span",{class:"mono mute"},(r.ts||"").slice(5,16)),
+      el("span",{class:r.warn?"c-warn":"c-err"}, r.warn?"警告":"错误"),
+      el("span",{class:"err-txt",title:r.label}, errHeadText(r)),
+      rs.length>1 ? el("span",{class:"mute"},"×"+rs.length) : ""));
+  }
+  box.append(groupsBox);
+  const more=$("errMore");
+  if(more && !more.dataset.bound){
+    more.dataset.bound="1";
+    more.onclick=()=>{ const open = groupsBox.hidden; groupsBox.hidden = !open;
+      more.textContent = open ? "收起 ‹" : "查看全部 ›"; more.setAttribute("aria-expanded", String(open)); };
+  }
 }
 function dayLabel(ts){
   const d=new Date(ts*1000), now=new Date();
@@ -1315,14 +1373,11 @@ const EDGE_COLOR = {"manager>architect":"#8e44ef","architect>developer":"#2f5bea
   "reviewer>developer":"#c62828","reviewer>manager":"#1f8a4c"};
 let flowData = null;
 function flowSecs(s){ return s==null ? "" : s<60 ? `${s} 秒` : `${Math.floor(s/60)} 分 ${s%60} 秒`; }
-function fmtUsd(v){ if(v==null) return ""; return "$"+(v>=1 ? v.toFixed(2) : v>=0.01 ? v.toFixed(3) : v.toFixed(4)); }
-// The one absolute date format used app-wide: M/D HH:MM (relative wording
+function fmtUsd(v){ return AIDT.fmt.usd(v); }
+// The one absolute date format used app-wide: MM/DD HH:MM (relative wording
 // covers the last 24 h; anything older renders through this helper).
 function fmtMDHM(iso){
-  const d = new Date(iso);
-  if(isNaN(d)) return "";
-  const p = n => String(n).padStart(2, "0");
-  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return AIDT.fmt.mdhm(iso);
 }
 function relAgo(iso){
   if(!iso) return "";
@@ -1543,9 +1598,11 @@ function renderAgents(d){
     const isErr = !info.thinking && info.last_done &&
       (info.last_done.status === "FAILED" || info.last_done.status === "ERROR");
     box.classList.toggle("errored", !!isErr);
-    const state = info.thinking ? `工作中 ${flowSecs(info.elapsed_s)}${info.retries ? ` · 已重试 ${info.retries} 次` : ""}` : isBlocked ? "阻塞" : isErr ? "出错" : waiting ? "等我处理" : "空闲";
+    const state = info.thinking ? `工作中 ${flowSecs(info.elapsed_s)}${info.retries ? ` · 已重试 ${info.retries} 次` : ""}` : isBlocked ? "阻塞" : isErr ? "失败" : waiting ? "等我处理" : "空闲";
+    const av = roleAvail(r);
+    const shown = (!av.ok && (state === "空闲" || state === "等我处理")) ? "不可用" : state;
     const st = box.querySelector(".state");
-    if(st.textContent !== state){ st.textContent = state; st.title = state; }
+    if(st.textContent !== shown){ st.textContent = shown; st.title = av.ok ? state : `不可用：${av.provider} ${av.label}`; }
     const m = box.querySelector(".model");
     if(m){ const mTxt = shortModel(info.model || "");
       if(m.textContent !== mTxt){ m.textContent = mTxt; m.title = info.model || ""; } }
@@ -1564,7 +1621,7 @@ function renderAgents(d){
     t.title = t.textContent;
     paintLastDone(box, info);
     paintError(box, info);
-    paintUnavail(box, roleAvail(r));
+    paintUnavail(box, av);
     bindMetaActions(box, info);
   }
   renderDevelopers(d);
@@ -1611,8 +1668,10 @@ function renderDevelopers(d){
     const devErr = !dev.thinking && dev.last_done &&
       (dev.last_done.status === "FAILED" || dev.last_done.status === "ERROR");
     box.classList.toggle("errored", !!devErr);
-    const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}${dev.retries ? ` · 已重试 ${dev.retries} 次` : ""}` : devBlocked ? "阻塞" : devErr ? "出错" : "空闲";
-    if(st.textContent !== state){ st.textContent = state; st.title = state; }
+    const state = dev.thinking ? `工作中 ${flowSecs(dev.elapsed_s)}${dev.retries ? ` · 已重试 ${dev.retries} 次` : ""}` : devBlocked ? "阻塞" : devErr ? "失败" : "空闲";
+    const dav = devAvail(dev);
+    const dshown = (!dav.ok && state === "空闲") ? "不可用" : state;
+    if(st.textContent !== dshown){ st.textContent = dshown; st.title = dav.ok ? state : `不可用：${dav.provider} ${dav.label}`; }
     const m = box.querySelector(".model");
     const mText = shortModel(dev.model || "");
     if(m.textContent !== mText){ m.textContent = mText;
@@ -1630,7 +1689,7 @@ function renderDevelopers(d){
     if(t.textContent !== tText){ t.textContent = tText; t.title = tText; }
     paintLastDone(box, dev);
     paintError(box, dev);
-    paintUnavail(box, devAvail(dev));
+    paintUnavail(box, dav);
     bindMetaActions(box, dev);
   }
 }
@@ -1651,8 +1710,12 @@ function edgeGeom(fromId, toId, kind, flow, nextId){
   if(kind === "back"){
     if(nextId){  // a sibling card sits below: thread the inter-card gap
       const nz = R(nextId), yc = (z.b + nz.t) / 2, x2 = z.cx + 10;
+      // The label sits in the middle of the free gap and keeps 8px clear of
+      // the cards above/below (UI review R-6) instead of hugging a corner.
+      const gapTop = z.b + 8, gapBot = nz.t - 8;
+      const ly = Math.min(Math.max(yc - 6, gapTop), Math.max(gapTop, gapBot));
       return {d:`M${a.l-pad},${yc} L${x2},${yc} L${x2},${z.b+2}`,
-              lx:(a.l + x2)/2, ly:yc-6, anchor:"middle"};
+              lx:(a.l + x2)/2, ly, anchor:"middle"};
     }
     const y = Math.max(a.b, z.b) + 22, x1 = a.cx - 10, x2 = z.cx + 10;
     return {d:`M${x1},${a.b+2} Q${(x1+x2)/2},${y} ${x2},${z.b+2}`, lx:(x1+x2)/2, ly:y+2, anchor:"middle"};
@@ -1868,7 +1931,12 @@ function agentInfo(key){
   if(dev) return {info:dev, role:"developer", name:dev.name||""};
   return null;
 }
-function openInspector(key){ inspectKey=key; inspectSig=""; $("inspectorCard").hidden=false; syncInspector(true); }
+function openInspector(key){
+  inspectKey=key; inspectSig=""; $("inspectorCard").hidden=false; syncInspector(true);
+  // The panel lives at the bottom of the flow card: bring the card to the
+  // top so the panel is guaranteed visible without hunting for it.
+  requestAnimationFrame(()=>$("flowCard")?.scrollIntoView({behavior:"smooth", block:"start"}));
+}
 function closeInspector(){
   inspectKey=null; $("inspectorCard").hidden=true;
   document.querySelectorAll("#flow .agent.sel").forEach(b=>b.classList.remove("sel"));
@@ -1886,29 +1954,36 @@ function syncInspector(force){
   const dispName = role==="developer" ? (name||inspectKey) : (AIDT.label("role",role).split(" ")[0]||role);
   const head=$("inspHead"); head.innerHTML="";
   head.append(roleIcon(role), el("b",{},dispName),
-    el("span",{class:"hint"},role==="developer"?("Developer · "+inspectKey):role),
+    el("span",{class:"hint"},role==="developer"
+      ? (AIDT.label("role","developer")+" · "+inspectKey)
+      : AIDT.label("role", role)),
     el("button",{class:"btn btn-sm x",onclick:closeInspector},"关闭"));
   const body=$("inspBody"); body.innerHTML="";
-  const state = info.thinking ? `执行中 ${flowSecs(info.elapsed_s||0)}${info.retries ? ` · 已重试 ${info.retries} 次` : ""}`
-    : info.last_done ? (info.last_done.status==="OK" ? "已完成" : "上次未成功") : "尚未开始";
+  const cardState = info.thinking ? `工作中 ${flowSecs(info.elapsed_s||0)}${info.retries ? ` · 已重试 ${info.retries} 次` : ""}`
+    : (info.last_done && (info.last_done.status==="FAILED" || info.last_done.status==="ERROR")) ? "失败"
+    : info.last_done ? "空闲" : "空闲";
   const meta=el("div",{class:"insp-meta"});
-  meta.append(el("div",{},"状态："+state));
+  const kv=(k,v)=>{ meta.append(el("div",{},el("span",{class:"insp-k"},k),el("span",{class:"insp-v"},v))); };
+  kv("状态", cardState);
   if(info.last_done?.error_summary && !info.thinking){
     const es = info.last_done.error_summary;
-    meta.append(el("div",{class:"insp-err"},"出错原因："+es.summary));
-    if(es.action) meta.append(el("div",{},"建议："+es.action));
+    kv("失败原因", el("span",{class:"insp-err"},es.summary));
+    if(es.action) kv("建议", es.action);
   }
-  if(info.model) meta.append(el("div",{},"模型：",el("span",{class:"mono"},info.model+(info.executor&&info.executor!=="llm"?" · "+info.executor:""))));
-  if(info.thinking && (info.task_title||info.task_id)) meta.append(el("div",{},"当前任务："+(info.task_title||info.task_id)));
+  if(info.model) kv("模型", el("span",{class:"mono"},info.model+(info.executor&&info.executor!=="llm"?" · "+info.executor:"")));
+  if(info.thinking && (info.task_title||info.task_id)) kv("当前任务", info.task_title||info.task_id);
   if(info.last_done){ const dn=info.last_done;
-    meta.append(el("div",{},"上次任务："+(dn.task_title||dn.task_id||"")+(dn.duration_ms!=null?` · 用时 ${flowSecs(Math.round(dn.duration_ms/1000))}`:""))); }
+    // An empty title used to leave a dangling separator ("上次任务： · 用时 18 秒").
+    const what = dn.task_title || (dn.task_id ? "任务 "+String(dn.task_id).split(":").pop() : "—");
+    kv("上次任务", what+(dn.duration_ms!=null?` · 用时 ${flowSecs(Math.round(dn.duration_ms/1000))}`:"")); }
   const usageTxt = usageLineText(info);
-  if(usageTxt) meta.append(el("div",{class:"costline"}, usageTxt));
+  if(usageTxt) kv("用量", usageTxt);
   const tid = info.thinking ? info.task_id : info.last_done?.task_id;
-  if(tid) meta.append(el("div",{},el("button",{class:"btn btn-sm",onclick:()=>openTaskOnBoard(tid)},"在看板查看此任务")));
+  if(tid) kv("任务", el("button",{class:"btn btn-sm",onclick:()=>openTaskOnBoard(tid)},"在看板查看此任务"));
   body.append(meta);
   const listBox=el("div",{});
-  body.append(el("h4",{style:"margin:4px 0 6px;font-size:var(--text-base)"},"最近调用（点击展开全文）"), listBox);
+  body.append(el("h4",{style:"margin:10px 0 6px;font-size:var(--text-base)"},"最近调用",
+    el("span",{class:"insp-hint"},"　点击一行展开全文")), listBox);
   loadCalls(inspectKey, listBox);
 }
 async function loadCalls(key, box){
@@ -1919,7 +1994,11 @@ async function loadCalls(key, box){
     box.innerHTML="";
     if(!rows.length){ box.append(el("div",{class:"hint"},"暂无用量记录")); return; }
     for(const c of rows) box.append(callRow(c));
-  }catch(e){ box.innerHTML=""; box.append(el("div",{class:"hint"},"用量日志加载失败")); }
+  }catch(e){ box.innerHTML="";
+    box.append(el("div",{class:"callerr"},
+      el("span",{class:"callerr-ic"},"⚠"),
+      el("span",{},"用量日志加载失败"),
+      el("button",{class:"btn btn-sm",onclick:()=>loadCalls(key, box)},"重试"))); }
 }
 function callRow(c){
   const stCls = c.status==="OK" ? "st-ok" : (c.status==="RUNNING" ? "st-run" : ((c.status==="ERROR"||c.status==="FAILED") ? "st-err" : ""));
@@ -2076,7 +2155,7 @@ setInterval(()=>{
 // ---------- 项目总览 summary card (data: /api/overview + /api/flow + /api/jobs + /api/errors)
 // Reorganises the existing project information: repo path + default branch, real task
 // counts, the four-role state, configuration problems and the latest run / error. The
-// four-role flow diagram (团队协作) and the ①…④ business controls stay untouched, and
+// four-role flow diagram (团队协作) and the numbered business controls stay untouched, and
 // 运行历史 stays a secondary entry: it reads /api/jobs, exactly like this card.
 let flowError = "", errorsState = {loaded:false, count:0, errs:0, warns:0, msg:""}, ovJobs = [], lastErrSig = "";
 // Task id the issues page asked the flow page to land on (v10.24): applied
@@ -2144,16 +2223,20 @@ function updateStatusBar(){
   // status-bar error count lands on the run view's error card instead.
   const jumpToErrors = ()=>{ showTab("run");
     setTimeout(()=>document.querySelector("#errCard")?.scrollIntoView({behavior:"smooth", block:"start"}), 80); };
+  // Red is reserved for what needs the user (UI review Q-1): with nothing
+  // waiting, the log counts read neutral so the green empty state on the
+  // issues page is not contradicted by a red pill above it.
+  const needsUser = pending.length > 0;
   if(errorsState.loaded && (errorsState.errs || 0) > 0){ errEl.hidden = false;
     errEl.innerHTML = "";
     const b = el("button",{class:"btn btn-sm",title:"点此查看最近错误与警告",onclick:jumpToErrors});
-    b.append(el("span",{class:"sb-err-t"}, `错误 ${errorsState.errs}`));
-    if(errorsState.warns) b.append(el("span",{class:"sb-warn-t"}, ` · 警告 ${errorsState.warns}`));
+    b.append(el("span",{class: needsUser ? "sb-err-t" : "mute"}, `日志：错误 ${errorsState.errs}`));
+    if(errorsState.warns) b.append(el("span",{class: needsUser ? "sb-warn-t" : "mute"}, ` · 警告 ${errorsState.warns}`));
     errEl.append(b); }
   else if(errorsState.loaded && (errorsState.warns || 0) > 0){ errEl.hidden = false;
     errEl.innerHTML = "";
     const b = el("button",{class:"btn btn-sm",title:"点此查看最近错误与警告",onclick:jumpToErrors});
-    b.append(el("span",{class:"sb-warn-t"}, `警告 ${errorsState.warns}`));
+    b.append(el("span",{class:"mute"}, `日志：警告 ${errorsState.warns}`));
     errEl.append(b); }
   else errEl.hidden = true;
   const cst = flowData && flowData.cost;
@@ -2212,8 +2295,8 @@ function renderOverview(){
     const kinds = Object.entries(p.counts || {}).filter(([,v])=>v);
     const wrap = el("div",{class:"ov-counts"});
     wrap.title = "当前项目全部任务按状态的计数（与看板是同一批任务）";
-    if(!kinds.length) wrap.append(el("span",{class:"none"},"还没有任务（先完成第①步：规划并保存任务）"));
-    else wrap.append(el("span",{class:"fm-label"},"任务"));
+    if(!kinds.length) wrap.append(el("span",{class:"none"},"还没有任务（先完成第 1 步：规划并保存任务）"));
+    else wrap.append(el("span",{class:"fm-label"},"累计任务"));
     for(const [k,v] of kinds)
       wrap.append(el("span",{class:["BLOCKED","FAILED"].includes(k)?"c-err":"",title:`状态：${STATUS[k]||k}`}, (STATUS[k]||k) + " " + v));
     box.append(wrap);

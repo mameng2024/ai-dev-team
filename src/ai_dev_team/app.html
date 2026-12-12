@@ -66,14 +66,16 @@
 <div class="view on" id="runView">
   <div class="col mid">
     <div class="card" id="errCard" hidden>
-      <h3>最近错误与警告<span style="flex:1"></span><button type="button" class="btn btn-sm" id="errDismiss" title="把当前全部错误与警告标为已处理，隐藏这张卡；有新错误时卡片会重新出现">全部标为已处理</button></h3>
-      <div class="col err-list" id="errList"></div>
+      <div class="err-head"><h3>最近错误与警告</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="errMore" aria-expanded="false" title="展开全部错误与警告">查看全部 ›</button>
+        <button type="button" class="btn btn-sm quiet" id="errDismiss" title="把当前全部错误与警告标为已处理，隐藏这张卡；有新错误时卡片会重新出现">全部标为已处理</button></div>
+      <div id="errList"></div>
     </div>
     <div id="step1"></div>
     <div id="flowAcc"></div>
     <div class="card" id="flowCard">
       <div class="flowhead"><h3>团队协作</h3><span class="spacer"></span>
-        <span class="flowlegend"><span><i class="ring"></i>工作中</span><span><i class="wait"></i>等我处理</span><span><i class="blk"></i>阻塞</span><span><i class="err"></i>出错</span><span><i></i>空闲</span></span><span class="flowedge-note"><i></i>交接中</span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><button type="button" class="btn btn-sm" id="replayBtn">回放</button></div>
+        <span class="flowlegend"><span><i class="ring"></i>工作中</span><span><i class="wait"></i>等我处理</span><span><i class="blk"></i>阻塞</span><span><i class="err"></i>失败</span><span><i></i>空闲</span><span><i class="un"></i>不可用</span></span><span class="flowedge-note"><i></i>交接中</span><span class="hint" id="flowLoad">正在加载团队状态…</span><span class="pill mini-pill err" id="flowStale" hidden>团队状态读取失败，正在重试</span><button type="button" class="btn btn-sm" id="replayBtn">回放</button></div>
       <div class="flowmeta" id="flowMeta"></div>
       <div class="replaybar" id="replayBar" hidden>
         <input type="range" id="replayRange" min="0" max="0" value="0">
@@ -89,6 +91,10 @@
         <div class="devcol" id="devCol"><div class="skel"></div><div class="skel"></div></div>
         <div class="agent" id="ag-reviewer"><div class="body"><div class="top-row"><div class="name" data-role="reviewer">审核 <small>Reviewer</small></div><div class="state"></div></div><div class="meta mono model"></div><div class="meta exec"></div><div class="meta task"></div><div class="meta lastdone"></div></div></div>
       </div>
+      </div>
+      <div id="inspectorCard" hidden>
+        <div class="insp-head" id="inspHead"></div>
+        <div id="inspBody"></div>
       </div>
     </div>
     <div class="col" id="detail"></div>
@@ -112,11 +118,6 @@
       <div class="hint">只登记路径，不改仓库里的任何东西。</div>
     </div>
   </div>
-</div>
-
-<div class="card" id="inspectorCard" hidden>
-  <div class="insp-head" id="inspHead"></div>
-  <div id="inspBody"></div>
 </div>
 
 <div class="view" id="issuesView"><div class="issues-wrap" id="issuesWrap"></div></div>

@@ -46,6 +46,9 @@
   --text-md: 15px;
   --text-lg: 16px;
   --text-xl: 20px;
+  /* KPI figures get their own step so the board's counts read as numbers,
+     not as slightly larger labels (UI review P0). */
+  --text-2xl: 24px;
   --on-err: #ffffff;
 
   --sp-1: 4px;
@@ -64,19 +67,23 @@
   --shadow-md: 0 8px 24px rgba(0, 0, 0, .14);
 }
 
+/* Surface hierarchy carries the depth in dark mode (v10.51, UI review P0):
+   card/page 1.19:1, rail between them, borders stay at 1.5-1.8:1 as a
+   secondary cue. Previously all four surfaces sat within 1.1:1, so the
+   only separation was a 1px border. */
 html[data-theme="dark"] {
-  --bg: #08090c;
-  --card: #15171b;
+  --bg: #0b0c0f;
+  --card: #1c1f25;
   --surface: var(--card);
-  --surface-2: #111317;
-  --rail-bg: #0b0d10;
-  --surface-3: #23262d;
+  --surface-2: #14171c;
+  --rail-bg: #101318;
+  --surface-3: #282c34;
   --ink: #f2f3f5;
-  --mute: #9aa0aa;
-  --line: #2a2e36;
-  --line-strong: #444b57;
+  --mute: #a6acb6;
+  --line: #3a3f48;
+  --line-strong: #525a68;
   --accent: #7aa2ff;
-  --accent-soft: #1b2740;
+  --accent-soft: #23355c;
   --accent-ink: #a9c3ff;
   --on-accent: #0b1020;
   --ok: #71d39a;
@@ -105,13 +112,15 @@ html[data-theme="dark"] {
   --edge-idle: #5d6575;
 }
 
+/* 11px is the floor in every mode (UI review P0): the small preset used to
+   drop the xs step to 10px, which no longer renders legibly. */
 html[data-font="small"] {
-  --text-xs: 10px; --text-sm: 11px; --text-base: 12.5px;
-  --text-md: 14px; --text-lg: 15px; --text-xl: 19px;
+  --text-xs: 11px; --text-sm: 12px; --text-base: 12.5px;
+  --text-md: 14px; --text-lg: 15px; --text-xl: 19px; --text-2xl: 22px;
 }
 html[data-font="large"] {
   --text-xs: 12px; --text-sm: 13px; --text-base: 14.5px;
-  --text-md: 16px; --text-lg: 18px; --text-xl: 22px;
+  --text-md: 16px; --text-lg: 18px; --text-xl: 22px; --text-2xl: 26px;
 }
 
 * {

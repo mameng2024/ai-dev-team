@@ -9,7 +9,7 @@
 2-3  The config/offline 不可用 note is amber; red stays for run errors.
 2-4  The time row sits 8px below the rest behind a fine line; an idle
      card with no last run shows no stray divider.
-2-6  The flow legend gains an 出错 entry (red ring, distinct from the
+2-6  The flow legend carries a 失败 entry (red ring, distinct from the
      solid red 阻塞 dot).
 
 Helpers are copied from tests/test_v1044_runpage.py and the failed-manager
@@ -122,8 +122,12 @@ def _open_failed_manager(page, url):
 
 def test_errored_card_keeps_full_opacity(tmp_path):
     """2-1: the Manager card is errored (403) and unavail (no key in the
-    fixture) at once — it must stay at full opacity, while a merely
-    unavailable card (Architect) still greys out at .55."""
+    fixture) at once — its reason stays at full strength, while a merely
+    unavailable card (Architect) still dims its identity at .55.
+
+    UI review R-2 moved the dimming from the whole card onto its identity
+    rows, so the amber 不可用 note is the most readable thing on the card
+    instead of the faintest."""
     srv, url = _server(tmp_path / "err-opaque", _seed_failed_manager)
     try:
         with sync_playwright() as p:
@@ -136,12 +140,15 @@ def test_errored_card_keeps_full_opacity(tmp_path):
             m = page.evaluate("""() => {
               const op = s => getComputedStyle(
                 document.querySelector(s)).opacity;
-              return {mgr: op('#ag-manager'), mgrCls:
-                        document.querySelector('#ag-manager').className,
-                      arch: op('#ag-architect')}; }""")
+              return {mgrName: op('#ag-manager .name'),
+                      mgrNote: op('#ag-manager .unavail-note'),
+                      mgrCls: document.querySelector('#ag-manager').className,
+                      archName: op('#ag-architect .name'),
+                      archNote: op('#ag-architect .unavail-note')}; }""")
             assert "errored" in m["mgrCls"] and "unavail" in m["mgrCls"], m
-            assert m["mgr"] == "1", m
-            assert m["arch"] == "0.55", m
+            assert m["mgrName"] == "1" and m["mgrNote"] == "1", m
+            assert m["archName"] == "0.55", m
+            assert m["archNote"] == "1", m
             assert not errors
             browser.close()
     finally:
@@ -267,7 +274,7 @@ def test_lastdone_row_has_divider(tmp_path):
 
 
 def test_legend_has_error_entry(tmp_path):
-    """2-6: the flow legend gains an 出错 entry — a red ring, distinct
+    """2-6: the flow legend carries a 失败 entry — a red ring, distinct
     from the solid red 阻塞 dot."""
     srv, url = _server(tmp_path / "legend-err")
     try:
@@ -290,7 +297,7 @@ def test_legend_has_error_entry(tmp_path):
                       errBorder: ce.borderTopWidth + ' ' + ce.borderTopColor,
                       blkBg: cb.backgroundColor,
                       errRed: probe('var(--err)')}; }""")
-            assert "出错" in m["items"], m
+            assert "失败" in m["items"], m
             assert m["errBg"] == "rgba(0, 0, 0, 0)", m
             assert m["errBorder"] == "2px " + m["errRed"], m
             assert m["blkBg"] == m["errRed"], m

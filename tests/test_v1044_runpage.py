@@ -250,12 +250,16 @@ def test_err_latest_fills_row(tmp_path):
               document.body.appendChild(box);
               const c = getComputedStyle(probe);
               const out = { maxWidth: c.maxWidth, flexGrow: c.flexGrow,
+                whiteSpace: c.whiteSpace,
                 spanW: probe.getBoundingClientRect().width };
               box.remove();
               return out; }""")
             assert m["maxWidth"] == "none", m
             assert m["flexGrow"] == "1", m
+            # One line: the summary fills the row and never wraps to a
+            # second line (UI review R-1).
             assert m["spanW"] > 700, m
+            assert m["whiteSpace"] == "nowrap", m
             assert not errors
             browser.close()
     finally:

@@ -33,6 +33,9 @@ h2 { font-size: var(--text-md); margin: 18px 0 10px; }
    board's own project select only exists for standalone use. */
 body.embed #project { display: none; }
 .run-switch { max-width: 320px; }
+.run-label { color: var(--mute); font-size: var(--text-sm); }
+.run-when { font-size: var(--text-sm); color: var(--ink); font-variant-numeric: tabular-nums; }
+.run-latest { font-size: var(--text-xs); color: var(--mute); }
 .runbar { margin-bottom: 12px; }
 .run { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg, 10px); }
 .run.empty { color: var(--mute); }
@@ -63,8 +66,8 @@ tr.jk-on { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* Task table: the 更新 column wrapped "15 小时前" into three lines (v10.42,
    Fable 5-1). One line with a 72pt floor; the room comes back from the
    依赖 column, whose chips already wrap. */
-#tableView td.upd { white-space: nowrap; min-width: 96px; }
-#tableView td.deps .dep-list { max-width: 160px; }
+#tableView td.upd { white-space: nowrap; min-width: 96px; vertical-align: middle; }
+#tableView td.deps .dep-list { max-width: 220px; flex-wrap: nowrap; }
 #pane-calls table { table-layout: fixed; }
 /* Fixed column widths (v10.44, Fable 5-3): the auto layout let the long
    output column squeeze the rest and hard-cut the table at the card edge.
@@ -92,10 +95,15 @@ tr.jk-on { outline: 2px solid var(--accent); outline-offset: -2px; }
 .mergechip.done { border-color: var(--line); color: var(--mute); }
 
 .board-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+/* The counts are scoped to the selected run, not to the project: the label
+   says so, otherwise six zeros next to a project total read as lost data
+   (UI review P1). */
+.chips-scope { font-size: var(--text-sm); color: var(--mute); white-space: nowrap; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; }
+.chips-empty { flex: 1; font-size: var(--text-sm); color: var(--mute); }
 .chip {
   border-radius: 10px; padding: 5px 10px; background: var(--card); border: 1px solid var(--line);
-  min-width: 72px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+  min-width: 84px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
   font: inherit; color: var(--ink);
 }
 .chip:hover { border-color: var(--line-strong); background: var(--surface-2); }
@@ -104,8 +112,8 @@ tr.jk-on { outline: 2px solid var(--accent); outline-offset: -2px; }
    records tabs — now read blue when selected, v10.44, except the records
    tabs and the board's table/cards toggle, which are still under
    judgment.) Solid accent is reserved for the one primary action per page. */
-.chip.on { border-color: var(--line-strong); background: var(--surface-3); color: var(--ink); }
-.chip b { display: block; font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
+.chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+.chip b { display: block; font-size: var(--text-2xl); line-height: 1.2; font-variant-numeric: tabular-nums; }
 /* A zero count reads as quiet, not as a headline number (v10.44, Fable 5-10). */
 .chip.zero b { color: var(--mute); font-weight: 400; }
 .chip span { font-size: var(--text-sm); color: var(--mute); }
@@ -119,6 +127,10 @@ th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); white-spac
 
 #tableView table { border-collapse: separate; border-spacing: 0; }
 #tableView th:first-child, #tableView td:first-child { position: sticky; left: 0; background: var(--card); z-index: 2; }
+/* The header band reads as one strip: the sticky 状态 column used to keep
+   the card colour and broke the grey row (UI review K-2). */
+#tableView thead th { background: var(--surface-2); }
+#tableView thead th:first-child { background: var(--surface-2); z-index: 3; }
 #tableView tr.click:hover td, #tableView tr.click:hover td:first-child { background: var(--surface-2); }
 #tableView tr.sel td, #tableView tr.sel td:first-child { background: var(--accent-soft); }
 #tableView tr.is-blocked td:first-child { border-left: 3px solid var(--err); }
@@ -146,7 +158,7 @@ th { color: var(--mute); font-weight: 500; font-size: var(--text-sm); white-spac
 .mono { font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: var(--text-sm); }
 .err { color: var(--err); font-size: var(--text-sm); max-width: 320px; white-space: pre-wrap; }
 .rework { color: var(--warn); font-size: var(--text-sm); max-width: 420px; white-space: pre-wrap; margin-top: 3px; }
-.review-pass { color: var(--ink); font-weight: 500; }
+.review-pass { color: var(--ok); font-weight: 400; }
 .review-rework { color: var(--err); font-weight: 600; }
 .review-warn { color: var(--warn); }
 
@@ -256,7 +268,7 @@ table.attempts th, table.attempts td { text-align: left; padding: 3px 8px 3px 0;
    one rule for now. */
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; background: transparent; padding: 5px 12px; font: inherit; color: var(--mute); cursor: pointer; }
-.seg button.on { background: var(--surface-3); color: var(--ink); font-weight: 600; }
+.seg button.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
 #cardView { display: none; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-bottom: 12px; }
 .taskcard { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
 .taskcard.is-blocked { border-left: 3px solid var(--err); }

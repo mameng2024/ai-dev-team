@@ -175,6 +175,19 @@ iframe { border: 0; width: 100%; height: 100%; background: var(--bg); }
 
 /* .card visuals live in ui.css (shared); page CSS keeps layout only. */
 .card h3 { font-size: var(--text-base); margin: 0 0 10px; color: var(--ink); font-weight: 600; display: flex; align-items: center; gap: 8px; }
+/* Round step badge: the circle is 1.5x the digit, not the other way round.
+   24px circle + 13px digit reads as a step marker instead of a filled
+   button, and the smaller box no longer inflates the row height. The h3 is
+   a flex row with align-items:center, so the circle and the title share one
+   centre line; the digit is centred in the circle by grid. */
+.stepnum { flex: none; display: grid; place-items: center;
+  width: 24px; height: 24px; padding: 0; border-radius: 50%; background: #3b5bdb; color: #fff;
+  font-family: Inter, var(--font-sans); font-size: 13px; font-weight: 600; line-height: 1;
+  font-variant-numeric: tabular-nums; }
+.steptitle { font-size: 16px; font-weight: 600; line-height: 1.3; min-width: 0; }
+/* The title text already starts with a space, so 4px here reads as the
+   requested 8px between circle and word. */
+.card h3.stephead { gap: 4px; }
 .card.step-current { border: 1.5px solid var(--accent); }
 .card.step-locked { background: var(--surface-2); border-style: dashed; }
 .card.step-locked h3 { color: var(--mute); }
@@ -191,6 +204,9 @@ iframe { border: 0; width: 100%; height: 100%; background: var(--bg); }
 .mini { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; margin-top: 6px; font-size: var(--text-xs); }
 .mini span { background: var(--surface-3); border-radius: 6px; padding: 1px 6px; }
 .mini span.c-err { color: var(--err); }
+/* Accepted state reads green with a tick, not the same grey as an
+   incomplete one (UI review R-5). */
+.mini span.c-ok { background: var(--ok-soft); color: var(--ok); }
 
 /* ---------- 项目总览 summary (data: /api/overview, /api/flow, /api/jobs, /api/errors) */
 .inline-hint { font-weight: 400; margin: 0; font-size: var(--text-xs); }
@@ -257,11 +273,23 @@ textarea { min-height: 96px; resize: vertical; }
 .draft-row input.draft-title { flex: 1; }
 .draft-row .draft-deps { white-space: nowrap; }
 .steps-grid { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: start; }
-/* No right column anymore: the node inspector floats as a drawer over the
-   right edge, shown only while a flow node is selected. */
-#inspectorCard { position: fixed; top: 104px; right: 16px; z-index: 70;
-  width: min(400px, calc(100vw - 32px)); max-height: calc(100vh - 124px);
-  overflow: auto; box-shadow: var(--shadow-md); }
+/* The node inspector sits inside the flow card, under the diagram (UI
+   review D-1): fixed position, full width, and it pushes the steps below
+   instead of covering the requirement input or a neighbouring card. */
+#inspectorCard { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+#inspectorCard .insp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+/* Label column fixed so every value starts on the same x (D-4). */
+.insp-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px; align-items: baseline; }
+.insp-meta > div { display: contents; }
+.insp-meta .insp-k { color: var(--mute); }
+.insp-meta .insp-v { min-width: 0; overflow-wrap: anywhere; }
+.insp-hint { color: var(--mute); font-size: var(--text-sm); font-weight: 400; }
+/* Full-list rows (查看全部) and the failed-call-load state. */
+.err-row { display: flex; gap: 8px; align-items: baseline; font-size: var(--text-sm); }
+.err-row .err-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.callerr { display: flex; align-items: center; gap: 8px; color: var(--warn); font-size: var(--text-sm); }
+.callerr-ic { font-size: var(--text-base); }
 .steps-grid .card.folded > :not(h3), #step1 .card.folded > :not(h3) { display: none; }
 .fold-head { cursor: pointer; }
 .fold-chev { margin-left: auto; display: inline-flex; flex: none; color: var(--mute);
@@ -282,7 +310,7 @@ textarea { min-height: 96px; resize: vertical; }
 .replay-time { font-size: var(--text-sm); color: var(--mute); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .replay-states { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: var(--text-sm); }
 .replay-state { color: var(--ink); }
-.tl-row.tl-off { opacity: .38; }
+.tl-row.tl-off { opacity: .62; }  /* 3.3:1 -> 6.5:1 on the card surface */
 .tl-row.tl-on .tl-dot { background: var(--warn); }
 .timeline { display: flex; flex-direction: column; max-height: 320px; overflow: auto; }
 .tl-row { display: flex; gap: 8px; align-items: baseline; padding: 5px 6px; border-radius: 6px; font-size: var(--text-sm); }
@@ -338,13 +366,22 @@ textarea { min-height: 96px; resize: vertical; }
 .copy { font: var(--text-sm) var(--font-mono, ui-monospace, Menlo, monospace); background: var(--surface-3); border-radius: 8px; padding: 8px; word-break: break-all; }
 .empty { color: var(--mute); font-size: var(--text-base); }
 
-.err-list { gap: 8px; max-height: 220px; overflow: auto; }
+.err-head { display: flex; align-items: center; gap: 8px; }
+.err-head h3 { margin: 0; }
+/* One row, not two (UI review R-1): the summary shares the title's line,
+   because a second line bought no information and pushed the requirement
+   input down. */
+.err-summary { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+  font-size: var(--text-sm); margin-top: 6px; min-width: 0; }
+.err-summary .err-latest { flex: 1; color: var(--mute); min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+/* The full grouped list is opt-in behind 查看全部: the run view only needs
+   the counts and the newest entry. */
+#errList .err-groups { margin-top: 8px; gap: 6px; max-height: 220px; overflow: auto; }
 /* Run-view error summary: counts + newest entry. */
-.err-summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--text-sm); }
 /* The error card's header action (全部标为已处理) keeps the shared
    min-width (em-based, so it tracks the font-size preference). */
 #errCard h3 .btn { min-width: 9em; }
-.err-summary .err-latest { flex: 1; color: var(--mute); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Empty issues state (v10.44, Fable 1-5): a centred block under the title
    instead of the old single-line card-slim row. */
 .issues-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 0 16px; text-align: center; }
@@ -408,10 +445,12 @@ textarea { min-height: 96px; resize: vertical; }
 .flowlegend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: middle; margin-right: 4px; background: var(--line-strong); }
 .flowlegend i.ring { background: var(--accent); }
 .flowlegend i.wait { background: var(--warn); }
-.flowlegend i.blk { background: var(--err); }
-/* 出错 gets a red ring, not the solid red dot of 阻塞 (v10.47, Fable 2-6):
-   both states use red, but they must not read as the same dot. */
+.flowlegend i.blk { background: var(--err); border-radius: 2px; }
+/* 失败 gets a red ring, not the solid red dot of 阻塞 (v10.47, Fable 2-6):
+   both states use red, so the shape carries the difference — hollow ring
+   vs solid square. The same pairing shows on the cards themselves. */
 .flowlegend i.err { background: transparent; border: 2px solid var(--err); box-sizing: border-box; }
+.flowlegend i.un { background: transparent; border: 2px dashed var(--warn); box-sizing: border-box; }
 .flowedge-note { display: inline-flex; align-items: center; font-size: var(--text-xs); color: var(--mute); white-space: nowrap; }
 .flowedge-note i { display: inline-block; width: 16px; border-top: 3px dashed var(--accent); margin-right: 5px; }
 
@@ -487,8 +526,18 @@ textarea { min-height: 96px; resize: vertical; }
    capsule kept its colour was wrong. An errored card never dims (v10.47,
    Fable 2-1): the red border, capsule and error lines must stay at full
    strength, or an error reads like an idle grey card. */
-.agent.unavail { opacity: .55; }
-.agent.errored.unavail { opacity: 1; }
+/* Dim the identity, never the reason (UI review R-2): the amber "不可用"
+   line is the one thing the reader needs, so it keeps its colour while the
+   name/model fade. The capsule reads 不可用, not 空闲. */
+.agent.unavail .name, .agent.unavail .model, .agent.unavail .exec,
+.agent.unavail .task, .agent.unavail .lastdone { opacity: .55; }
+.agent.unavail .unavail-note { opacity: 1; }
+.agent.unavail .state { background: var(--warn-soft); color: var(--warn); }
+/* An errored card never dims: its border, capsule and error lines are the
+   signal, and a failed call outranks a missing key (v10.47, kept). */
+.agent.errored.unavail .name, .agent.errored.unavail .model,
+.agent.errored.unavail .exec, .agent.errored.unavail .task,
+.agent.errored.unavail .lastdone { opacity: 1; }
 /* Config/offline is amber, not red (v10.47, Fable 2-3): red is reserved
    for run errors. */
 .agent .meta.unavail-note { color: var(--warn); }
@@ -512,7 +561,7 @@ textarea { min-height: 96px; resize: vertical; }
 .insp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .insp-head b { font-size: var(--text-md); }
 .insp-head .x { margin-left: auto; }
-.insp-meta { font-size: var(--text-sm); color: var(--mute); display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; }
+.insp-meta { font-size: var(--text-sm); color: var(--mute); margin-bottom: 10px; }
 .insp-meta .mono { color: var(--ink); }
 .callrow { border-top: 1px solid var(--line); padding: 7px 2px; cursor: pointer; }
 .callrow:hover { background: var(--surface-2); }
@@ -546,6 +595,11 @@ textarea { min-height: 96px; resize: vertical; }
 .agent.waiting .state { background: var(--warn-soft); color: var(--warn); }
 .agent.waiting { border-color: var(--warn); }
 .agent.blocked .state { background: var(--err-soft); color: var(--err); }
+/* The capsule word carries the state; the glyph keeps 阻塞 and 失败 apart
+   when the colour is lost (low-contrast screen, colour-blind reader). */
+.agent.blocked .state::before { content: "⏸ "; }
+.agent.errored .state::before { content: "✕ "; }
+
 .agent .meta { font-size: var(--text-xs); color: var(--mute); margin-top: 2px; }
 /* The time row sits 8px below whatever precedes it, behind a fine line
    (v10.47, Fable 2-4). :not(:empty) so an idle card with no last run shows
@@ -575,7 +629,7 @@ textarea { min-height: 96px; resize: vertical; }
 @keyframes flowdash { from { stroke-dashoffset: 18; } to { stroke-dashoffset: 0; } }
 .elabel { font-size: 12px; fill: var(--mute); paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }
 .elabel.on { font-weight: 600; }
-.elabel .etime { font-size: var(--text-xs); font-weight: 400; opacity: .75; }
+.elabel .etime { font-size: var(--text-xs); font-weight: 400; }
 
 @media (prefers-reduced-motion: reduce) {
   .agent.thinking .state::before { animation: none; }

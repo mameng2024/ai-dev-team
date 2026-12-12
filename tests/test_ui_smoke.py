@@ -105,7 +105,7 @@ def _button(page, text):
 
 def test_step_buttons_follow_the_plan_and_task_state(empty_ui_server, ui_server,
                                                      completed_ui_server):
-    """① -> ② -> ③ -> ④: each button is enabled only when its step is reachable."""
+    """1 -> 2 -> 3 -> 4: each button is enabled only when its step is reachable."""
     with sync_playwright() as p:
         browser = _launch(p)
         page = browser.new_page()
@@ -121,7 +121,7 @@ def test_step_buttons_follow_the_plan_and_task_state(empty_ui_server, ui_server,
         page.goto(f"{ui_server}/?token={TOKEN}")
         page.wait_for_selector("#detail .card")
         page.wait_for_function(
-            "document.getElementById('detail').innerText.includes('② 开发')")
+            "document.getElementById('detail').textContent.includes('2 开发')")
         assert not _button(page, "开始正式开发").is_disabled()
         assert not _button(page, "处理合并队列").is_disabled()
         assert _button(page, "开始 Manager 验收").count() == 0
@@ -131,7 +131,7 @@ def test_step_buttons_follow_the_plan_and_task_state(empty_ui_server, ui_server,
         page.goto(f"{completed_ui_server}/?token={TOKEN}")
         page.wait_for_selector("#detail .card")
         page.wait_for_function(
-            "document.getElementById('detail').innerText.includes('③ 整体验收')")
+            "document.getElementById('detail').textContent.includes('3 整体验收')")
         # Every task is COMPLETED here, so the acceptance check can start.
         button = _button(page, "开始 Manager 验收")
         assert button.count() == 1 and not button.is_disabled()
@@ -209,6 +209,8 @@ def test_display_mode_switches_and_persists(ui_server):
 
         page.select_option("#themeMode", "dark")
         assert page.evaluate("document.documentElement.dataset.theme") == "dark"
+        # --bg dark is #0b0c0f (rgb 11,12,15) — the surface the review
+        # rebalanced; the pin tracks the token.
         assert page.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(11, 12, 15)"
 
         page.reload()
@@ -219,7 +221,8 @@ def test_display_mode_switches_and_persists(ui_server):
         # An explicit light choice must win even when the OS is dark.
         page.select_option("#themeMode", "light")
         assert page.evaluate("document.documentElement.dataset.theme") == "light"
-        assert page.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(246, 246, 244)"
+        # --bg light is #edecea (rgb 237,236,234).
+        assert page.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(237, 236, 234)"
 
         # system follows the OS in both directions.
         page.select_option("#themeMode", "system")

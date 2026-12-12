@@ -315,7 +315,7 @@ async function renderRouterCards(){
     const lower=[
       el("div",{class:"kv"},el("span",{class:"hint"},"服务地址"),el("span",{class:"mono"},g.base)),
       el("div",{class:"kv"},el("span",{class:"hint"},"Key（"+g.keyEnv+"）"),
-        hasKey?el("span",{class:"ok"},"✓ 已设置"):el("span",{class:"warn"},"✕ 未设置，在下方厂商表里填写")),
+        hasKey?el("span",{class:"ok"},"已保存"):el("span",{class:"warn"},"✕ 未设置，在下方厂商表里填写")),
       el("div",{class:"row"},status),
       steps];
     card.append(
@@ -877,7 +877,7 @@ function renderExecutors(){
   const ocEntry=list.find(e=>e.name==="opencode");
   const block=el("div",{class:"exec-block"});
   block.append(el("div",{class:"exec-head"},el("b",{},"OpenCode"),
-    ocEntry ? el("span",{class:ocEntry.available?"ok":"err"},ocEntry.available?"✓ 已安装":"✕ 未安装")
+    ocEntry ? el("span",{class:ocEntry.available?"ok":"err"},ocEntry.available?"已安装":"✕ 未安装")
             : el("span",{class:"hint"},"检测中…"),
     ocEntry&&ocEntry.detail ? el("span",{class:"hint"},ocEntry.detail) : ""));
   const cb=el("input",{type:"checkbox",onchange:e=>{oc.auto_approve=e.target.checked; changed();}});
@@ -915,7 +915,7 @@ function renderExecutors(){
     }
     const blk=el("div",{class:"exec-block"});
     blk.append(el("div",{class:"exec-head"},el("b",{},e.title),
-      el("span",{class:e.available?"ok":"err"},e.available?"✓ 已安装":"✕ 未安装"),
+      el("span",{class:e.available?"ok":"err"},e.available?"已安装":"✕ 未安装"),
       e.detail ? el("span",{class:"hint"},e.detail) : ""));
     if(e.name==="omp"){
       cfg.omp = cfg.omp || {model_map:{}}; cfg.omp.model_map = cfg.omp.model_map || {};
@@ -998,8 +998,8 @@ function renderProviders(){
       const sibs=grp? grp.members.filter(n=>n!==name) : [];
       const syncSibs=(fld,value)=>{ for (const s of sibs){ const q=cfg.providers[s]; if(value) q[fld]=value; else delete q[fld]; } };
       const has=k.source==="env"||k.source==="file";
-      const status = k.source==="env" ? el("span",{class:"ok"},"✓ 已设置（环境变量）")
-                   : k.source==="file" ? el("span",{class:"ok"},"✓ 已保存") : el("span",{class:"warn"},"✕ 未设置");
+      const status = k.source==="env" ? el("span",{class:"ok"},"已保存（环境变量）")
+                   : k.source==="file" ? el("span",{class:"ok"},"已保存") : el("span",{class:"warn"},"✕ 未设置");
       const keyIn=el("input",{type:"password",placeholder:"粘贴 Key",autocomplete:"off"});
       const saveKey=async()=>{ if(!keyIn.value){ keyIn.focus(); toast("先粘贴 Key"); return; }
         try{ S=await api("/api/key",{name:p.api_key_env,value:keyIn.value,config:cfg}); toast("✓ "+name+" 的 Key 已保存");
