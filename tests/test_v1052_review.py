@@ -255,6 +255,46 @@ def test_board_empty_run_single_statement(tmp_path):
         srv.server_close()
 
 
+def test_step_badge_and_legend_centring(tmp_path):
+    """v10.53 follow-up: every step badge is the same 24px circle in all
+    three states, the done tick's box is centred in its circle, and each
+    flow-legend swatch is vertically centred on its label text."""
+    srv, url = _server(tmp_path / "centring")
+    try:
+        with sync_playwright() as p:
+            browser = _launch(p)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _open_run(page, url)
+            page.wait_for_selector(".stepnum.is-done .stepcheck svg", timeout=20000)
+            m = page.evaluate("""() => {
+              const mid = r => ({x: r.x + r.width / 2, y: r.y + r.height / 2});
+              const badges = [...document.querySelectorAll('.stepnum')]
+                .map(e => { const r = e.getBoundingClientRect();
+                  return {w: r.width, h: r.height, mid: mid(r)}; });
+              const done = document.querySelector('.stepnum.is-done');
+              const tickMid = mid(done.querySelector('.stepcheck svg')
+                .getBoundingClientRect());
+              const doneMid = mid(done.getBoundingClientRect());
+              const legend = [...document.querySelectorAll('.flowlegend > span')]
+                .map(s => { const ir = s.querySelector('i').getBoundingClientRect();
+                  const sr = s.getBoundingClientRect();
+                  return Math.abs(mid(ir).y - mid(sr).y); });
+              return {sizes: badges.map(b => [b.w, b.h]),
+                      tickDx: Math.abs(tickMid.x - doneMid.x),
+                      tickDy: Math.abs(tickMid.y - doneMid.y),
+                      legendDy: legend}; }""")
+            assert all(s == [24, 24] for s in m["sizes"]), m
+            assert m["tickDx"] <= 1 and m["tickDy"] <= 1, m
+            assert m["legendDy"] and max(m["legendDy"]) <= 1, m
+            assert not errors
+            browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_settings_cards_no_primary_overlap_and_letters(tmp_path):
     srv, url = _server(tmp_path / "settings")
     try:

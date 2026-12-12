@@ -670,7 +670,19 @@ function stepHead(num, title, extra, state){
   const badgeCls = state === "done" ? "stepnum is-done"
     : state === "locked" ? "stepnum is-locked" : "stepnum";
   const badgeTitle = state === "done" ? "已完成" : state === "locked" ? "尚未到达" : null;
-  return el("h3",{class:"stephead"}, el("span",{class:badgeCls, title:badgeTitle}, num),
+  // Digit and tick are sibling spans: the badge grid centres whichever
+  // one CSS shows. The tick is an SVG path authored centred in its
+  // viewBox, so it lands in the circle's centre at any size — a font
+  // ✓ glyph's ink sits off-centre in its em box and cannot be centred
+  // by alignment alone.
+  const badge = el("span",{class:badgeCls, title:badgeTitle},
+    el("span",{class:"stepdigit"}, num));
+  if(state === "done"){
+    const tick = el("span",{class:"stepcheck","aria-hidden":"true"});
+    tick.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.8l4.2 4.2L19 7.2"/></svg>';
+    badge.append(tick);
+  }
+  return el("h3",{class:"stephead"}, badge,
     el("span",{class:"steptitle"}, " " + title), extra || "");
 }
 function foldable(card, key, startFolded){

@@ -185,11 +185,19 @@ iframe { border: 0; width: 100%; height: 100%; background: var(--bg); }
   font-family: Inter, var(--font-sans); font-size: 13px; font-weight: 600; line-height: 1;
   font-variant-numeric: tabular-nums; }
 /* Three badge states (UI review Top-5 #1): done reads green with a tick,
-   current keeps the solid blue, upcoming/locked is a grey outline. The
-   digit stays in the DOM (headings still read "2 开发" for tests and
-   screen readers); the tick only replaces it visually via ::after. */
-.stepnum.is-done { background: var(--ok); font-size: 0; }
-.stepnum.is-done::after { content: "✓"; font-size: 13px; font-weight: 700; line-height: 1; }
+   current keeps the solid blue, upcoming/locked is a grey outline. Every
+   state is the same 24px circle (box-sizing keeps the locked border
+   inside that diameter). The digit stays in the DOM (headings still read
+   "2 开发" for tests and screen readers); on a done badge it is hidden
+   and an SVG tick takes its place as the grid's single centred item —
+   the old ::after glyph stacked below the zero-size digit in the grid
+   and sat in the circle's top-left instead of its centre. */
+.stepnum.is-done { background: var(--ok); }
+.stepdigit { display: block; line-height: 1; }
+.stepcheck { display: none; width: 14px; height: 14px; }
+.stepnum.is-done .stepdigit { display: none; }
+.stepnum.is-done .stepcheck { display: block; }
+.stepcheck svg { display: block; width: 100%; height: 100%; }
 .stepnum.is-locked { background: transparent; border: 1.5px solid var(--line-strong); color: var(--mute); }
 .card.step-locked .stepnum { background: transparent; border: 1.5px solid var(--line-strong); color: var(--mute); }
 .steptitle { font-size: 16px; font-weight: 600; line-height: 1.3; min-width: 0; }
@@ -460,14 +468,18 @@ textarea { min-height: 96px; resize: vertical; }
   background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg);
   box-shadow: var(--shadow-md); }
 .legend-wrap:hover .legend-pop, .legend-wrap:focus-within .legend-pop { display: flex; }
-.flowlegend { display: flex; gap: 10px; font-size: var(--text-xs); color: var(--mute); flex-wrap: wrap; }
+.flowlegend { display: flex; align-items: center; gap: 10px; font-size: var(--text-xs); color: var(--mute); flex-wrap: wrap; }
+/* Each legend entry is a flex row so the swatch's centre sits on the
+   text's centre line by construction; the old inline-block +
+   vertical-align:middle put the pill ~1px low against the glyphs. */
+.flowlegend > span { display: inline-flex; align-items: center; gap: 4px; line-height: 1.2; }
 /* Legend swatches are miniature capsules (UI review 图1): the marker in
    the legend is the marker on the card — soft fill + coloured border — so
    失败 reads the same way in both places. 阻塞 keeps a squarer shape and
    不可用 a dashed border, so the three red/amber states still differ by
    shape, not colour alone (v10.47, Fable 2-6). */
-.flowlegend i { display: inline-block; width: 16px; height: 9px; border-radius: 99px; box-sizing: border-box;
-  vertical-align: middle; margin-right: 4px; background: var(--surface-3); border: 1px solid var(--line-strong); }
+.flowlegend i { flex: none; width: 16px; height: 9px; border-radius: 99px; box-sizing: border-box;
+  background: var(--surface-3); border: 1px solid var(--line-strong); }
 .flowlegend i.ring { background: var(--accent-soft); border-color: var(--accent); }
 .flowlegend i.wait { background: var(--warn-soft); border-color: var(--warn); }
 .flowlegend i.blk { background: var(--err-soft); border-color: var(--err); border-radius: 2px; }
